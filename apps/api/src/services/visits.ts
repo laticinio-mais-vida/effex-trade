@@ -5,6 +5,8 @@ import { distanceMeters, formatDistance } from '../lib/geo'
 import type { UploadedImage } from '../lib/multipart'
 import type { LocationInput } from '../lib/validate'
 import { assertClientInArea, clientPoint } from './clients'
+import { requestGeofenceRelease } from './permissions'
+import { pushToTeamOf } from './push'
 import { productRef, serializePhoto, serializeVisit } from './serializers'
 import { stampPhoto } from './photo-stamp'
 import { getSettings, routeOrderEnforced, type Settings } from './settings'
@@ -36,6 +38,25 @@ async function loadOwnVisit(promotorId: string, visitId: string) {
 
 function assertToday(date: Date) {
   if (fromDbDate(date) !== todayIn()) throw conflict('Esta visita não é do dia de hoje.', 'FORA_DO_DIA')
+}
+
+/** Cerca liberada pelo supervisor: só neste cliente ou no dia inteiro do promotor. */
+function geofenceWaivedFor(visit: { geofenceWaived: boolean; workDay: { geofenceWaived: boolean } }) {
+  return visit.geofenceWaived || visit.workDay.geofenceWaived
+}
+
+/** Avisa o supervisor (push) do check-in fora da cerca. No app aberto, o pedido já aparece na caixa de liberações. */
+async function notifyGeofenceRequest(promotorId: string, clientName: string, distance: number) {
+  try {
+    const promotor = await prisma.user.findUnique({ where: { id: promotorId }, select: { name: true } })
+    await pushToTeamOf(promotorId, {
+      title: 'Check-in fora da cerca',
+      body: `${promotor?.name ?? 'Um promotor'} abriu o atendimento em ${clientName} a ${formatDistance(distance)} do cliente. O check-out aguarda a sua liberação.`,
+      screen: 'index',
+    })
+  } catch (e) {
+    console.error('push: falha ao avisar o check-in fora da cerca', e instanceof Error ? e.message : e)
+  }
 }
 
 function assertInProgress(visit: Visit) {
@@ -233,6 +254,8 @@ export async function getDayForPromotor(promotorId: string, date: string) {
           lunchStartedAt: workDay.lunchStartedAt,
           lunchEndedAt: workDay.lunchEndedAt,
           routeOrderWaived: workDay.routeOrderWaived,
+          /** Cerca eletrônica liberada pelo supervisor no dia inteiro */
+          geofenceWaived: workDay.geofenceWaived,
           /** Última vez que o promotor reabriu o roteiro depois de encerrado */
           reopenedAt: lastReopen?.reopenedAt ?? null,
         }
@@ -490,7 +513,8 @@ export async function removeExtraVisit(promotorId: string, visitId: string) {
 type Facade = (UploadedImage & { takenAt?: Date }) | null
 
 /**
- * Abre o atendimento (check-in). Exige estar na cerca, na ordem do roteiro e com a foto da fachada.
+ * Abre o atendimento (check-in). Exige a ordem do roteiro e a foto da fachada. Fora da cerca eletrônica (sem liberação)
+ * o atendimento abre, o pedido de liberação vai sozinho ao supervisor e o check-out fica travado até ele liberar.
  * O roteiro do dia começa no primeiro check-in. Atendimento esquecido aberto é encerrado sozinho.
  */
 export function checkin(promotorId: string, visitId: string, loc: LocationInput, facade: Facade) {
@@ -499,7 +523,7 @@ export function checkin(promotorId: string, visitId: string, loc: LocationInput,
 
 /**
  * Reabre um cliente já atendido no dia para continuar de onde parou (fotos, atividades e passos
- * continuam feitos). É uma nova abertura: exige cerca e foto da fachada; o tempo no cliente soma as aberturas.
+ * continuam feitos). É uma nova abertura: vale a mesma regra da cerca e a foto da fachada; o tempo no cliente soma as aberturas.
  */
 export function reopenVisit(promotorId: string, visitId: string, loc: LocationInput, facade: Facade) {
   return openVisit(promotorId, visitId, loc, facade, 'reopen')
@@ -546,15 +570,13 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
   const radius = settings.geofenceRadiusMeters
   const point = clientPoint(visit.client)
   const distance = distanceMeters(loc.latitude, loc.longitude, point.latitude, point.longitude)
+  const outside = distance > radius
+  const waived = geofenceWaivedFor(visit)
   // Cliente dispensado da cerca (cadastro do cliente): abre de qualquer lugar, e a visita fica marcada no relatório
-  const withoutGeofence = distance > radius && !visit.geofenceWaived && visit.client.geofenceExempt
-  if (distance > radius && !visit.geofenceWaived && !visit.client.geofenceExempt) {
-    throw ruleViolation(
-      `Você está a ${formatDistance(distance)} do cliente. O check-in só é permitido a até ${radius} m. Se estiver no local, peça liberação ao supervisor.`,
-      'FORA_DA_CERCA',
-      { distance: Math.round(distance), radius },
-    )
-  }
+  const withoutGeofence = outside && !waived && visit.client.geofenceExempt
+  // Fora da cerca sem liberação: o atendimento abre, o pedido de liberação vai sozinho ao supervisor e o check-out
+  // fica travado até ele liberar
+  const outsideGeofence = outside && !waived && !visit.client.geofenceExempt
 
   if (settings.requireFacadePhotoOnCheckin && !visit.photosWaived && !facade) {
     throw ruleViolation(`Tire a foto da fachada da loja para ${mode === 'checkin' ? 'abrir' : 'reabrir'} o atendimento.`, 'FOTO_FACHADA')
@@ -579,6 +601,7 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
                 checkinAccuracy: loc.accuracy,
                 checkinDistance: Math.round(distance),
                 checkinWithoutGeofence: withoutGeofence,
+                checkinOutsideGeofence: outsideGeofence,
               }
             : // Reabertura: mantém o primeiro check-in; o check-out volta a ficar em aberto
               {
@@ -588,9 +611,11 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
                 checkoutLng: null,
                 checkoutDistance: null,
                 ...(withoutGeofence ? { checkinWithoutGeofence: true } : {}),
+                ...(outsideGeofence ? { checkinOutsideGeofence: true } : {}),
               },
       })
       if (count === 0) throw conflict('O atendimento mudou enquanto você abria. Atualize a tela.', 'STATUS_INVALIDO')
+      const geofenceRequest = outsideGeofence ? await requestGeofenceRelease(tx, visit, loc, distance) : null
       await tx.visitSession.create({
         data: {
           visitId: visit.id,
@@ -624,9 +649,22 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
           },
         })
       }
-      return { autoClosed, lunchEndedAt: lunch.count > 0 ? now : null, visit: await tx.visit.findUniqueOrThrow({ where: { id: visit.id }, include: visitInclude }) }
+      return {
+        autoClosed,
+        lunchEndedAt: lunch.count > 0 ? now : null,
+        geofenceRequested: !!geofenceRequest,
+        visit: await tx.visit.findUniqueOrThrow({ where: { id: visit.id }, include: visitInclude }),
+      }
     })
-    return { ...serializeFull(result.visit, settings, await visitTaskContext(promotorId, visit)), autoClosedVisits: result.autoClosed, lunchEndedAt: result.lunchEndedAt, reopened: mode === 'reopen' }
+    if (result.geofenceRequested) void notifyGeofenceRequest(promotorId, visit.client.name, distance)
+    return {
+      ...serializeFull(result.visit, settings, await visitTaskContext(promotorId, visit)),
+      autoClosedVisits: result.autoClosed,
+      lunchEndedAt: result.lunchEndedAt,
+      reopened: mode === 'reopen',
+      /** Abriu fora da cerca: o check-out espera a liberação do supervisor (pedido enviado sozinho) */
+      outsideGeofence: outsideGeofence ? { distance: Math.round(distance), radius } : null,
+    }
   } catch (error) {
     if (facadePath) await removeUpload(facadePath)
     throw error
@@ -669,7 +707,19 @@ export async function checkout(promotorId: string, visitId: string, loc: Locatio
   const radius = settings.geofenceRadiusMeters
   const point = clientPoint(visit.client)
   const distance = loc ? distanceMeters(loc.latitude, loc.longitude, point.latitude, point.longitude) : null
-  if (settings.requireGeofenceOnCheckout && !visit.geofenceWaived && !visit.client.geofenceExempt) {
+  const geofenceOpen = geofenceWaivedFor(visit) || visit.client.geofenceExempt
+  // Entrou fora da cerca: o check-out só sai com a cerca liberada pelo supervisor, mesmo que agora esteja na loja
+  if (visit.checkinOutsideGeofence && !geofenceOpen) {
+    const pending = await prisma.permissionRequest.count({ where: { visitId: visit.id, type: 'CHECKIN_FORA_CERCA', status: 'PENDENTE' } })
+    throw ruleViolation(
+      pending > 0
+        ? 'O check-in deste atendimento foi feito fora da cerca eletrônica. O check-out fica liberado quando o supervisor aprovar o pedido de liberação da cerca (já enviado a ele).'
+        : 'O check-in deste atendimento foi feito fora da cerca eletrônica. O check-out depende da liberação da cerca pelo supervisor: envie um novo pedido.',
+      'CERCA_PENDENTE',
+      { requestPending: pending > 0 },
+    )
+  }
+  if (settings.requireGeofenceOnCheckout && !geofenceOpen) {
     if (distance == null) throw ruleViolation('Ative o GPS: o check-out precisa confirmar que você está no cliente.', 'LOCALIZACAO_OBRIGATORIA')
     if (distance > radius) {
       throw ruleViolation(`Você está a ${formatDistance(distance)} do cliente. O check-out precisa ser feito no local.`, 'FORA_DA_CERCA', {
@@ -689,6 +739,47 @@ export async function checkout(promotorId: string, visitId: string, loc: Locatio
     })
   })
   return serializeFull(updated, settings, taskCtx)
+}
+
+/** Precisão mínima do GPS para gravar a localização do cliente quando a regra de precisão está desligada. */
+const CLIENT_LOCATION_MAX_ACCURACY = 50
+
+/**
+ * Atualiza a localização do cliente com a posição atual do promotor, durante o atendimento e com a cerca liberada pelo
+ * supervisor (neste cliente ou no dia). Vale para as próximas cercas; a sincronização com o ERP não muda mais (PAINEL).
+ * A visita guarda quando foi e a posição anterior (só a primeira, se atualizar mais de uma vez).
+ */
+export async function updateClientLocation(promotorId: string, visitId: string, loc: LocationInput) {
+  const settings = await getSettings(promotorId)
+  const visit = await loadOwnVisit(promotorId, visitId)
+  assertToday(visit.date)
+  if (visit.status !== 'EM_ATENDIMENTO') throw conflict('A localização do cliente só pode ser atualizada durante o atendimento, na loja.', 'STATUS_INVALIDO')
+  if (!geofenceWaivedFor(visit)) {
+    throw forbidden('Atualizar a localização do cliente depende da liberação da cerca eletrônica pelo supervisor.', 'CERCA_NAO_LIBERADA')
+  }
+  if (loc.mocked) throw ruleViolation('Localização simulada detectada. Desative apps de GPS falso para continuar.', 'GPS_SIMULADO')
+  const maxAccuracy = settings.maxLocationAccuracyMeters > 0 ? settings.maxLocationAccuracyMeters : CLIENT_LOCATION_MAX_ACCURACY
+  if (loc.accuracy == null || loc.accuracy > maxAccuracy) {
+    throw ruleViolation(
+      `Sinal de GPS impreciso${loc.accuracy != null ? ` (${Math.round(loc.accuracy)} m)` : ''}. Para gravar a localização do cliente, a precisão precisa ser de até ${maxAccuracy} m. Vá para a frente da loja, em local aberto, e tente de novo.`,
+      'GPS_IMPRECISO',
+      { accuracy: loc.accuracy == null ? null : Math.round(loc.accuracy), max: maxAccuracy },
+    )
+  }
+
+  const now = new Date()
+  const updated = await prisma.$transaction(async (tx) => {
+    await tx.client.update({ where: { id: visit.clientId }, data: { latitude: loc.latitude, longitude: loc.longitude, locationSource: 'PAINEL' } })
+    return tx.visit.update({
+      where: { id: visit.id },
+      data: {
+        clientLocationUpdatedAt: now,
+        ...(visit.clientLocationUpdatedAt ? {} : { clientPreviousLat: visit.client.latitude, clientPreviousLng: visit.client.longitude }),
+      },
+      include: visitInclude,
+    })
+  })
+  return serializeFull(updated, settings, await visitTaskContext(promotorId, visit))
 }
 
 export async function justify(promotorId: string, visitId: string, input: { reasonId: string; text?: string; latitude?: number; longitude?: number }) {
@@ -718,7 +809,7 @@ export async function justify(promotorId: string, visitId: string, input: { reas
     // Cliente dispensado da cerca conta como "na cerca" de qualquer lugar
     const inside = (c: { name: string; latitude: number | null; longitude: number | null; geofenceExempt: boolean }) =>
       c.geofenceExempt || distanceTo(c) <= settings.geofenceRadiusMeters
-    let allowed = visit.geofenceWaived || inside(visit.client)
+    let allowed = geofenceWaivedFor(visit) || inside(visit.client)
     if (!allowed) {
       const others = await prisma.visit.findMany({
         where: { workDayId: visit.workDayId, status: 'PENDENTE', id: { not: visit.id } },

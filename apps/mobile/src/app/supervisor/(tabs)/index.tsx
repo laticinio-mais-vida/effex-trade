@@ -1,7 +1,7 @@
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useState } from 'react'
 import { Alert } from 'react-native'
-import { DecisionPair, EmptyState, ErrorView, LoadingView, Muted, PromptSheet, Screen, SectionTitle } from '@/components/ui'
+import { Button, DecisionPair, EmptyState, ErrorView, LoadingView, Muted, PromptSheet, Screen, SectionTitle } from '@/components/ui'
 import { RequestCard } from '@/features/RequestCard'
 import { AlertCard, fetchOpenAlerts, notifyNewAlerts, useMinuteTick } from '@/features/supervisor/alerts'
 import { api, errorMessage } from '@/lib/api'
@@ -17,7 +17,8 @@ export default function Liberacoes() {
     notifyNewAlerts(alerts)
     return alerts
   })
-  const [deciding, setDeciding] = useState<{ request: PermissionRequest; approve: boolean } | null>(null)
+  // updateLocation: na liberação da cerca, a posição do promotor no pedido vira a localização do cliente
+  const [deciding, setDeciding] = useState<{ request: PermissionRequest; approve: boolean; updateLocation?: boolean } | null>(null)
   const reload = query.reload
   const reloadAlerts = alertsQuery.reload
   useMinuteTick()
@@ -48,9 +49,9 @@ export default function Liberacoes() {
   const pending = all.filter((r) => r.status === 'PENDENTE')
   const decided = all.filter((r) => r.status !== 'PENDENTE')
 
-  async function decide(request: PermissionRequest, approve: boolean, note: string) {
+  async function decide(request: PermissionRequest, approve: boolean, note: string, updateLocation?: boolean) {
     try {
-      await api(`/supervisor/requests/${request.id}/decide`, { body: { approve, note: note || undefined } })
+      await api(`/supervisor/requests/${request.id}/decide`, { body: { approve, note: note || undefined, updateClientLocation: updateLocation || undefined } })
       setDeciding(null)
       emitBadgesChanged()
       await reload()
@@ -88,10 +89,19 @@ export default function Liberacoes() {
           request={r}
           showPromotor
           actions={
-            <DecisionPair
-              negative={{ title: 'Negar', onPress: () => setDeciding({ request: r, approve: false }) }}
-              positive={{ title: 'Aprovar', onPress: () => setDeciding({ request: r, approve: true }) }}
-            />
+            <>
+              <DecisionPair
+                negative={{ title: 'Negar', onPress: () => setDeciding({ request: r, approve: false }) }}
+                positive={{ title: 'Aprovar', onPress: () => setDeciding({ request: r, approve: true }) }}
+              />
+              {r.type === 'CHECKIN_FORA_CERCA' && r.latitude != null && r.longitude != null ? (
+                <Button
+                  title="Aprovar e mudar a localização do cliente"
+                  variant="secondary"
+                  onPress={() => setDeciding({ request: r, approve: true, updateLocation: true })}
+                />
+              ) : null}
+            </>
           }
         />
       ))}
@@ -108,14 +118,20 @@ export default function Liberacoes() {
 
       <PromptSheet
         visible={!!deciding}
-        title={deciding?.approve ? 'Aprovar liberação' : 'Negar liberação'}
-        message={deciding ? `${deciding.request.typeLabel} - ${deciding.request.promotor.name}` : undefined}
+        title={deciding?.updateLocation ? 'Aprovar e mudar a localização' : deciding?.approve ? 'Aprovar liberação' : 'Negar liberação'}
+        message={
+          deciding?.updateLocation
+            ? `${deciding.request.typeLabel} - ${deciding.request.promotor.name}\n\nA localização de ${deciding.request.visit?.client.name ?? 'o cliente'} passa a ser a posição em que o promotor estava no pedido. Ela vale para a cerca das próximas visitas. Confira no mapa antes de aprovar.`
+            : deciding
+              ? `${deciding.request.typeLabel} - ${deciding.request.promotor.name}`
+              : undefined
+        }
         placeholder={deciding?.approve ? 'Observação para o promotor (opcional)' : 'Explique ao promotor o motivo'}
         minLength={deciding?.approve ? 0 : 3}
-        confirmLabel={deciding?.approve ? 'Aprovar' : 'Negar'}
+        confirmLabel={deciding?.updateLocation ? 'Aprovar e mudar' : deciding?.approve ? 'Aprovar' : 'Negar'}
         confirmVariant={deciding?.approve ? 'approve' : 'reject'}
         onClose={() => setDeciding(null)}
-        onConfirm={(note) => (deciding ? decide(deciding.request, deciding.approve, note) : undefined)}
+        onConfirm={(note) => (deciding ? decide(deciding.request, deciding.approve, note, deciding.updateLocation) : undefined)}
       />
     </Screen>
   )

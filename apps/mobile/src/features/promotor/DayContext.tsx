@@ -145,7 +145,8 @@ export function onLunch(day: Day | null | undefined) {
 }
 
 export const permissionLabels: Record<string, string> = {
-  CHECKIN_FORA_CERCA: 'Check-in fora da cerca eletrônica',
+  CHECKIN_FORA_CERCA: 'Liberar cerca eletrônica do cliente',
+  CERCA_LIVRE_DIA: 'Liberar cerca eletrônica do dia',
   DISPENSA_FOTOS: 'Liberar sem fotos obrigatórias',
   ALTERAR_ORDEM: 'Alterar ordem de atendimento',
   LIVRE_ORDEM_CLIENTE: 'Atender cliente fora da ordem',

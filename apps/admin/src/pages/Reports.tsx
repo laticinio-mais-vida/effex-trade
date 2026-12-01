@@ -24,6 +24,7 @@ type StatusFilter = 'todos' | VisitStatus
 
 const permissionShort: Record<string, string> = {
   CHECKIN_FORA_CERCA: 'Cerca',
+  CERCA_LIVRE_DIA: 'Cerca do dia',
   DISPENSA_FOTOS: 'Sem fotos',
   ALTERAR_ORDEM: 'Ordem',
   LIVRE_ORDEM_CLIENTE: 'Fora da ordem',

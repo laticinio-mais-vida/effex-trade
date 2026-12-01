@@ -83,27 +83,29 @@ const today = day.data.date as string
 let r0 = await call(promotor, 'POST', '/promotor/lunch/start', {})
 check('almoço só depois do primeiro atendimento', r0.status === 409 && r0.data.code === 'ROTEIRO_NAO_INICIADO', r0.data)
 
-console.log('Abertura do atendimento (cerca, ordem, fachada)')
+console.log('Abertura do atendimento (ordem, fachada; fora da cerca abre e trava o check-out)')
 let r = await call(promotor, 'POST', `/promotor/visits/${second.id}/checkin`, checkinForm(near(second.client)))
 check('fora da ordem bloqueado', r.status === 409 && r.data.code === 'FORA_DA_ORDEM', r.data)
-r = await call(promotor, 'POST', `/promotor/visits/${first.id}/checkin`, checkinForm(far))
-check('fora da cerca bloqueado', r.status === 422 && r.data.code === 'FORA_DA_CERCA', r.data)
 r = await call(promotor, 'POST', `/promotor/visits/${first.id}/checkin`, checkinForm(near(first.client), { mocked: 'true' }))
 check('GPS falso bloqueado', r.status === 422 && r.data.code === 'GPS_SIMULADO', r.data)
 r = await call(promotor, 'POST', `/promotor/visits/${first.id}/checkin`, near(first.client))
 check('sem foto da fachada bloqueado', r.status === 422 && r.data.code === 'FOTO_FACHADA', r.data)
+r = await call(promotor, 'POST', `/promotor/visits/${first.id}/checkin`, checkinForm(far))
+check(
+  'check-in fora da cerca abre o atendimento, com fachada',
+  r.status === 200 && r.data.status === 'EM_ATENDIMENTO' && r.data.checkinOutsideGeofence === true && r.data.outsideGeofence?.distance > 0 && r.data.photos.some((p: any) => p.type === 'FACHADA'),
+  r.data,
+)
+check('próximo passo é a foto de antes', r.data.progress?.next === 'ANTES', r.data.progress)
 
-console.log('Liberação de cerca pelo supervisor')
-r = await call(promotor, 'POST', '/promotor/requests', { type: 'CHECKIN_FORA_CERCA', visitId: first.id, reason: 'GPS impreciso na porta da loja', ...far })
-check('pedido criado', r.status === 200 && r.data.status === 'PENDENTE', r.data)
-const requestId = r.data.id
+console.log('Pedido automático de liberação da cerca ao supervisor')
+const autoRequest = ((await call(supervisor, 'GET', '/supervisor/requests')).data as any[]).find((x) => x.visit?.id === first.id && x.type === 'CHECKIN_FORA_CERCA')
+check('pedido de liberação da cerca criado sozinho no check-in', autoRequest?.status === 'PENDENTE' && autoRequest.reason?.startsWith('Pedido automático'), autoRequest)
+const requestId = autoRequest?.id
 r = await call(promotor, 'POST', '/promotor/requests', { type: 'CHECKIN_FORA_CERCA', visitId: first.id, reason: 'de novo' })
 check('pedido duplicado recusado', r.status === 409, r.data)
-r = await call(supervisor, 'POST', `/supervisor/requests/${requestId}/decide`, { approve: true, note: 'ok' })
-check('supervisor aprovou', r.status === 200 && r.data.status === 'APROVADA', r.data)
-r = await call(promotor, 'POST', `/promotor/visits/${first.id}/checkin`, checkinForm(far))
-check('check-in liberado fora da cerca, com fachada', r.status === 200 && r.data.status === 'EM_ATENDIMENTO' && r.data.photos.some((p: any) => p.type === 'FACHADA'), r.data)
-check('próximo passo é a foto de antes', r.data.progress?.next === 'ANTES', r.data.progress)
+r = await call(promotor, 'POST', `/promotor/visits/${first.id}/client-location`, near(first.client))
+check('sem liberação, o promotor não atualiza a localização do cliente', r.status === 403 && r.data.code === 'CERCA_NAO_LIBERADA', r.data)
 const started = (await call(promotor, 'GET', '/promotor/day')).data.workDay
 check('roteiro começou no primeiro check-in', !!started.startedAt, started)
 
@@ -165,6 +167,29 @@ r = await upload(first.id, 'ATIVIDADE_EXTRA', { taskId: taskPhoto.id })
 check('foto da atividade enviada', r.status === 200, r.data)
 r = await call(promotor, 'GET', `/promotor/visits/${first.id}`)
 check('foto concluiu a atividade', r.data.tasks.find((t: any) => t.id === taskPhoto.id)?.done === true, r.data.tasks)
+
+console.log('Check-out espera a liberação da cerca; com ela, o promotor atualiza a localização do cliente')
+r = await call(promotor, 'POST', `/promotor/visits/${first.id}/checkout`, loc1)
+check('check-out travado até a liberação, mesmo já na loja', r.status === 422 && r.data.code === 'CERCA_PENDENTE' && r.data.details.requestPending === true, r.data)
+r = await call(supervisor, 'POST', `/supervisor/requests/${requestId}/decide`, { approve: true, note: 'ok' })
+check('supervisor liberou a cerca do cliente', r.status === 200 && r.data.status === 'APROVADA', r.data)
+r = await call(promotor, 'POST', `/promotor/visits/${first.id}/client-location`, { ...near(first.client), accuracy: 300 })
+check('localização do cliente com GPS impreciso recusada', r.status === 422 && r.data.code === 'GPS_IMPRECISO', r.data)
+const originalPoint = await prisma.client.findUniqueOrThrow({ where: { id: first.client.id }, select: { latitude: true, longitude: true, locationSource: true } })
+r = await call(promotor, 'POST', `/promotor/visits/${first.id}/client-location`, near(first.client))
+const movedClient = await prisma.client.findUniqueOrThrow({ where: { id: first.client.id } })
+const movedVisit = await prisma.visit.findUniqueOrThrow({ where: { id: first.id } })
+check(
+  'promotor atualizou a localização do cliente (guarda a anterior)',
+  r.status === 200 &&
+    !!r.data.clientLocationUpdatedAt &&
+    movedClient.latitude === near(first.client).latitude &&
+    movedClient.locationSource === 'PAINEL' &&
+    movedVisit.clientPreviousLat === originalPoint.latitude,
+  r.data,
+)
+// O resto do teste usa a localização original do cliente
+await prisma.client.update({ where: { id: first.client.id }, data: originalPoint })
 r = await call(promotor, 'POST', `/promotor/visits/${first.id}/checkout`, loc1)
 check('check-out concluído', r.status === 200 && r.data.status === 'CONCLUIDA', r.data)
 
@@ -408,7 +433,10 @@ check(
   live.map((v) => [v.client.name, v.status, v.position]),
 )
 const nAVisit = live.find((v) => v.client.id === nA)
-const nARequest = (await call(tester, 'POST', '/promotor/requests', { type: 'CHECKIN_FORA_CERCA', visitId: nAVisit.id, reason: 'GPS impreciso' })).data
+const nARequest = (
+  await call(tester, 'POST', '/promotor/requests', { type: 'CHECKIN_FORA_CERCA', visitId: nAVisit.id, reason: 'GPS impreciso', latitude: far.latitude, longitude: far.longitude })
+).data
+check('pedido manual da cerca guarda a distância até o cliente', nARequest?.status === 'PENDENTE' && nARequest.payload?.distance > 0, nARequest)
 r = await call(admin, 'PUT', `/admin/routes/${testId}/${weekday}`, { clientIds: [nB, c3, c1] })
 check('pendente retirado e ordem trocada', r.status === 200 && ids(r.data.today?.removed) === nA && r.data.today.reordered === true, r.data)
 live = await liveDay()
@@ -802,8 +830,6 @@ const day1 = (await call(promotor1, 'GET', '/promotor/day')).data
 const exemptVisit = day1.visits.find((v: any) => v.id === day1.nextVisitId) ?? day1.visits.find((v: any) => v.status === 'PENDENTE')
 const exemptClient = exemptVisit.client
 const exemptFar: Loc = { latitude: exemptClient.latitude + 0.05, longitude: exemptClient.longitude }
-r = await call(promotor1, 'POST', `/promotor/visits/${exemptVisit.id}/checkin`, checkinForm(exemptFar))
-check('sem dispensa, check-in longe do cliente é bloqueado', r.status === 422 && r.data.code === 'FORA_DA_CERCA', r.data)
 r = await call(promotor1, 'PATCH', `/admin/clients/${exemptClient.id}`, { geofenceExempt: true })
 check('promotor não dispensa a cerca', r.status === 403, r.data)
 r = await call(supervisor, 'PATCH', `/admin/clients/${exemptClient.id}`, { geofenceExempt: true })
@@ -826,6 +852,61 @@ check(
 )
 r = await call(admin, 'PATCH', `/admin/clients/${exemptClient.id}`, { geofenceExempt: false })
 check('administrador volta a exigir a cerca', r.status === 200 && r.data.geofenceExempt === false && r.data.geofenceExemptBy === 'Administrador', r.data)
+check(
+  'cliente dispensado não gera pedido de liberação da cerca',
+  !((await call(supervisor, 'GET', '/supervisor/requests')).data as any[]).some((x) => x.visit?.id === exemptVisit.id && x.type === 'CHECKIN_FORA_CERCA' && x.status === 'PENDENTE'),
+)
+
+console.log('Cerca eletrônica liberada no dia inteiro')
+const dayFree = (await call(promotor1, 'GET', '/promotor/day')).data
+const freeVisit = dayFree.visits.find((v: any) => v.id === dayFree.nextVisitId) ?? dayFree.visits.find((v: any) => v.status === 'PENDENTE')
+r = await call(promotor1, 'POST', '/promotor/requests', { type: 'CHECKIN_FORA_CERCA', visitId: freeVisit.id, reason: 'Loja mudou de endereço' })
+check('pedido de cerca de um cliente aguardando', r.status === 200 && r.data.status === 'PENDENTE', r.data)
+const freeVisitRequestId = r.data.id
+r = await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: promotor1Id, type: 'CERCA_LIVRE_DIA', note: 'Clientes com endereço errado' })
+check('supervisor liberou a cerca no dia inteiro', r.status === 200 && r.data.status === 'APROVADA', r.data)
+r = await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: promotor1Id, type: 'CERCA_LIVRE_DIA' })
+check('liberação do dia repetida recusada', r.status === 409, r.data)
+const freeRequestNow = ((await call(supervisor, 'GET', '/supervisor/requests')).data as any[]).find((x) => x.id === freeVisitRequestId)
+check('pedido do cliente resolvido pela liberação do dia', freeRequestNow?.status === 'APROVADA', freeRequestNow)
+r = await call(supervisor, 'GET', `/supervisor/promotores/${promotor1Id}/day`)
+check('dia do promotor mostra a cerca liberada', r.status === 200 && r.data.workDay?.geofenceWaived === true, r.data.workDay)
+const freeFar: Loc = { latitude: freeVisit.client.latitude + 0.05, longitude: freeVisit.client.longitude, accuracy: 10 }
+r = await call(promotor1, 'POST', `/promotor/visits/${freeVisit.id}/checkin`, checkinForm(freeFar))
+check('com o dia liberado, check-in longe abre sem travar o check-out', r.status === 200 && r.data.checkinOutsideGeofence === false && r.data.outsideGeofence === null, r.data)
+const freePoint = await prisma.client.findUniqueOrThrow({ where: { id: freeVisit.client.id }, select: { latitude: true, longitude: true, locationSource: true } })
+r = await call(promotor1, 'POST', `/promotor/visits/${freeVisit.id}/client-location`, freeFar)
+check('com o dia liberado, o promotor atualiza a localização do cliente', r.status === 200 && !!r.data.clientLocationUpdatedAt, r.data)
+await prisma.client.update({ where: { id: freeVisit.client.id }, data: freePoint })
+
+console.log('Supervisor aprova a cerca e muda a localização do cliente para a posição do pedido')
+// Reaproveita o login do promotor2 (o login tem limite de tentativas por minuto)
+const movePromotor = promotor2
+const moveDay = (await call(movePromotor, 'GET', '/promotor/day')).data
+const moveVisit = moveDay.visits.find((v: any) => v.id === moveDay.nextVisitId) ?? moveDay.visits.find((v: any) => v.status === 'PENDENTE')
+const movePoint = await prisma.client.findUniqueOrThrow({ where: { id: moveVisit.client.id }, select: { latitude: true, longitude: true, locationSource: true } })
+const moveFar: Loc = { latitude: moveVisit.client.latitude + 0.01, longitude: moveVisit.client.longitude, accuracy: 10 }
+r = await call(movePromotor, 'POST', `/promotor/visits/${moveVisit.id}/checkin`, checkinForm(moveFar))
+check('check-in fora da cerca (promotor2)', r.status === 200 && r.data.checkinOutsideGeofence === true, r.data)
+const moveRequest = ((await call(supervisor, 'GET', '/supervisor/requests')).data as any[]).find((x) => x.visit?.id === moveVisit.id && x.status === 'PENDENTE')
+check('pedido traz a posição do promotor e a do cliente', moveRequest?.latitude === moveFar.latitude && moveRequest?.visit?.client?.latitude === movePoint.latitude, moveRequest)
+r = await call(supervisor, 'POST', `/supervisor/requests/${moveRequest.id}/decide`, { approve: false, note: 'não', updateClientLocation: true })
+check('negar com mudança de localização recusado', r.status === 400, r.data)
+r = await call(supervisor, 'POST', `/supervisor/requests/${moveRequest.id}/decide`, { approve: true, updateClientLocation: true })
+const movedByRequest = await prisma.client.findUniqueOrThrow({ where: { id: moveVisit.client.id } })
+const moveVisitNow = await prisma.visit.findUniqueOrThrow({ where: { id: moveVisit.id } })
+check(
+  'supervisor aprovou e a localização do cliente virou a posição do pedido',
+  r.status === 200 &&
+    r.data.status === 'APROVADA' &&
+    r.data.decisionNote?.includes('Localização do cliente atualizada') &&
+    movedByRequest.latitude === moveFar.latitude &&
+    movedByRequest.locationSource === 'PAINEL' &&
+    moveVisitNow.geofenceWaived === true &&
+    moveVisitNow.clientPreviousLat === movePoint.latitude,
+  r.data,
+)
+await prisma.client.update({ where: { id: moveVisit.client.id }, data: movePoint })
 
 console.log('Fotos recusadas e contestações')
 const vendedorUserId = (await call(vendedor, 'GET', '/auth/me')).data.id

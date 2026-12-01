@@ -126,9 +126,14 @@ export interface Visit {
   checkinAt: string | null
   checkinDistance: number | null
   checkoutAt: string | null
+  /** Cerca liberada pelo supervisor neste cliente: libera o check-out e a atualização da localização do cliente. */
   geofenceWaived: boolean
   /** Check-in fora do raio aceito porque o cliente está dispensado da cerca. */
   checkinWithoutGeofence?: boolean
+  /** Check-in fora da cerca sem liberação: o check-out espera o supervisor liberar a cerca. */
+  checkinOutsideGeofence?: boolean
+  /** Localização do cliente atualizada pelo promotor neste atendimento. */
+  clientLocationUpdatedAt?: string | null
   photosWaived: boolean
   /** Liberado pelo supervisor da ordem do roteiro: pode ser atendido a qualquer momento. */
   routeOrderWaived?: boolean
@@ -155,6 +160,10 @@ export interface CheckinResult extends Visit {
   autoClosedVisits?: { visitId: string; clientName: string; checkoutAt: string }[]
   /** Preenchido quando esta abertura foi a volta do almoço. */
   lunchEndedAt?: string | null
+  /** Abriu fora da cerca: o check-out espera a liberação do supervisor (o pedido vai sozinho). */
+  outsideGeofence?: { distance: number; radius: number } | null
+  /** Desvios de tempo do momento e limites para as notificações. */
+  timing?: Timing
 }
 
 export interface DayRules {
@@ -202,6 +211,8 @@ export interface Day {
     reopenedAt?: string | null
     /** Supervisor liberou o dia inteiro da ordem do roteiro (rules.enforceRouteOrder já vem desligado). */
     routeOrderWaived?: boolean
+    /** Supervisor liberou a cerca eletrônica no dia inteiro. */
+    geofenceWaived?: boolean
   } | null
   rules: DayRules
   nextVisitId: string | null
@@ -217,9 +228,17 @@ export interface PermissionRequest {
   status: RequestStatus
   date: string
   promotor: { id: string; name: string }
-  visit: { id: string; position: number; status: VisitStatus; client: { id: string; name: string; city: string | null } } | null
+  visit: {
+    id: string
+    position: number
+    status: VisitStatus
+    client: { id: string; name: string; city: string | null; latitude?: number | null; longitude?: number | null }
+  } | null
   payload: Record<string, any> | null
   reason: string | null
+  /** Onde o promotor estava ao pedir (no pedido automático da cerca, a posição do check-in) */
+  latitude?: number | null
+  longitude?: number | null
   createdBy: { id: string; name: string; role: Role }
   createdAt: string
   decidedBy: { id: string; name: string } | null
@@ -329,6 +348,8 @@ export interface SupervisorContest extends ContestInfo {
 }
 
 export interface SupervisorSummary {
+  /** Desvios de tempo da equipe ainda sem ciente */
+  pendingTimeFlags?: number
   pendingRequests: number
   pendingVendorAudits: number
   /** Contestações de fotos esperando decisão (API antiga não manda) */
@@ -356,7 +377,7 @@ export interface Team {
 export interface SupervisorDay {
   promotor: { id: string; name: string }
   date: string
-  workDay: { startedAt: string | null; endedAt: string | null; closedAt?: string | null; routeOrderWaived?: boolean } | null
+  workDay: { startedAt: string | null; endedAt: string | null; closedAt?: string | null; routeOrderWaived?: boolean; geofenceWaived?: boolean } | null
   /** A ordem do roteiro é obrigatória neste dia pelas regras do promotor (sem contar liberações). */
   routeOrderEnforced?: boolean
   visits: Visit[]
@@ -379,4 +400,110 @@ export interface ScheduledVisit {
   createdAt: string
   /** Visita do dia, quando o dia já foi gerado (hoje). */
   visit: { id: string; status: VisitStatus } | null
+}
+
+// ---------- Relatório de tempos (supervisor) ----------
+export type TimeRowState = 'FEITA' | 'EM_ATENDIMENTO' | 'JUSTIFICADA' | 'PENDENTE' | 'NAO_FEITA'
+
+export interface TimeOccurrence {
+  date: string
+  rowId: string
+  /** ROTEIRO = tempo no cliente; DESLOCAMENTO = trajeto até o cliente */
+  kind: 'ROTEIRO' | 'DESLOCAMENTO'
+  direction: 'ACIMA' | 'ABAIXO'
+  clientName: string
+  city: string | null
+  from: string | null
+  to: string | null
+  valueSeconds: number
+  baseSeconds: number
+  diffSeconds: number
+  ratio: number
+  /** Sem visitas suficientes do próprio grupo: comparado com a média geral */
+  fallback: boolean
+  reliable: boolean
+  veryShort: boolean
+  /** Registro na hora do evento: justificativa do promotor e ciente do supervisor */
+  flag: { id: string; justification: string | null; justifiedAt: string | null; acknowledgedAt: string | null } | null
+}
+
+export interface TimeLiveAlert {
+  kind: 'ATENDIMENTO_LONGO' | 'DESLOCAMENTO_LONGO'
+  clientName: string | null
+  city: string | null
+  since: string
+  elapsedSeconds: number
+  baseSeconds: number
+  fallback: boolean
+}
+
+export interface TimeNotVisited {
+  date: string
+  rowId: string
+  clientName: string
+  city: string | null
+  state: TimeRowState
+  reason: string | null
+  comment: string | null
+}
+
+export interface TimePromotorDay {
+  key: string
+  id: string | null
+  name: string
+  supervisor: string | null
+  total: number
+  visited: number
+  inProgress: number
+  pending: number
+  notVisited: number
+  clientSeconds: number
+  travelSeconds: number
+  firstCheckin: string | null
+  lastCheckout: string | null
+  outsideDay: number
+  occurrences: TimeOccurrence[]
+  notVisitedList: TimeNotVisited[]
+  live: TimeLiveAlert[]
+}
+
+export interface TimeReport {
+  date: string
+  dateTo: string
+  source: 'EFFEX' | 'TRADEPRO' | 'MISTO' | null
+  isToday: boolean
+  generatedAt: string
+  baseline: { from: string; to: string; observations: number } | null
+  promotores: TimePromotorDay[]
+  warnings: string[]
+}
+
+/** Desvio de tempo novo, devolvido no check-in e no check-out para avisar o promotor na hora. */
+export interface TimingFlag {
+  id: string
+  kind: 'ROTEIRO' | 'DESLOCAMENTO'
+  clientName: string
+  city: string | null
+  valueSeconds: number
+  baseSeconds: number
+  diffSeconds: number
+}
+
+/** Desvios novos e os limites para agendar a notificação com o app minimizado. */
+export interface Timing {
+  flags: TimingFlag[]
+  /** Atendimento aberto: daqui a quantos segundos ele passa do tempo normal no cliente */
+  stayLimit: { visitId: string; clientName: string; afterSeconds: number; baseSeconds: number } | null
+  /** Depois da saída: daqui a quantos segundos o deslocamento passa do normal */
+  travelLimit: { afterSeconds: number; baseSeconds: number } | null
+}
+
+/** O dia do próprio promotor no relatório de tempos. */
+export interface PromotorTimeView {
+  date: string
+  isToday: boolean
+  source: 'EFFEX' | 'TRADEPRO' | null
+  generatedAt: string
+  warnings: string[]
+  day: TimePromotorDay | null
 }

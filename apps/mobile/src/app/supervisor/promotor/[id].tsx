@@ -12,11 +12,16 @@ import { borders, colors, radius, sizes, space, type as typeScale } from '@/lib/
 import type { Client, PermissionTypeDef, ScheduledVisit, SupervisorDay, Visit, VisitModule } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
 
-/** Tipos que fazem sentido para a visita no estado atual. orderApplies: a ordem do roteiro vale hoje e o dia não foi liberado. */
-function applicableTypes(visit: Visit, types: PermissionTypeDef[], orderApplies: boolean) {
+/**
+ * Tipos que fazem sentido para a visita no estado atual. orderApplies: a ordem do roteiro vale hoje e o dia não foi
+ * liberado. dayGeofenceWaived: a cerca já está liberada no dia inteiro.
+ */
+function applicableTypes(visit: Visit, types: PermissionTypeDef[], orderApplies: boolean, dayGeofenceWaived: boolean) {
   return types.filter((t) => {
     if (!t.needsVisit) return false
-    if (t.type === 'CHECKIN_FORA_CERCA') return visit.status === 'PENDENTE' && !visit.geofenceWaived && !visit.client.geofenceExempt
+    if (t.type === 'CHECKIN_FORA_CERCA') {
+      return (visit.status === 'PENDENTE' || visit.status === 'EM_ATENDIMENTO') && !visit.geofenceWaived && !visit.client.geofenceExempt && !dayGeofenceWaived
+    }
     if (t.type === 'DISPENSA_FOTOS') return (visit.status === 'PENDENTE' || visit.status === 'EM_ATENDIMENTO') && !visit.photosWaived
     if (t.type === 'LIVRE_ORDEM_CLIENTE') {
       return orderApplies && visit.status === 'PENDENTE' && visit.origin !== 'EXTRA' && visit.origin !== 'PONTUAL' && !visit.routeOrderWaived
@@ -50,6 +55,7 @@ export default function PromotorDia() {
   const [note, setNote] = useState('')
   const [reordering, setReordering] = useState(false)
   const [freeDay, setFreeDay] = useState(false)
+  const [freeGeofence, setFreeGeofence] = useState(false)
   const [scheduling, setScheduling] = useState(false)
   const [scheduleDate, setScheduleDate] = useState('')
   const [modules, setModules] = useState<VisitModule[]>(DEFAULT_MODULES)
@@ -65,7 +71,12 @@ export default function PromotorDia() {
   const pending = day.visits.filter((v) => v.status === 'PENDENTE')
   const dayOpen = !day.workDay?.closedAt && !day.workDay?.endedAt
   const orderApplies = !!day.routeOrderEnforced && !day.workDay?.routeOrderWaived && dayOpen
-  const visitTypes = visit ? applicableTypes(visit, types, orderApplies) : []
+  const dayGeofenceWaived = !!day.workDay?.geofenceWaived
+  const visitTypes = visit ? applicableTypes(visit, types, orderApplies, dayGeofenceWaived) : []
+  // Atendimentos abertos fora da cerca, com o check-out esperando a liberação
+  const awaitingGeofence = dayGeofenceWaived
+    ? 0
+    : day.visits.filter((v) => v.status === 'EM_ATENDIMENTO' && v.checkinOutsideGeofence && !v.geofenceWaived && !v.client.geofenceExempt).length
   const upcoming = (day.scheduled ?? []).filter((s) => s.date > day.date)
   /** Só clientes das cidades do supervisor e deste promotor */
   const searchClients = (search: string) =>
@@ -96,6 +107,7 @@ export default function PromotorDia() {
     setVisit(null)
     setReordering(false)
     setFreeDay(false)
+    setFreeGeofence(false)
     setScheduling(false)
   }
 
@@ -185,7 +197,26 @@ export default function PromotorDia() {
           {day.workDay?.endedAt ? ` · encerrada às ${formatTime(day.workDay.endedAt)}` : ''}
         </Muted>
         {day.workDay?.routeOrderWaived ? <Banner tone="success" text="Ordem do roteiro liberada no dia inteiro." /> : null}
+        {dayGeofenceWaived ? <Banner tone="success" text="Cerca eletrônica liberada no dia inteiro." /> : null}
+        {awaitingGeofence > 0 ? (
+          <Banner
+            tone="danger"
+            text={`${awaitingGeofence === 1 ? '1 atendimento aberto' : `${awaitingGeofence} atendimentos abertos`} fora da cerca, com o check-out esperando a sua liberação. Toque no cliente para liberar.`}
+          />
+        ) : null}
         <Button title="Incluir visita pontual" variant="secondary" small onPress={openScheduling} />
+        {dayOpen && day.workDay && !dayGeofenceWaived && day.visits.length > 0 ? (
+          <Button
+            title="Liberar a cerca eletrônica do dia"
+            variant="secondary"
+            small
+            onPress={() => {
+              setNote('')
+              setError(null)
+              setFreeGeofence(true)
+            }}
+          />
+        ) : null}
         {orderApplies && pending.length >= 2 ? (
           <Button
             title="Liberar o dia sem ordem do roteiro"
@@ -222,7 +253,7 @@ export default function PromotorDia() {
       <Muted>Toque num cliente para conceder uma liberação.</Muted>
       {day.visits.length === 0 ? <EmptyState title="Sem clientes neste dia" /> : null}
       {day.visits.map((v) => (
-        <VisitCard key={v.id} visit={v} dayOpen={dayOpen} onPress={() => openVisit(v)} />
+        <VisitCard key={v.id} visit={v} dayOpen={dayOpen} dayGeofenceWaived={dayGeofenceWaived} onPress={() => openVisit(v)} />
       ))}
 
       {upcoming.length > 0 ? (
@@ -293,6 +324,14 @@ export default function PromotorDia() {
         <Field label="Observação para o promotor" value={note} onChangeText={setNote} multiline placeholder="Opcional" />
         {error ? <Banner tone="danger" text={error} /> : null}
         <Button title="Conceder liberação" loading={busy} onPress={() => grant({ type: 'LIVRE_ORDEM_DIA' })} />
+      </Sheet>
+
+      <Sheet visible={freeGeofence} title="Liberar a cerca eletrônica do dia" onClose={closeAll}>
+        <Muted>{types.find((t) => t.type === 'CERCA_LIVRE_DIA')?.description}</Muted>
+        <Muted>Os pedidos de liberação de cerca deste promotor que estão aguardando ficam resolvidos junto.</Muted>
+        <Field label="Observação para o promotor" value={note} onChangeText={setNote} multiline placeholder="Opcional" />
+        {error ? <Banner tone="danger" text={error} /> : null}
+        <Button title="Conceder liberação" loading={busy} onPress={() => grant({ type: 'CERCA_LIVRE_DIA' })} />
       </Sheet>
 
       <Sheet visible={scheduling} title="Visita pontual" onClose={closeAll}>

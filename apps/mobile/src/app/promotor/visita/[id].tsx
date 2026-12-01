@@ -32,11 +32,22 @@ import {
 import { distanceMeters, getPreciseLocation, getQuickLocation, LocationError, type CurrentLocation } from '@/lib/location'
 import { shrinkPhoto } from '@/lib/photo'
 import { borders, colors, elevated, sizes, space, type } from '@/lib/theme'
-import type { CheckinResult, Photo, PhotoType, Visit, VisitStep, VisitTask } from '@/lib/types'
+import { applyTiming } from '@/lib/timing'
+import type { CheckinResult, Photo, PhotoType, Timing, Visit, VisitStep, VisitTask } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
 import { stepLine, visitSteps, type StepKey } from '@/lib/visitSteps'
 
-type Action = 'checkin' | 'reopen' | 'checkout' | 'justify' | 'remove' | 'stock'
+type Action = 'checkin' | 'reopen' | 'checkout' | 'justify' | 'remove' | 'stock' | 'location'
+
+/** Pergunta com Confirmar/Cancelar que devolve a resposta (o Alert do React Native só tem callback). */
+function confirm(title: string, message: string, okText: string) {
+  return new Promise<boolean>((resolve) =>
+    Alert.alert(title, message, [
+      { text: 'Cancelar', style: 'cancel', onPress: () => resolve(false) },
+      { text: okText, onPress: () => resolve(true) },
+    ], { cancelable: true, onDismiss: () => resolve(false) }),
+  )
+}
 type OpenMode = 'checkin' | 'reopen'
 type Asset = ImagePicker.ImagePickerAsset
 type UploadExtra = PhotoExtra & { productIds?: string[]; takenAt?: string }
@@ -217,6 +228,15 @@ export default function VisitaScreen() {
     !isNext
   const nextVisit = day.visits.find((v) => v.id === day.nextVisitId)
   const radius = rules.geofenceRadiusMeters
+  // Cerca liberada pelo supervisor (neste cliente ou no dia inteiro): check-out de qualquer lugar e o promotor pode
+  // atualizar a localização do cliente
+  const geofenceWaived = visit.geofenceWaived || !!day.workDay?.geofenceWaived
+  const geofenceOpen = geofenceWaived || visit.client.geofenceExempt
+  const geofenceRequest = pendingRequests.find((r) => r.type === 'CHECKIN_FORA_CERCA')
+  // Entrou fora da cerca: o atendimento segue, mas o check-out espera a liberação
+  const awaitingGeofence = visit.status === 'EM_ATENDIMENTO' && !!visit.checkinOutsideGeofence && !geofenceOpen
+  // Pedido de cerca feito pelo promotor antes do check-in: avisa que o check-out depende da liberação
+  const requestedGeofence = visit.status === 'PENDENTE' && !!geofenceRequest && !geofenceOpen
   const needsFacade = rules.requireFacadePhotoOnCheckin && !visit.photosWaived
   const sessions = visit.sessions ?? []
   const reopened = sessions.length > 1
@@ -268,18 +288,19 @@ export default function VisitaScreen() {
     )
   }
 
-  /** noRelease: a liberação de cerca não se aplica (reabertura ou justificativa na volta do almoço). */
+  /** noRelease: a liberação de cerca não se aplica (justificativa na volta do almoço). */
   function handleError(e: unknown, title: string, opts: { noRelease?: boolean } = {}) {
     if (e instanceof LocationError) return Alert.alert('Localização', e.message)
     if (!(e instanceof ApiError)) return Alert.alert(title, errorMessage(e))
     const close = { text: 'Fechar', style: 'cancel' as const }
+    const askRelease = { text: 'Pedir liberação', onPress: () => goRequest('CHECKIN_FORA_CERCA') }
     switch (e.code) {
       case 'FORA_DA_CERCA':
-        return Alert.alert(
-          'Fora da cerca eletrônica',
-          e.message,
-          opts.noRelease || visit!.status !== 'PENDENTE' ? [close] : [close, { text: 'Pedir liberação', onPress: () => goRequest('CHECKIN_FORA_CERCA') }],
-        )
+        // Check-out fora da cerca (regra "cerca no check-out"): a liberação da cerca do cliente resolve
+        return Alert.alert('Fora da cerca eletrônica', e.message, opts.noRelease || visit!.status !== 'EM_ATENDIMENTO' || geofenceRequest ? [close] : [close, askRelease])
+      case 'CERCA_PENDENTE':
+        void refreshAll()
+        return Alert.alert('Aguardando liberação da cerca', e.message, e.details?.requestPending ? [close] : [close, askRelease])
       case 'FORA_DA_ORDEM':
         return askOrderChange()
       case 'ATENDIMENTO_EM_ANDAMENTO':
@@ -329,13 +350,24 @@ export default function VisitaScreen() {
   /** Avisos da abertura: volta do almoço e atendimentos esquecidos encerrados pelo sistema. */
   function notifyCheckin(result: CheckinResult) {
     const messages: string[] = []
+    if (result.outsideGeofence) {
+      messages.push(
+        `Você abriu o atendimento a ${formatDistance(result.outsideGeofence.distance)} do cliente, fora da cerca eletrônica. Pode seguir normalmente: o supervisor já foi avisado, e o check-out fica liberado quando ele liberar a cerca.`,
+      )
+    }
     if (result.reopened) messages.push('Continue de onde parou: fotos, produtos, ruptura e atividades já feitos continuam valendo. Faça o check-out ao terminar.')
     if (result.lunchEndedAt) messages.push(`Almoço encerrado às ${formatTime(result.lunchEndedAt)}.`)
     for (const c of result.autoClosedVisits ?? []) {
       messages.push(`O atendimento em ${c.clientName} foi encerrado automaticamente às ${formatTime(c.checkoutAt)} (horário da última foto tirada).`)
     }
     if (messages.length === 0) return
-    const title = result.reopened ? 'Atendimento reaberto' : result.lunchEndedAt && !result.autoClosedVisits?.length ? 'Volta do almoço' : 'Atendimento aberto'
+    const title = result.outsideGeofence
+      ? 'Aberto fora da cerca'
+      : result.reopened
+        ? 'Atendimento reaberto'
+        : result.lunchEndedAt && !result.autoClosedVisits?.length
+          ? 'Volta do almoço'
+          : 'Atendimento aberto'
     Alert.alert(title, messages.join('\n\n'))
   }
 
@@ -356,6 +388,7 @@ export default function VisitaScreen() {
     }
     await refreshAll()
     notifyCheckin(result)
+    void applyTiming(result.timing, 'checkin')
   }
 
   /**
@@ -377,19 +410,15 @@ export default function VisitaScreen() {
       if (rules.maxLocationAccuracyMeters > 0 && loc.accuracy != null && loc.accuracy > rules.maxLocationAccuracyMeters) {
         return Alert.alert('GPS impreciso', `Sinal de GPS impreciso (${Math.round(loc.accuracy)} m). Vá para um local aberto e tente de novo.`)
       }
+      // Fora da cerca o atendimento abre, mas o check-out espera a liberação do supervisor: confirma antes da câmera
       const distance = distanceMeters(loc.latitude, loc.longitude, visit!.client.latitude, visit!.client.longitude)
-      if (distance > radius && !visit!.geofenceWaived && !visit!.client.geofenceExempt) {
-        if (mode === 'reopen') {
-          return Alert.alert('Fora da cerca eletrônica', `Você está a ${formatDistance(distance)} do cliente. Para reabrir o atendimento, esteja a até ${radius} m da loja.`)
-        }
-        return Alert.alert(
+      if (distance > radius && !geofenceOpen) {
+        const go = await confirm(
           'Fora da cerca eletrônica',
-          `Você está a ${formatDistance(distance)} do cliente. O atendimento só abre a até ${radius} m. Se estiver no local, peça liberação ao supervisor.`,
-          [
-            { text: 'Fechar', style: 'cancel' },
-            { text: 'Pedir liberação', onPress: () => goRequest('CHECKIN_FORA_CERCA') },
-          ],
+          `Você está a ${formatDistance(distance)} do cliente (a cerca é de ${radius} m). Pode ${mode === 'reopen' ? 'reabrir' : 'abrir'} o atendimento e seguir normalmente, mas o check-out só será liberado depois que o supervisor liberar a cerca. O pedido vai para ele automaticamente.`,
+          mode === 'reopen' ? 'Reabrir mesmo assim' : 'Abrir mesmo assim',
         )
+        if (!go) return
       }
       if (needsFacade) {
         const asset = await takePicture()
@@ -418,11 +447,33 @@ export default function VisitaScreen() {
     try {
       // GPS falhando não trava o check-out; a API recusa se a regra exigir a cerca no check-out
       const loc = await getPreciseLocation().catch(() => getQuickLocation())
-      await api(`/promotor/visits/${visit!.id}/checkout`, { body: { ...(loc ?? {}), notes: notes.trim() || undefined } })
+      const out = await api<{ timing?: Timing }>(`/promotor/visits/${visit!.id}/checkout`, { body: { ...(loc ?? {}), notes: notes.trim() || undefined } })
       await refreshAll()
+      void applyTiming(out.timing, 'checkout')
       Alert.alert('Atendimento finalizado', 'Bom trabalho! Siga para o próximo cliente.', [{ text: 'OK', onPress: () => router.back() }])
     } catch (e) {
       handleError(e, 'Check-out não realizado')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  /** Com a cerca liberada, grava a posição atual como a localização do cliente (vale para as próximas visitas). */
+  async function updateClientLocation() {
+    const go = await confirm(
+      'Atualizar localização do cliente',
+      `Sua posição atual vai virar a localização de ${visit!.client.name}, usada na cerca eletrônica das próximas visitas. Faça isso na frente da loja, em local aberto.`,
+      'Atualizar',
+    )
+    if (!go) return
+    setBusy('location')
+    try {
+      const loc = await getPreciseLocation()
+      await api(`/promotor/visits/${visit!.id}/client-location`, { body: loc })
+      await refreshAll()
+      Alert.alert('Localização atualizada', `A localização de ${visit!.client.name} foi atualizada.`)
+    } catch (e) {
+      handleError(e, 'Localização não atualizada')
     } finally {
       setBusy(null)
     }
@@ -590,7 +641,9 @@ export default function VisitaScreen() {
           ? { title: uploading === 'ATIVIDADE_EXTRA' ? 'Enviando...' : 'Fotografar atividade', onPress: () => void capture('ATIVIDADE_EXTRA', { taskId: firstTask.id }), disabled: !!uploading }
           : { title: 'Concluir atividade', onPress: () => firstTask && setCompletingTask(firstTask) }
       default:
-        return { title: 'Fazer check-out', onPress: checkout, loading: busy === 'checkout', disabled: !!uploading }
+        return awaitingGeofence
+          ? { title: 'Check-out aguardando liberação do supervisor', onPress: checkout, disabled: true }
+          : { title: 'Fazer check-out', onPress: checkout, loading: busy === 'checkout', disabled: !!uploading }
     }
   })()
   const stepText = stepLine(stepInfo)
@@ -716,10 +769,51 @@ export default function VisitaScreen() {
         />
       ) : null}
 
-      {pendingRequests.map((r) => (
-        <Banner key={r.id} tone="info" text={`Aguardando supervisor: ${permissionLabels[r.type] ?? r.type}`} />
-      ))}
-      {visit.geofenceWaived && visit.status !== 'CONCLUIDA' ? <Banner tone="success" text="Supervisor liberou este cliente fora da cerca eletrônica." /> : null}
+      {pendingRequests
+        .filter((r) => r.type !== 'CHECKIN_FORA_CERCA' || !(requestedGeofence || awaitingGeofence))
+        .map((r) => (
+          <Banner key={r.id} tone="info" text={`Aguardando supervisor: ${permissionLabels[r.type] ?? r.type}`} />
+        ))}
+      {requestedGeofence ? (
+        <Banner
+          tone="danger"
+          text="Pedido de liberação da cerca eletrônica enviado. O CHECK-OUT SÓ PODERÁ SER CONCLUÍDO COM A LIBERAÇÃO DO SUPERVISOR."
+        />
+      ) : null}
+      {awaitingGeofence ? (
+        <>
+          <Banner
+            tone="danger"
+            text={
+              geofenceRequest
+                ? 'Atenção: você abriu este atendimento fora da cerca eletrônica. O CHECK-OUT NÃO SERÁ POSSÍVEL sem a liberação do supervisor. Pode seguir com o atendimento normalmente: o pedido já foi enviado a ele.'
+                : 'Atenção: você abriu este atendimento fora da cerca eletrônica. O CHECK-OUT NÃO SERÁ POSSÍVEL sem a liberação do supervisor. Envie o pedido de liberação.'
+            }
+          />
+          {!geofenceRequest ? <Button title="Pedir liberação da cerca" variant="secondary" onPress={() => goRequest('CHECKIN_FORA_CERCA')} /> : null}
+        </>
+      ) : null}
+      {geofenceWaived && visit.status !== 'CONCLUIDA' ? (
+        <Banner
+          tone="success"
+          text={
+            visit.geofenceWaived
+              ? 'O supervisor liberou a cerca eletrônica deste cliente: check-out de qualquer lugar.'
+              : 'O supervisor liberou a cerca eletrônica hoje: check-in e check-out de qualquer lugar.'
+          }
+        />
+      ) : null}
+      {geofenceWaived && inProgress ? (
+        <Card>
+          <Text style={styles.optionText}>Localização do cliente</Text>
+          <Muted>
+            {visit.clientLocationUpdatedAt
+              ? `Atualizada por você às ${formatTime(visit.clientLocationUpdatedAt)}. Se ficou errada, atualize de novo na frente da loja.`
+              : 'Com a cerca liberada, você pode gravar a sua posição atual como a localização deste cliente. Faça isso na frente da loja.'}
+          </Muted>
+          <Button title="Atualizar localização do cliente" variant="secondary" small onPress={() => void updateClientLocation()} loading={busy === 'location'} disabled={!!busy} />
+        </Card>
+      ) : null}
       {visit.photosWaived ? (
         <Banner tone="success" text={`Supervisor dispensou as fotos deste cliente (fachada${hasPhotoStep ? ', antes, depois e ruptura' : ''}).`} />
       ) : null}
@@ -862,10 +956,25 @@ export default function VisitaScreen() {
             n={numberOf('CHECKOUT')}
             title="Encerrar atendimento"
             state={stepState('CHECKOUT')}
-            detail={rules.requireGeofenceOnCheckout && !visit.client.geofenceExempt ? 'O check-out também precisa ser feito na loja.' : undefined}
+            detail={
+              awaitingGeofence
+                ? 'Aguardando o supervisor liberar a cerca eletrônica.'
+                : rules.requireGeofenceOnCheckout && !geofenceOpen
+                  ? 'O check-out também precisa ser feito na loja.'
+                  : undefined
+            }
           >
             <Field label="Observações do atendimento" value={notes} onChangeText={setNotes} multiline placeholder="Opcional" />
-            {ownButton('CHECKOUT') ? <Button title="Fazer check-out" variant="secondary" onPress={checkout} loading={busy === 'checkout'} disabled={!!uploading} /> : null}
+            {ownButton('CHECKOUT') ? (
+              <Button
+                title="Fazer check-out"
+                variant="secondary"
+                onPress={checkout}
+                loading={busy === 'checkout'}
+                disabled={!!uploading || awaitingGeofence}
+                missing={awaitingGeofence ? 'O check-out não será possível sem a liberação da cerca pelo supervisor.' : null}
+              />
+            ) : null}
           </Step>
 
           {hasActivities ? tasksBlock : null}

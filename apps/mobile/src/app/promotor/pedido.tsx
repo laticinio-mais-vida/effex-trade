@@ -10,7 +10,8 @@ import { type as typeScale } from '@/lib/theme'
 import type { Client } from '@/lib/types'
 
 const descriptions: Record<string, string> = {
-  CHECKIN_FORA_CERCA: 'O supervisor libera o check-in neste cliente mesmo fora do raio da cerca eletrônica.',
+  CHECKIN_FORA_CERCA:
+    'O supervisor libera a cerca eletrônica deste cliente: o check-out fica liberado mesmo fora do raio, e você pode atualizar a localização do cliente.',
   DISPENSA_FOTOS: 'O supervisor libera a finalização do atendimento sem as fotos obrigatórias.',
   SUBSTITUIR_CLIENTE: 'O supervisor troca este cliente do roteiro por outro.',
   LIVRE_ORDEM_CLIENTE: 'O supervisor tira este cliente da ordem do roteiro: você pode atendê-lo a qualquer momento, e os demais seguem a ordem.',
@@ -57,7 +58,13 @@ export default function PedidoLiberacao() {
         },
       })
       await reload()
-      Alert.alert('Pedido enviado', 'Você será avisado aqui quando o supervisor responder.', [{ text: 'OK', onPress: () => router.back() }])
+      Alert.alert(
+        'Pedido enviado',
+        type === 'CHECKIN_FORA_CERCA'
+          ? 'O check-out deste cliente só poderá ser concluído com a liberação do supervisor. Você será avisado aqui quando ele responder.'
+          : 'Você será avisado aqui quando o supervisor responder.',
+        [{ text: 'OK', onPress: () => router.back() }],
+      )
     } catch (e) {
       setError(errorMessage(e))
     } finally {
