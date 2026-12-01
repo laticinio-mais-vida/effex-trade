@@ -27,7 +27,7 @@ try { Rodar 'build do painel' { npm run build } } finally { Pop-Location }
 
 Write-Host '2/4 Empacotando...'
 $api = Join-Path $raiz 'apps\api'
-Rodar 'pacote da API' { tar -czf "$tmp\api.tgz" --exclude=src/generated -C $api src prisma scripts package.json package-lock.json prisma.config.ts tsconfig.json Dockerfile .dockerignore }
+Rodar 'pacote da API' { tar -czf "$tmp\api.tgz" --exclude=src/generated -C $api src prisma scripts assets package.json package-lock.json prisma.config.ts tsconfig.json Dockerfile .dockerignore }
 Rodar 'pacote do painel' { tar -czf "$tmp\web.tgz" -C (Join-Path $raiz 'apps\admin\dist') . }
 Rodar 'pacote do deploy' { tar -czf "$tmp\deploy.tgz" -C (Join-Path $raiz 'deploy') docker-compose.yml Caddyfile.web caddy-bloco.txt backup_banco.sh instalar.sh }
 
