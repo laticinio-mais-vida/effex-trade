@@ -23,7 +23,11 @@ const pad = (n: number) => String(n).padStart(2, '0')
 /** Tempo absoluto HH:MM:SS */
 export const fmtHms = (s: number) => `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(Math.floor(s % 60))}`
 /** Tempo curto de resumo: 2h58 (ou 12min abaixo de 1 h) */
-export const fmtShort = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}h${pad(Math.floor((s % 3600) / 60))}` : `${Math.round(s / 60)}min`)
+/** Arredonda para o minuto antes de separar as horas: 59min30s vira 1h00 (e não 60min) */
+export const fmtShort = (s: number) => {
+  const m = Math.round(s / 60)
+  return m >= 60 ? `${Math.floor(m / 60)}h${pad(m % 60)}` : `${m}min`
+}
 /** Diferença curta e com sinal: +1h49, -32min */
 export const fmtDiff = (s: number) => `${s < 0 ? '-' : '+'}${fmtShort(Math.abs(s))}`
 const fmtClock = (d: Date | null) =>

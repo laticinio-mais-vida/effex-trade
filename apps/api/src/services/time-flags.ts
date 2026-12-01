@@ -113,7 +113,10 @@ async function saveNewFlags(promotorId: string, date: string, wanted: Occurrence
 // ---------- Push ao supervisor ----------
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
-const short = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}h${pad2(Math.floor((s % 3600) / 60))}` : `${Math.max(1, Math.round(s / 60))} min`)
+const short = (s: number) => {
+  const m = Math.max(1, Math.round(s / 60))
+  return m >= 60 ? `${Math.floor(m / 60)}h${pad2(m % 60)}` : `${m} min`
+}
 
 /** Avisa o supervisor (push) de cada desvio novo: acima da média ou muito curto. */
 async function notifyTeam(promotorId: string, fresh: Occurrence[]) {

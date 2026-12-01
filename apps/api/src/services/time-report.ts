@@ -22,6 +22,7 @@ import { promotorScope } from './scope'
  */
 
 export const MIN_OBSERVATIONS = 3
+const NO_BASELINE = 'Não há histórico anterior a esta data para calcular as medianas: nada foi sinalizado.'
 export const RATIO_LIMIT = 2
 export const MIN_DIFF_SECONDS = 15 * 60
 export const WINDOW_MONTHS = 3
@@ -84,6 +85,15 @@ const localDay = (d: Date) => todayIn(env.timezone, d)
 const seconds = (a: Date, b: Date) => Math.max(0, Math.round((b.getTime() - a.getTime()) / 1000))
 export const userKey = (id: string) => `u:${id}`
 
+/**
+ * Deslocamento que começou em outro dia não é deslocamento: é o roteiro que ficou aberto (ex.: saiu do último cliente
+ * no sábado e só abriu o próximo na segunda). Vale 0, no total do dia, nas ocorrências e nas medianas.
+ */
+export function sameDayTravel(checkinAt: Date | null, travelSeconds: number) {
+  if (!checkinAt || travelSeconds <= 0) return travelSeconds
+  return localDay(new Date(checkinAt.getTime() - travelSeconds * 1000)) === localDay(checkinAt) ? travelSeconds : 0
+}
+
 // ---------- Visitas do EFFEX ----------
 
 const nativeInclude = {
@@ -96,7 +106,10 @@ const nativeInclude = {
 
 type NativeVisit = Prisma.VisitGetPayload<{ include: typeof nativeInclude }>
 
-/** Deslocamento (segundos) até cada visita do dia, pela mesma regra do relatório de execução (reports.ts, computeTravel). */
+/**
+ * Deslocamento (segundos) até cada visita do dia, pela mesma regra do relatório de execução (reports.ts, computeTravel),
+ * menos o intervalo entre duas aberturas seguidas do mesmo cliente (ele não saiu de um cliente para outro).
+ */
 function nativeTravel(visits: NativeVisit[]) {
   const result = new Map<string, number>()
   const byDay = new Map<string, NativeVisit[]>()
@@ -105,10 +118,14 @@ function nativeTravel(visits: NativeVisit[]) {
     const wd = day[0]!.workDay
     const pauses = wd.reopens.map((r) => ({ from: r.endedAt ?? r.closedAt, to: r.reopenedAt })).filter((p) => p.from < p.to)
     const sessions = day.flatMap((v) => v.sessions.map((s) => ({ ...s, visitId: v.id })))
-    for (const { to, start: legStart } of travelLegs(sessions)) {
+    for (const { from, to, start: legStart } of travelLegs(sessions)) {
+      // Fechou e reabriu o mesmo cliente: o intervalo entre as duas aberturas não é deslocamento
+      if (from.visitId === to.visitId) continue
       let start = legStart
       for (const p of pauses) if (p.to > start && p.from < to.checkinAt && p.to <= to.checkinAt) start = p.to
       const afterLunch = !!wd.lunchStartedAt && wd.lunchStartedAt >= start && wd.lunchStartedAt <= to.checkinAt
+      // Saiu de um cliente num dia e só chegou no outro no dia seguinte: não é deslocamento
+      if (localDay(start) !== localDay(to.checkinAt)) continue
       result.set(to.visitId, (result.get(to.visitId) ?? 0) + seconds(start, afterLunch ? wd.lunchStartedAt! : to.checkinAt))
     }
   }
@@ -178,7 +195,7 @@ function historyRows(rows: HistoryRowDb[]): DayRow[] {
       checkinAt: h.checkinAt,
       checkoutAt: h.checkoutAt,
       clientSeconds: h.clientSeconds,
-      travelSeconds: h.travelSeconds,
+      travelSeconds: sameDayTravel(h.checkinAt, h.travelSeconds),
       state: visited ? 'FEITA' : justified ? 'JUSTIFICADA' : 'NAO_FEITA',
       reason: h.reason,
       comment: h.comment,
@@ -406,7 +423,7 @@ export async function timeReport(date: string, scope: Scope = {}, now = new Date
   const baseline = await getBaseline(date)
   const hasBaseline = baseline.observations > 0
   if (hasBaseline) base.baseline = { from: baseline.from, to: baseline.to, observations: baseline.observations }
-  else warnings.push('Não há histórico anterior a esta data para calcular as medianas: nada foi sinalizado.')
+  else warnings.push(NO_BASELINE)
 
   const byPromotor = new Map<string, DayRow[]>()
   for (const r of rows) byPromotor.set(r.promotorKey, [...(byPromotor.get(r.promotorKey) ?? []), r])
@@ -472,7 +489,7 @@ export async function timeReport(date: string, scope: Scope = {}, now = new Date
       const last = list.filter((r) => r.checkoutAt).sort((a, b) => b.checkoutAt!.getTime() - a.checkoutAt!.getTime())[0]
       const wd = visits.find((v) => v.promotorId === first.promotorId)?.workDay
       // A caminho do próximo cliente: saiu do último, não abriu outro, o roteiro segue aberto e o almoço não começou depois
-      if (!open && last?.checkoutAt && wd && !wd.closedAt && !(wd.lunchStartedAt && wd.lunchStartedAt >= last.checkoutAt)) {
+      if (!open && last?.checkoutAt && localDay(last.checkoutAt) === date && wd && !wd.closedAt && !(wd.lunchStartedAt && wd.lunchStartedAt >= last.checkoutAt)) {
         const elapsed = seconds(last.checkoutAt, now)
         const tref = travelRef(baseline, key, null)
         if (tref && judge(elapsed, tref.base).above) day.live.push({ kind: 'DESLOCAMENTO_LONGO', clientName: null, city: null, since: last.checkoutAt, elapsedSeconds: elapsed, baseSeconds: tref.base, fallback: true })
@@ -536,7 +553,16 @@ export async function timeReportRange(from: string, to: string, scope: Scope = {
       observations: withBase.at(-1)!.baseline!.observations,
     }
   }
-  const warnings = new Set(reports.flatMap((r) => r.warnings).filter((w) => !/^Nenhum roteiro/.test(w)))
+  // Sem histórico só em parte dos dias: o aviso diz quais (nos outros, a comparação valeu)
+  const noBase = reports.filter((r) => r.warnings.includes(NO_BASELINE)).map((r) => r.date)
+  const withRows = reports.filter((r) => r.promotores.length).length
+  const warnings = new Set(reports.flatMap((r) => r.warnings).filter((w) => !/^Nenhum roteiro/.test(w) && w !== NO_BASELINE))
+  if (noBase.length && noBase.length === withRows) warnings.add(NO_BASELINE)
+  else if (noBase.length) {
+    const list = noBase.map((d) => `${d.slice(8, 10)}/${d.slice(5, 7)}`).join(', ')
+    const one = noBase.length === 1
+    warnings.add(`Sem histórico anterior para calcular as medianas em ${one ? 'um dia' : `${noBase.length} dias`} do período (${list}): ${one ? 'nesse dia' : 'nesses dias'} nada foi sinalizado.`)
+  }
   out.warnings.push(...warnings)
 
   const byKey = new Map<string, PromotorDay>()

@@ -201,7 +201,9 @@ export function fmtHms(seconds: number) {
 
 /** Tempo curto em segundos: 2h58 (ou 12min abaixo de 1 h) */
 export function fmtShort(seconds: number) {
-  return seconds >= 3600 ? `${Math.floor(seconds / 3600)}h${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}` : `${Math.round(seconds / 60)}min`
+  // Arredonda para o minuto antes de separar as horas: 59min30s vira 1h00 (e não 60min)
+  const minutes = Math.round(seconds / 60)
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, '0')}` : `${minutes}min`
 }
 
 /** Diferença curta e com sinal: +1h49, -32min */

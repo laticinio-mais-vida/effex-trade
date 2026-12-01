@@ -5,7 +5,6 @@ import { Alert, Text } from 'react-native'
 import { Badge, Banner, Button, Card, EmptyState, ErrorView, LoadingView, Muted, Row, Screen, SectionTitle, styles } from '@/components/ui'
 import { api, errorMessage } from '@/lib/api'
 import { formatDate, formatDiff, formatHms, formatLongDate, formatShort, formatTime, todayLocal } from '@/lib/format'
-import { downloadAndShare } from '@/lib/shareFile'
 import { colors, type } from '@/lib/theme'
 import type { TimeOccurrence, TimePromotorDay, TimeReport } from '@/lib/types'
 import { emitBadgesChanged } from '@/lib/events'
@@ -36,7 +35,6 @@ export default function Tempos() {
   const [from, setFrom] = useState(todayLocal())
   const [to, setTo] = useState(todayLocal())
   const [open, setOpen] = useState<Record<string, boolean>>({})
-  const [sending, setSending] = useState(false)
   const isToday = to === todayLocal()
   const ranged = from !== to
   const query = useQuery(() => api<TimeReport>(`/supervisor/time-report?from=${from}&to=${to}`), [from, to])
@@ -58,20 +56,6 @@ export default function Tempos() {
     total: days.reduce((s, p) => s + p.total, 0),
     occurrences: days.reduce((s, p) => s + p.occurrences.length, 0),
     notVisited: days.reduce((s, p) => s + p.notVisited, 0),
-  }
-
-  /** Gera o PDF ou JPEG no servidor e abre o menu de compartilhar. Sem `promotor`, é o consolidado da equipe. */
-  async function share(format: 'pdf' | 'jpeg', promotor?: TimePromotorDay) {
-    setSending(true)
-    try {
-      const query = `from=${from}&to=${to}&format=${format}${promotor ? `&promotor=${encodeURIComponent(promotor.key)}` : ''}`
-      const slug = promotor ? promotor.name.normalize('NFD').replace(/[^A-Za-z0-9]+/g, '_') : 'equipe'
-      await downloadAndShare(`/supervisor/time-report/file?${query}`, `Roteiro_${slug}_${from}${ranged ? `_a_${to}` : ''}.${format === 'jpeg' ? 'jpg' : 'pdf'}`, format === 'jpeg' ? 'image/jpeg' : 'application/pdf')
-    } catch (e) {
-      Alert.alert('Não foi possível enviar', errorMessage(e))
-    } finally {
-      setSending(false)
-    }
   }
 
   async function acknowledge(flagId: string) {
@@ -109,14 +93,9 @@ export default function Tempos() {
             </Muted>
           </Card>
 
-          <Row style={{ gap: 8 }}>
-            <Button title="Enviar PDF da equipe" variant="secondary" small disabled={sending} onPress={() => void share('pdf')} style={{ flex: 1 }} />
-            <Button title="Enviar JPEG da equipe" variant="secondary" small disabled={sending} onPress={() => void share('jpeg')} style={{ flex: 1 }} />
-          </Row>
-
           <SectionTitle>Promotores</SectionTitle>
           {days.map((p) => (
-            <PromotorCard key={p.key} p={p} ranged={ranged} expanded={!!open[p.key]} onToggle={() => setOpen((o) => ({ ...o, [p.key]: !o[p.key] }))} onShare={(f) => void share(f, p)} onAck={acknowledge} sending={sending} />
+            <PromotorCard key={p.key} p={p} ranged={ranged} expanded={!!open[p.key]} onToggle={() => setOpen((o) => ({ ...o, [p.key]: !o[p.key] }))} onAck={acknowledge} />
           ))}
           {days.some((p) => p.occurrences.some((o) => o.fallback)) ? <Muted>* sem histórico suficiente para a referência própria: comparação feita contra a média geral.</Muted> : null}
         </>
@@ -125,7 +104,7 @@ export default function Tempos() {
   )
 }
 
-function PromotorCard({ p, ranged, expanded, onToggle, onShare, onAck, sending }: { p: TimePromotorDay; ranged: boolean; expanded: boolean; onToggle: () => void; onShare: (format: 'pdf' | 'jpeg') => void; onAck: (flagId: string) => void; sending: boolean }) {
+function PromotorCard({ p, ranged, expanded, onToggle, onAck }: { p: TimePromotorDay; ranged: boolean; expanded: boolean; onToggle: () => void; onAck: (flagId: string) => void }) {
   const waiting = p.pending + p.inProgress
   return (
     <Card onPress={onToggle}>
@@ -143,10 +122,6 @@ function PromotorCard({ p, ranged, expanded, onToggle, onShare, onAck, sending }
 
       {expanded ? (
         <>
-          <Row style={{ gap: 8 }}>
-            <Button title="Enviar PDF" variant="secondary" small disabled={sending} onPress={() => onShare('pdf')} style={{ flex: 1 }} />
-            <Button title="Enviar JPEG" variant="secondary" small disabled={sending} onPress={() => onShare('jpeg')} style={{ flex: 1 }} />
-          </Row>
           {p.occurrences.length === 0 ? <Muted>Nenhum ponto fora da média neste período.</Muted> : null}
           {p.occurrences.map((o) => {
             const tone = o.direction === 'ABAIXO' ? colors.emAtendimento : colors.justificado
