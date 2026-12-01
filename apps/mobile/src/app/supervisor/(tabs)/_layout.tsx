@@ -13,6 +13,8 @@ export default function SupervisorTabs() {
   const [counts, setCounts] = useState({ requests: 0, alerts: 0, vendorAudits: 0, photos: 0, contests: 0, times: 0 })
   // Desvios de tempo sem ciente na última consulta (null: ainda não consultou), para avisar só os novos
   const lastTimes = useRef<number | null>(null)
+  // Pedidos de liberação pendentes na última consulta (ex.: check-in fora da cerca), para avisar só os novos
+  const lastRequests = useRef<number | null>(null)
   const tabsOptions = useTabsOptions()
   useSupervisorPush()
 
@@ -27,6 +29,15 @@ export default function SupervisorTabs() {
           Alert.alert('Tempo fora da média', `${times - lastTimes.current} novo(s) desvio(s) de tempo na sua equipe. Veja na aba Tempos.`)
         }
         lastTimes.current = times
+        if (lastRequests.current != null && s.pendingRequests > lastRequests.current) {
+          const n = s.pendingRequests - lastRequests.current
+          Vibration.vibrate([0, 300, 150, 300])
+          Alert.alert(
+            'Pedido de liberação',
+            `${n === 1 ? 'Chegou 1 pedido novo' : `Chegaram ${n} pedidos novos`} de liberação (ex.: check-in fora da cerca, que trava o check-out até você liberar). Veja na aba Liberações.`,
+          )
+        }
+        lastRequests.current = s.pendingRequests
         // Alerta novo (ex.: almoço acima do limite): avisa com diálogo e vibração, uma vez por alerta
         if (alerts > 0) fetchOpenAlerts().then(notifyNewAlerts).catch(() => {})
       })

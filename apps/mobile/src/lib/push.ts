@@ -1,3 +1,4 @@
+import { isRunningInExpoGo } from 'expo'
 import * as Notifications from 'expo-notifications'
 import { router } from 'expo-router'
 import { useEffect } from 'react'
@@ -13,6 +14,9 @@ import { api } from './api'
 
 const CHANNEL = 'supervisor'
 let current: string | null = null
+// O Expo Go (SDK 53+) não tem push no Android e o expo-notifications dá erro ao tentar: lá, o supervisor fica só com
+// os avisos de dentro do app. É o mesmo teste que o expo-notifications usa para dar o erro
+const pushIndisponivel = Platform.OS === 'android' && isRunningInExpoGo()
 
 async function register() {
   if (Platform.OS !== 'android') return
@@ -37,6 +41,7 @@ async function register() {
 /** Registra o celular e abre a aba certa quando o supervisor toca no aviso. Usar no layout do supervisor. */
 export function useSupervisorPush() {
   useEffect(() => {
+    if (pushIndisponivel) return
     void register()
     const tokenSub = Notifications.addPushTokenListener(() => void register())
     const openScreen = (data: unknown) => {

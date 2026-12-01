@@ -126,9 +126,14 @@ export interface Visit {
   checkinAt: string | null
   checkinDistance: number | null
   checkoutAt: string | null
+  /** Cerca liberada pelo supervisor neste cliente: libera o check-out e a atualização da localização do cliente. */
   geofenceWaived: boolean
   /** Check-in fora do raio aceito porque o cliente está dispensado da cerca. */
   checkinWithoutGeofence?: boolean
+  /** Check-in fora da cerca sem liberação: o check-out espera o supervisor liberar a cerca. */
+  checkinOutsideGeofence?: boolean
+  /** Localização do cliente atualizada pelo promotor neste atendimento. */
+  clientLocationUpdatedAt?: string | null
   photosWaived: boolean
   /** Liberado pelo supervisor da ordem do roteiro: pode ser atendido a qualquer momento. */
   routeOrderWaived?: boolean
@@ -155,6 +160,8 @@ export interface CheckinResult extends Visit {
   autoClosedVisits?: { visitId: string; clientName: string; checkoutAt: string }[]
   /** Preenchido quando esta abertura foi a volta do almoço. */
   lunchEndedAt?: string | null
+  /** Abriu fora da cerca: o check-out espera a liberação do supervisor (o pedido vai sozinho). */
+  outsideGeofence?: { distance: number; radius: number } | null
   /** Desvios de tempo do momento e limites para as notificações. */
   timing?: Timing
 }
@@ -204,6 +211,8 @@ export interface Day {
     reopenedAt?: string | null
     /** Supervisor liberou o dia inteiro da ordem do roteiro (rules.enforceRouteOrder já vem desligado). */
     routeOrderWaived?: boolean
+    /** Supervisor liberou a cerca eletrônica no dia inteiro. */
+    geofenceWaived?: boolean
   } | null
   rules: DayRules
   nextVisitId: string | null
@@ -219,9 +228,17 @@ export interface PermissionRequest {
   status: RequestStatus
   date: string
   promotor: { id: string; name: string }
-  visit: { id: string; position: number; status: VisitStatus; client: { id: string; name: string; city: string | null } } | null
+  visit: {
+    id: string
+    position: number
+    status: VisitStatus
+    client: { id: string; name: string; city: string | null; latitude?: number | null; longitude?: number | null }
+  } | null
   payload: Record<string, any> | null
   reason: string | null
+  /** Onde o promotor estava ao pedir (no pedido automático da cerca, a posição do check-in) */
+  latitude?: number | null
+  longitude?: number | null
   createdBy: { id: string; name: string; role: Role }
   createdAt: string
   decidedBy: { id: string; name: string } | null
@@ -360,7 +377,7 @@ export interface Team {
 export interface SupervisorDay {
   promotor: { id: string; name: string }
   date: string
-  workDay: { startedAt: string | null; endedAt: string | null; closedAt?: string | null; routeOrderWaived?: boolean } | null
+  workDay: { startedAt: string | null; endedAt: string | null; closedAt?: string | null; routeOrderWaived?: boolean; geofenceWaived?: boolean } | null
   /** A ordem do roteiro é obrigatória neste dia pelas regras do promotor (sem contar liberações). */
   routeOrderEnforced?: boolean
   visits: Visit[]

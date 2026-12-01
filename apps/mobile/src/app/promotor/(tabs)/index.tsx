@@ -129,6 +129,26 @@ export default function MeuDia() {
       ) : null}
       {canAct && dayOrderRequest ? <Banner tone="info" text={`Aguardando supervisor: ${permissionLabels.LIVRE_ORDEM_DIA}`} /> : null}
       {canAct && wd?.routeOrderWaived ? <Banner tone="success" text="O supervisor liberou a ordem do roteiro hoje: atenda os clientes na sequência que preferir." /> : null}
+      {canAct && inProgress?.checkinOutsideGeofence && !inProgress.geofenceWaived && !wd?.geofenceWaived && !inProgress.client.geofenceExempt ? (
+        <Banner
+          tone="danger"
+          text={`Atendimento em ${inProgress.client.name} aberto fora da cerca eletrônica: o check-out não será possível sem a liberação do supervisor.`}
+        />
+      ) : null}
+      {canAct && !wd?.geofenceWaived
+        ? requests
+            .filter((r) => r.status === 'PENDENTE' && r.type === 'CHECKIN_FORA_CERCA' && visits.some((v) => v.id === r.visit?.id && v.status === 'PENDENTE'))
+            .map((r) => (
+              <Banner
+                key={r.id}
+                tone="danger"
+                text={`Pedido de liberação da cerca em ${r.visit!.client.name} enviado: o check-out só poderá ser concluído com a liberação do supervisor.`}
+              />
+            ))
+        : null}
+      {canAct && wd?.geofenceWaived ? (
+        <Banner tone="success" text="O supervisor liberou a cerca eletrônica hoje: check-in e check-out de qualquer lugar. No atendimento, você pode atualizar a localização de cada cliente." />
+      ) : null}
 
       {visits.length === 0 ? <EmptyState title="Nenhum cliente no roteiro de hoje" text={canAct ? 'Você pode incluir um cliente extra no fim da tela.' : undefined} /> : null}
       {visits.map((v) => (
@@ -138,6 +158,7 @@ export default function MeuDia() {
           compact={v.id === agora?.id}
           isNext={canAct && v.id === day.nextVisitId && v.id !== agora?.id}
           dayOpen={!ended && day.isToday}
+          dayGeofenceWaived={!!wd?.geofenceWaived}
           onPress={() => openVisit(v)}
         />
       ))}

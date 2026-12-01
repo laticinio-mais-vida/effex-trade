@@ -301,6 +301,9 @@ model WorkDay {
 
   /// Liberado pelo supervisor: neste dia o promotor não precisa seguir a ordem do roteiro
   routeOrderWaived Boolean @default(false)
+  /// Cerca eletrônica liberada pelo supervisor no dia inteiro: check-in e check-out de qualquer lugar e o promotor pode
+  /// atualizar a localização de cada cliente do dia (como a liberação de um cliente, mas em todos)
+  geofenceWaived Boolean @default(false)
   createdAt  DateTime  @default(now())
 
   /// Quando o km percorrido (GPS) do dia foi calculado e gravado nas aberturas (vazio = ainda não calculado)
@@ -360,9 +363,19 @@ model Visit {
   checkoutLng      Float?
   checkoutDistance Float?
 
-  geofenceWaived Boolean @default(false) // liberado pelo supervisor para check-in fora da cerca
+  /// Cerca eletrônica liberada pelo supervisor neste cliente: libera o check-out de quem entrou fora da cerca e permite
+  /// ao promotor atualizar a localização do cliente
+  geofenceWaived Boolean @default(false)
   /// Check-in (ou reabertura) fora do raio aceito porque o cliente está dispensado da cerca eletrônica
   checkinWithoutGeofence Boolean @default(false)
+  /// Check-in (ou reabertura) feito fora da cerca sem liberação: o atendimento segue, mas o check-out só sai depois que o
+  /// supervisor liberar a cerca (o pedido é enviado sozinho no check-in)
+  checkinOutsideGeofence Boolean @default(false)
+  /// Localização do cliente atualizada pelo promotor neste atendimento (com a cerca liberada) e a posição anterior,
+  /// para conferência
+  clientLocationUpdatedAt DateTime?
+  clientPreviousLat       Float?
+  clientPreviousLng       Float?
   photosWaived   Boolean @default(false) // liberado pelo supervisor sem fotos obrigatórias
   /// Liberado pelo supervisor da ordem do roteiro: pode ser atendido a qualquer momento e não trava os demais
   routeOrderWaived Boolean @default(false)

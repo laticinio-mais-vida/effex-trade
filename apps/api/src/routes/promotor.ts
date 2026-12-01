@@ -37,6 +37,7 @@ import {
   reopenVisit,
   setPhotoProducts,
   startLunch,
+  updateClientLocation,
 } from '../services/visits'
 
 const zOptionalLocation = zLocation
@@ -141,6 +142,11 @@ export async function promotorRoutes(app: FastifyInstance) {
     }
     return withTiming(req.user.sub, 'checkin', await reopenVisit(req.user.sub, id, parse(zLocation, req.body), null))
   })
+
+  /** Grava a posição atual como a localização do cliente (no atendimento, com a cerca liberada pelo supervisor). */
+  app.post('/visits/:id/client-location', async (req) =>
+    updateClientLocation(req.user.sub, parse(zIdParam, req.params).id, parse(zLocation, req.body)),
+  )
 
   app.post('/visits/:id/checkout', async (req) => {
     const { notes, ...loc } = parse(zOptionalLocation.and(z.object({ notes: z.string().max(2000).optional() })), req.body)

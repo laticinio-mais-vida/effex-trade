@@ -90,6 +90,10 @@ export function serializeVisit(visit: VisitWithRelations) {
     geofenceWaived: visit.geofenceWaived,
     /** Check-in fora do raio aceito porque o cliente está dispensado da cerca */
     checkinWithoutGeofence: visit.checkinWithoutGeofence,
+    /** Check-in fora da cerca sem liberação: o check-out espera o supervisor liberar a cerca */
+    checkinOutsideGeofence: visit.checkinOutsideGeofence,
+    /** Localização do cliente atualizada pelo promotor neste atendimento (com a cerca liberada) */
+    clientLocationUpdatedAt: visit.clientLocationUpdatedAt,
     photosWaived: visit.photosWaived,
     routeOrderWaived: visit.routeOrderWaived,
     autoClosed: visit.autoClosed,

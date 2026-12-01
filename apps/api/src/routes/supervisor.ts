@@ -207,7 +207,9 @@ export async function supervisorRoutes(app: FastifyInstance) {
     return {
       promotor,
       date,
-      workDay: workDay ? { startedAt: workDay.startedAt, endedAt: workDay.endedAt, closedAt: workDay.closedAt, routeOrderWaived: workDay.routeOrderWaived } : null,
+      workDay: workDay
+        ? { startedAt: workDay.startedAt, endedAt: workDay.endedAt, closedAt: workDay.closedAt, routeOrderWaived: workDay.routeOrderWaived, geofenceWaived: workDay.geofenceWaived }
+        : null,
       routeOrderEnforced: routeOrderEnforced(settings, date),
       visits: visits.map((v) => serializeVisit(v)),
       /** Visitas pontuais de hoje em diante (as de hoje também aparecem em visits) */
@@ -269,8 +271,11 @@ export async function supervisorRoutes(app: FastifyInstance) {
 
   app.post('/requests/:id/decide', async (req) => {
     const { id } = parse(zIdParam, req.params)
-    const body = parse(z.object({ approve: z.boolean(), note: z.string().trim().max(1000).optional() }), req.body)
-    await decidePermissionRequest(req.user, id, body.approve, body.note)
+    const body = parse(
+      z.object({ approve: z.boolean(), note: z.string().trim().max(1000).optional(), updateClientLocation: z.boolean().optional() }),
+      req.body,
+    )
+    await decidePermissionRequest(req.user, id, body.approve, body.note, { updateClientLocation: body.updateClientLocation })
     return serializeRequest(await prisma.permissionRequest.findUniqueOrThrow({ where: { id }, include: requestInclude }))
   })
 

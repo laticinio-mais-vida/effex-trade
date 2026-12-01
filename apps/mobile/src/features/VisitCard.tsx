@@ -14,11 +14,14 @@ export function VisitCard({
   visit,
   isNext,
   dayOpen = true,
+  dayGeofenceWaived,
   compact,
   onPress,
 }: {
   visit: Visit
   isNext?: boolean
+  /** Cerca eletrônica liberada no dia inteiro: nenhum check-out fica esperando a liberação de um cliente */
+  dayGeofenceWaived?: boolean
   /** Dia em andamento: "Não feito" fica cinza (vermelho nos dias encerrados) */
   dayOpen?: boolean
   compact?: boolean
@@ -30,6 +33,8 @@ export function VisitCard({
   const tasksOpen = visit.status === 'CONCLUIDA' ? 0 : (visit.tasks?.filter((t) => !t.done).length ?? 0)
   const reopened = (visit.sessions?.length ?? 0) > 1
   const inProgress = visit.status === 'EM_ATENDIMENTO'
+  // Entrou fora da cerca e o check-out ainda espera a liberação do supervisor
+  const awaitingGeofence = inProgress && !!visit.checkinOutsideGeofence && !visit.geofenceWaived && !dayGeofenceWaived && !visit.client.geofenceExempt
   const circleTone = isNext ? 'marinho' : status.tone
   const subtitle = [visit.client.city ? placeOf(visit.client) : null, tasksOpen > 0 ? `${tasksOpen} ${tasksOpen === 1 ? 'atividade' : 'atividades'}` : null]
     .filter(Boolean)
@@ -64,7 +69,9 @@ export function VisitCard({
             {isNext ? <Badge label="Próximo" marinho /> : <Badge label={status.label} tone={status.tone} />}
             {origin ? <Badge label={origin} tone="neutro" /> : null}
             {!isDefaultStructure(visit.modules) ? <Badge label={structureLabel(visit.modules!)} tone="neutro" /> : null}
+            {awaitingGeofence ? <Badge label="Fora da cerca: check-out aguarda liberação" tone="naoFeito" /> : null}
             {visit.geofenceWaived ? <Badge label="Cerca liberada" tone="neutro" /> : null}
+            {visit.clientLocationUpdatedAt ? <Badge label="Localização atualizada" tone="neutro" /> : null}
             {visit.client.geofenceExempt ? <Badge label="Sem cerca" tone="neutro" /> : null}
             {visit.photosWaived ? <Badge label="Fotos dispensadas" tone="neutro" /> : null}
             {visit.routeOrderWaived && visit.status === 'PENDENTE' ? <Badge label="Fora da ordem" tone="neutro" /> : null}

@@ -3,8 +3,10 @@ import { prisma, Prisma, type Client, type Visit } from '../db'
 import type { AuthUser } from '../auth'
 import { fromDbDate, toDbDate, todayIn } from '../lib/dates'
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors'
+import { distanceMeters, formatDistance } from '../lib/geo'
 import { parse } from '../lib/validate'
 import { assertClientInArea, clientPoint } from './clients'
+import { pushToTeamOf } from './push'
 import { getSettings, routeOrderEnforced } from './settings'
 
 /**
@@ -17,7 +19,8 @@ import { getSettings, routeOrderEnforced } from './settings'
  */
 type Tx = Prisma.TransactionClient
 type VisitWithClient = Visit & { client: Client }
-type Ctx = { tx: Tx; promotorId: string; visit: VisitWithClient | null; payload: any; date: string }
+/** userId: quem concede (aprovação ou liberação direta) */
+type Ctx = { tx: Tx; promotorId: string; visit: VisitWithClient | null; payload: any; date: string; userId: string }
 
 type PermissionType = {
   type: string
@@ -46,20 +49,76 @@ async function assertRouteOrderApplies(tx: Tx, promotorId: string, date: string)
   if (!routeOrderEnforced(await getSettings(promotorId), date)) throw conflict('A ordem do roteiro não é obrigatória hoje.')
 }
 
+/** A cerca do dia já liberada torna inútil a liberação de um cliente. */
+async function dayGeofenceWaived(tx: Tx, workDayId: string) {
+  const workDay = await tx.workDay.findUnique({ where: { id: workDayId }, select: { geofenceWaived: true } })
+  return !!workDay?.geofenceWaived
+}
+
+/** Mensagem do pedido criado sozinho no check-in fora da cerca. */
+export const AUTO_GEOFENCE_REASON = 'Pedido automático: check-in feito fora da cerca eletrônica.'
+
+/**
+ * Check-in fora da cerca: o atendimento abre e o pedido de liberação da cerca vai sozinho ao supervisor (o check-out
+ * fica travado até ele liberar). Não duplica pedido pendente nem pede quando a cerca já está liberada.
+ */
+export async function requestGeofenceRelease(tx: Tx, visit: Visit, loc: { latitude: number; longitude: number }, distance: number) {
+  if (visit.geofenceWaived || (await dayGeofenceWaived(tx, visit.workDayId))) return null
+  const pending = await tx.permissionRequest.findFirst({ where: { visitId: visit.id, type: 'CHECKIN_FORA_CERCA', status: 'PENDENTE' } })
+  if (pending) return null
+  return tx.permissionRequest.create({
+    data: {
+      type: 'CHECKIN_FORA_CERCA',
+      date: visit.date,
+      promotorId: visit.promotorId,
+      visitId: visit.id,
+      payload: { distance: Math.round(distance) },
+      reason: `${AUTO_GEOFENCE_REASON} Distância até o cliente: ${Math.round(distance)} m.`,
+      latitude: loc.latitude,
+      longitude: loc.longitude,
+      createdById: visit.promotorId,
+    },
+  })
+}
+
 export const permissionTypes: PermissionType[] = [
   {
+    // O nome do tipo ficou o mesmo dos pedidos antigos (quando a cerca travava o check-in)
     type: 'CHECKIN_FORA_CERCA',
-    label: 'Check-in fora da cerca eletrônica',
-    description: 'Permite o check-in neste cliente mesmo fora do raio permitido.',
+    label: 'Liberar cerca eletrônica do cliente',
+    description: 'Libera o check-out de quem entrou fora da cerca e permite ao promotor atualizar a localização deste cliente.',
     needsVisit: true,
-    async validate({ visit }) {
-      if (visit!.status !== 'PENDENTE') throw conflict('A visita não está mais pendente.')
-      if (visit!.geofenceWaived) throw conflict('Esta visita já está liberada da cerca eletrônica.')
-      if (visit!.client.geofenceExempt) throw conflict('Este cliente está dispensado da cerca eletrônica: o check-in já vale de qualquer lugar.')
+    async validate({ tx, visit }) {
+      if (visit!.status !== 'PENDENTE' && visit!.status !== 'EM_ATENDIMENTO') throw conflict('O atendimento deste cliente já foi finalizado.')
+      if (visit!.geofenceWaived) throw conflict('Este cliente já está com a cerca eletrônica liberada.')
+      if (visit!.client.geofenceExempt) throw conflict('Este cliente está dispensado da cerca eletrônica: check-in e check-out já valem de qualquer lugar.')
+      if (await dayGeofenceWaived(tx, visit!.workDayId)) throw conflict('A cerca eletrônica já está liberada no dia inteiro.')
       return undefined
     },
     async apply({ tx, visit }) {
       await tx.visit.update({ where: { id: visit!.id }, data: { geofenceWaived: true } })
+    },
+  },
+  {
+    type: 'CERCA_LIVRE_DIA',
+    label: 'Liberar cerca eletrônica do dia',
+    description:
+      'Libera a cerca eletrônica em todos os clientes do dia: check-in e check-out de qualquer lugar, e o promotor pode atualizar a localização de cada cliente.',
+    needsVisit: false,
+    async validate({ tx, promotorId, date }) {
+      const workDay = await tx.workDay.findUnique({ where: { promotorId_date: { promotorId, date: toDbDate(date) } } })
+      if (!workDay) throw conflict('O roteiro deste dia ainda não foi carregado.')
+      if (workDay.closedAt ?? workDay.endedAt) throw conflict('O roteiro de hoje já foi encerrado.', 'ROTEIRO_ENCERRADO')
+      if (workDay.geofenceWaived) throw conflict('A cerca eletrônica já está liberada no dia inteiro.')
+      return undefined
+    },
+    async apply({ tx, promotorId, date, userId }) {
+      await tx.workDay.update({ where: { promotorId_date: { promotorId, date: toDbDate(date) } }, data: { geofenceWaived: true } })
+      // Pedidos de cliente que ainda aguardavam ficam resolvidos pela liberação do dia
+      await tx.permissionRequest.updateMany({
+        where: { promotorId, date: toDbDate(date), type: 'CHECKIN_FORA_CERCA', status: 'PENDENTE' },
+        data: { status: 'APROVADA', decidedById: userId, decidedAt: new Date(), decisionNote: 'Resolvido pela liberação da cerca eletrônica no dia inteiro.' },
+      })
     },
   },
   {
@@ -217,8 +276,8 @@ export async function createPermissionRequest(user: AuthUser, input: CreateInput
       })
       if (duplicate) throw conflict('Já existe um pedido igual aguardando o supervisor.', 'PEDIDO_DUPLICADO')
     }
-    const ctx: Ctx = { tx, promotorId: input.promotorId, visit, payload, date }
-    const stored = await def.validate(ctx)
+    const ctx: Ctx = { tx, promotorId: input.promotorId, visit, payload, date, userId: user.sub }
+    const stored = (await def.validate(ctx)) ?? geofenceDistancePayload(def.type, visit, input)
     const now = new Date()
     const request = await tx.permissionRequest.create({
       data: {
@@ -236,14 +295,53 @@ export async function createPermissionRequest(user: AuthUser, input: CreateInput
     })
     if (grant) await def.apply({ ...ctx, payload: stored ?? payload })
     return request
+  }).then((request) => {
+    // Pedido de cerca feito pelo promotor: avisa o supervisor, igual ao pedido automático do check-in
+    if (!grant && def.type === 'CHECKIN_FORA_CERCA' && visit) {
+      const distance = geofenceDistancePayload(def.type, visit, input)?.distance
+      void notifyManualGeofenceRequest(input.promotorId, visit.client.name, distance)
+    }
+    return request
   })
 }
 
-export async function decidePermissionRequest(user: AuthUser, requestId: string, approve: boolean, note?: string) {
+/** No pedido de cerca, guarda a distância do promotor até a localização cadastrada do cliente (para o supervisor). */
+function geofenceDistancePayload(type: string, visit: VisitWithClient | null, loc: { latitude?: number; longitude?: number }) {
+  if (type !== 'CHECKIN_FORA_CERCA' || !visit || loc.latitude == null || loc.longitude == null) return undefined
+  if (visit.client.latitude == null || visit.client.longitude == null) return undefined
+  return { distance: Math.round(distanceMeters(loc.latitude, loc.longitude, visit.client.latitude, visit.client.longitude)) }
+}
+
+async function notifyManualGeofenceRequest(promotorId: string, clientName: string, distance?: number) {
+  try {
+    const promotor = await prisma.user.findUnique({ where: { id: promotorId }, select: { name: true } })
+    const where = distance != null ? ` (a ${formatDistance(distance)} do cliente)` : ''
+    await pushToTeamOf(promotorId, {
+      title: 'Pedido de liberação da cerca',
+      body: `${promotor?.name ?? 'Um promotor'} pediu a liberação da cerca eletrônica em ${clientName}${where}. O check-out aguarda a sua liberação.`,
+      screen: 'index',
+    })
+  } catch (e) {
+    console.error('push: falha ao avisar o pedido de cerca', e instanceof Error ? e.message : e)
+  }
+}
+
+/**
+ * Decide um pedido. Na liberação da cerca de um cliente, `updateClientLocation` faz a posição em que o promotor
+ * estava no pedido (a do check-in, no pedido automático) virar a localização do cliente.
+ */
+export async function decidePermissionRequest(user: AuthUser, requestId: string, approve: boolean, note?: string, opts: { updateClientLocation?: boolean } = {}) {
   const request = await prisma.permissionRequest.findUnique({ where: { id: requestId } })
   if (!request) throw notFound('Pedido de liberação')
   await assertCanManage(user, request.promotorId)
   if (request.status !== 'PENDENTE') throw conflict('Este pedido já foi decidido.', 'JA_DECIDIDO')
+  if (opts.updateClientLocation) {
+    if (!approve) throw badRequest('A localização do cliente só muda ao aprovar o pedido.')
+    if (request.type !== 'CHECKIN_FORA_CERCA') throw badRequest('Só o pedido de liberação da cerca muda a localização do cliente.')
+    if (request.latitude == null || request.longitude == null) {
+      throw conflict('Este pedido não tem a posição do promotor: não dá para usá-la como localização do cliente.', 'SEM_LOCALIZACAO')
+    }
+  }
 
   const decided = { decidedById: user.sub, decidedAt: new Date(), decisionNote: note }
   if (!approve) {
@@ -254,10 +352,25 @@ export async function decidePermissionRequest(user: AuthUser, requestId: string,
   return prisma.$transaction(async (tx) => {
     const visit = request.visitId ? await tx.visit.findUnique({ where: { id: request.visitId }, include: { client: true } }) : null
     if (def.needsVisit && !visit) throw conflict('A visita deste pedido não existe mais.')
-    const ctx: Ctx = { tx, promotorId: request.promotorId, visit, payload: request.payload, date: fromDbDate(request.date) }
+    const ctx: Ctx = { tx, promotorId: request.promotorId, visit, payload: request.payload, date: fromDbDate(request.date), userId: user.sub }
     if (ctx.date !== todayIn()) throw conflict('Este pedido é de outro dia e expirou.', 'FORA_DO_DIA')
     const stored = await def.validate(ctx)
     await def.apply({ ...ctx, payload: stored ?? request.payload })
+    if (opts.updateClientLocation && visit) {
+      const lat = request.latitude!
+      const lng = request.longitude!
+      await tx.client.update({ where: { id: visit.clientId }, data: { latitude: lat, longitude: lng, locationSource: 'PAINEL' } })
+      // A visita guarda a localização anterior (só a primeira, se mudar mais de uma vez), para conferência
+      await tx.visit.update({
+        where: { id: visit.id },
+        data: {
+          clientLocationUpdatedAt: decided.decidedAt,
+          ...(visit.clientLocationUpdatedAt ? {} : { clientPreviousLat: visit.client.latitude, clientPreviousLng: visit.client.longitude }),
+        },
+      })
+      const extra = 'Localização do cliente atualizada para a posição do promotor no pedido.'
+      decided.decisionNote = note ? `${note}\n${extra}` : extra
+    }
     return tx.permissionRequest.update({ where: { id: requestId }, data: { status: 'APROVADA', ...decided } })
   })
 }
@@ -273,7 +386,7 @@ export const requestInclude = {
   promotor: { select: { id: true, name: true } },
   createdBy: { select: { id: true, name: true, role: true } },
   decidedBy: { select: { id: true, name: true } },
-  visit: { select: { id: true, position: true, status: true, client: { select: { id: true, name: true, city: true } } } },
+  visit: { select: { id: true, position: true, status: true, client: { select: { id: true, name: true, city: true, latitude: true, longitude: true } } } },
 } satisfies Prisma.PermissionRequestInclude
 
 type RequestWithRelations = Prisma.PermissionRequestGetPayload<{ include: typeof requestInclude }>
