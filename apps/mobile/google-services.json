@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "611276185519",
+    "project_id": "effex-trade",
+    "storage_bucket": "effex-trade.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:611276185519:android:98f2b068f91cc481be995a",
+        "android_client_info": {
+          "package_name": "com.effex.trade"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBsMCIJcdNuaehKk8YJmv96xysoGmDAygg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

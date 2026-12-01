@@ -202,7 +202,8 @@ Expo Go, e a tela de login ainda permite trocar o servidor.
 
 ### Push ao supervisor (Firebase)
 
-O supervisor recebe notificação com o app fechado quando um desvio de tempo é registrado (tempo acima da média ou muito curto).
+O supervisor recebe notificação com o app fechado quando um desvio de tempo é registrado (tempo acima da média ou muito
+curto) e quando um promotor pede a liberação da cerca eletrônica (sozinho, no check-in fora da cerca, ou pelo pedido).
 Isso usa o **Firebase Cloud Messaging** do Google, gratuito, e precisa de uma conta Google da empresa. Sem esta
 configuração o app e o sistema funcionam normalmente, só sem o push. Não precisa de cartão nem de Play Store. Uma vez:
 
@@ -210,11 +211,28 @@ configuração o app e o sistema funcionam normalmente, só sem o push. Não pre
 2. No projeto, **Adicionar app > Android**. Nome do pacote: `com.effex.trade`. Baixe o **google-services.json** e salve em
    `apps\mobile\google-services.json` (pode ir para o git: não é segredo).
 3. Em **Configurações do projeto > Contas de serviço > Gerar nova chave privada**, baixe o JSON. **Esse é secreto**: nunca
-   vai para o git nem para o chat. No servidor, salve em `/opt/effex-trade/firebase-conta-de-servico.json` e coloque no
-   `.env` da API: `FCM_SERVICE_ACCOUNT=/caminho/dentro/do/container/firebase-conta-de-servico.json` (monte o arquivo no
-   container, como já é feito com os uploads), ou cole o JSON inteiro no valor.
-4. Gere o **APK novo** (o google-services.json muda a parte nativa) e publique a API de novo. No log da API aparece
-   `push ao supervisor: ligado (Firebase)`.
+   vai para o git nem para o chat. Ele entra no `api.env` do servidor, numa linha só. No computador com acesso ao
+   servidor (PowerShell, na pasta onde o JSON foi baixado; troque o nome pelo do arquivo):
+
+   ```powershell
+   scp .\nome-do-arquivo-baixado.json bi-vps:/tmp/firebase.json
+   ```
+
+   No servidor (`ssh bi-vps`):
+
+   ```bash
+   cd /opt/effex-trade
+   cp api.env api.env.antes-do-firebase
+   printf "FCM_SERVICE_ACCOUNT='%s'\n" "$(tr -d '\n' < /tmp/firebase.json)" >> api.env
+   rm /tmp/firebase.json
+   cd deploy && docker compose up -d api
+   docker compose logs api --tail 20 | grep push
+   ```
+
+   O `up -d` relê o `api.env` (o `restart` não). O log deve mostrar `push ao supervisor: ligado (Firebase)`. Apague o
+   JSON também do computador (Downloads e lixeira) depois disso.
+4. Gere o **APK novo** no computador da chave do app, com o `google-services.json` em `apps\mobile` (ele muda a parte
+   nativa: sem APK novo, o celular não recebe push).
 5. Instale o APK no celular do supervisor, entre com o login dele e permita as notificações. O celular se registra sozinho.
 
 Cuidados: Samsung e Xiaomi podem segurar o push com o app "dormindo": em Configurações > Apps > EFFEX Trade > Bateria,
