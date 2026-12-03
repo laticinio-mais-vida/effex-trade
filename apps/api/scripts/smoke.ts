@@ -118,6 +118,18 @@ const products = (await call(promotor, 'GET', `/promotor/products?visitId=${firs
 const mix = products.filter((p) => p.inMix)
 const mixAdmin = (await call(admin, 'GET', `/admin/clients/${first.client.id}/mix`)).data as any[]
 check('só aparecem os produtos que o cliente compra', mix.length > 0 && products.length === mix.length && products.length === mixAdmin.length, { products: products.length, mix: mixAdmin.length })
+// Busca de produtos: os nomes do ERP vêm ora com acento, ora sem; o promotor digita sem acento e em minúsculas
+const searchProducts = async (q: string, visitId?: string) =>
+  (await call(promotor, 'GET', `/promotor/products?search=${encodeURIComponent(q)}${visitId ? `&visitId=${visitId}` : ''}`)).data as any[]
+let found = await searchProducts('requeijao cremoso')
+check('busca de produto sem acento', found.some((p) => p.code === 'P008'), found)
+found = await searchProducts('morango lactea')
+check('busca de produto com as palavras fora de ordem', found.length === 1 && found[0].code === 'P004', found)
+found = await searchProducts('p008')
+check('busca de produto pelo código em minúsculas', found.length === 1 && found[0].code === 'P008', found)
+const mixWord = mix[0].name.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(' ')[0]
+found = await searchProducts(mixWord, first.id)
+check('busca no atendimento fica no mix do cliente', found.some((p) => p.id === mix[0].id) && found.every((p) => p.inMix), found)
 const catalog = (await call(admin, 'GET', '/admin/products?pageSize=200')).data.items as any[]
 const outside = catalog.find((p) => !mixAdmin.some((m) => m.id === p.id))
 

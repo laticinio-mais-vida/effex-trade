@@ -1,4 +1,5 @@
 import { prisma, Prisma, type PhotoType, type Visit, type VisitModule } from '../db'
+import { nameKey } from '../lib/cities'
 import { fromDbDate, minutesBetween, toDbDate, todayIn } from '../lib/dates'
 import { badRequest, conflict, forbidden, HttpError, notFound, ruleViolation } from '../lib/errors'
 import { distanceMeters, formatDistance } from '../lib/geo'
@@ -300,17 +301,21 @@ export async function listProductsForVisit(promotorId: string, visitId: string |
     mixIds = await clientMixIds(visit.clientId)
   }
   const products = await prisma.product.findMany({
-    where: {
-      active: true,
-      ...(mixIds.size > 0 ? { id: { in: [...mixIds] } } : {}),
-      ...(search
-        ? { OR: [{ name: { contains: search, mode: 'insensitive' } }, { code: { contains: search } }, { brand: { contains: search, mode: 'insensitive' } }] }
-        : {}),
-    },
+    where: { active: true, ...(mixIds.size > 0 ? { id: { in: [...mixIds] } } : {}) },
     orderBy: { name: 'asc' },
-    take: 300,
   })
-  return products
+  // A busca é feita aqui, e não no banco: os nomes do ERP vêm ora com acento, ora sem ("REQUEIJÃO CULINÁRIO" e
+  // "REQUEIJAO CREMOSO"), e o ILIKE do Postgres diferencia acento. Cada palavra pode estar em qualquer lugar do nome, do
+  // código ou da marca ("requeijao 180" acha "REQUEIJAO CREMOSO 180G"). O catálogo tem dezenas de produtos
+  const words = nameKey(search ?? '').split(' ').filter(Boolean)
+  const found = words.length
+    ? products.filter((p) => {
+        const text = nameKey(`${p.name} ${p.code} ${p.brand ?? ''}`)
+        return words.every((w) => text.includes(w))
+      })
+    : products
+  return found
+    .slice(0, 300)
     .map((p) => ({ ...productRef(p), category: p.category, inMix: mixIds.has(p.id) }))
     .sort((a, b) => Number(b.inMix) - Number(a.inMix) || a.name.localeCompare(b.name))
 }
