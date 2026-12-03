@@ -6,6 +6,7 @@ import { StatusPill } from './ui'
 
 const metaLabels: Record<string, string> = {
   produto: 'Produto',
+  codigo: 'Código do produto',
   validade: 'Validade',
   quantidade: 'Quantidade',
   avisoIntervaloCurto: 'Aviso de foto rápida',
