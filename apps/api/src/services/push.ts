@@ -80,9 +80,10 @@ async function sendOne(acc: ServiceAccount, token: string, deviceToken: string, 
     signal: AbortSignal.timeout(10_000),
   })
   if (res.ok) return { status: 'ok' }
-  const detail = `${res.status}: ${(await res.text()).slice(0, 300)}`
+  const text = await res.text()
+  const detail = `${res.status}: ${text.slice(0, 300)}`
   // Token que não existe mais (app desinstalado, dados limpos): sai da lista
-  if (res.status === 404 || /UNREGISTERED|INVALID_ARGUMENT/.test(detail)) return { status: 'gone', detail }
+  if (res.status === 404 || /UNREGISTERED|INVALID_ARGUMENT/.test(text)) return { status: 'gone', detail }
   console.error(`push: FCM recusou (${detail})`)
   return { status: 'error', detail }
 }

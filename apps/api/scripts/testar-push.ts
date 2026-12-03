@@ -22,6 +22,7 @@ async function main() {
   if (!pushEnabled()) {
     console.log('   FALHA: push desligado. Falta o FCM_SERVICE_ACCOUNT no api.env (ou o JSON está incompleto/ilegível, veja o erro acima).')
     console.log('   Veja docs/app_android.md, "Push ao supervisor", passo 3. Depois: docker compose up -d api')
+    process.exitCode = 1
     return
   }
   const project = pushProjectId()
@@ -41,9 +42,15 @@ async function main() {
     console.log(`   Avisos deste promotor vão para: ${names.map((u) => `${u.name} (${u.login})`).join(', ') || 'ninguém'}${user.supervisorId ? '' : ' (sem supervisor: administradores)'}`)
   }
 
-  console.log('3. Celulares registrados')
+  if (!targets.length) {
+    console.log('   FALHA: ninguém recebe os avisos deste promotor (sem supervisor e sem administrador ativo).')
+    process.exitCode = 1
+    return
+  }
+
+  console.log('3. Celulares registrados (só de usuários ativos, como no envio)')
   const devices = await prisma.pushDevice.findMany({
-    where: { userId: { in: targets } },
+    where: { userId: { in: targets }, user: { active: true } },
     select: { userId: true, createdAt: true, lastSeenAt: true, user: { select: { login: true } } },
     orderBy: { lastSeenAt: 'desc' },
   })
@@ -53,6 +60,7 @@ async function main() {
   if (!devices.length) {
     console.log('   FALHA: nenhum celular registrado. O celular só se registra quando o supervisor abre o app com o APK que tem o')
     console.log('   Firebase (build 6 em diante) e permite as notificações. Confira no celular: versão do app, permissão de notificação.')
+    process.exitCode = 1
     return
   }
 
@@ -63,7 +71,8 @@ async function main() {
     const label = d.status === 'ok' ? 'ok: aceito pelo Firebase' : d.status === 'gone' ? 'token recusado, celular removido da lista' : 'recusado'
     console.log(`   ${label}${d.detail ? ` (${d.detail})` : ''}`)
   }
-  if (report.devices.some((d) => d.status === 'ok')) {
+  if (!report.devices.some((d) => d.status === 'ok')) process.exitCode = 1
+  else {
     console.log('   Aceito pelo Firebase: se não aparecer no celular em 1 minuto, o problema está no aparelho (notificações do app,')
     console.log('   canal "Avisos da equipe" desligado, economia de bateria). Veja docs/app_android.md, "Push ao supervisor".')
   }

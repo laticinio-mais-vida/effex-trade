@@ -16,6 +16,8 @@ const CHANNEL = 'supervisor'
 let current: string | null = null
 /** Conta logada recebe push (layout do supervisor montado). Falso depois de sair da conta: nada mais é registrado. */
 let active = false
+/** Registro a caminho do servidor: o "Sair" espera por ele, para a remoção não chegar antes e o registro reviver. */
+let pending: Promise<unknown> = Promise.resolve()
 // O Expo Go (SDK 53+) não tem push no Android e o expo-notifications dá erro ao tentar: lá, o supervisor fica só com
 // os avisos de dentro do app. É o mesmo teste que o expo-notifications usa para dar o erro
 const pushIndisponivel = Platform.OS === 'android' && isRunningInExpoGo()
@@ -24,8 +26,10 @@ const pushIndisponivel = Platform.OS === 'android' && isRunningInExpoGo()
 async function sendToken(token: unknown) {
   if (!active || typeof token !== 'string' || !token || token === current) return
   current = token
+  const request = api('/auth/push-token', { body: { token } })
+  pending = request.catch(() => {})
   try {
-    await api('/auth/push-token', { body: { token } })
+    await request
   } catch {
     // sem internet ou servidor antigo: tenta de novo na próxima abertura
     if (current === token) current = null
@@ -82,6 +86,7 @@ export async function unregisterPush() {
   active = false
   const token = current
   current = null
+  await pending
   if (!token) return
   try {
     await api('/auth/push-token/remove', { body: { token } })
