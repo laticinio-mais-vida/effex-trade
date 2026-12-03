@@ -13,6 +13,7 @@ import { prisma } from '../src/db'
 import { env } from '../src/env'
 import { addDays, todayIn } from '../src/lib/dates'
 import { HttpError } from '../src/lib/errors'
+import { distanceMeters } from '../src/lib/geo'
 import { signSync } from '../src/routes/sync'
 import type { ErpSalesInput } from '../src/services/erp-sales'
 import { syncErpClients } from '../src/services/erp-sync'
@@ -758,7 +759,12 @@ await computePendingGpsKm(new Date(Date.now() + 10 * 60_000))
 r = await call(admin, 'GET', `/admin/reports/visits?from=${addDays(today, -3)}&to=${today}`)
 const gpsToday = r.data.days.find((d: any) => d.promotor.id === promotorId && d.date === today)
 check('jornada encerrada ganha o km percorrido (GPS)', !!gpsToday && !gpsToday.gpsPending && gpsToday.gpsKm != null && r.data.gpsKmSource != null, gpsToday)
-const gpsRow = r.data.rows.find((x: any) => x.date < today && x.gpsCoverage === 'completo' && x.travelKm > 0.5)
+// Trecho sem almoço no meio (o almoço não conta no km) e com tempo para a parada simulada mais abaixo
+const gpsRow = r.data.rows.find((x: any) => x.date < today && x.gpsCoverage === 'completo' && x.travelKm > 0.5 && !x.afterLunch && x.travelMin >= 10)
+// A volta do almoço foi esta abertura (no seed, o caminho até aqui foi feito durante o almoço)
+const backFromLunch = (x: any) => r.data.days.some((d: any) => d.promotor.id === x.promotor.id && d.date === x.date && d.lunchEnd === x.checkinAt)
+const lunchRow = r.data.rows.find((x: any) => x.date < today && x.afterLunch && x.travelKm > 0.5 && x.gpsKm != null && backFromLunch(x))
+check('trecho com almoço no meio: o almoço não conta no km percorrido', !!lunchRow && lunchRow.gpsKm < 0.1, lunchRow)
 check('trecho com rastro completo, perto do km pela rota', !!gpsRow && gpsRow.gpsKm > 0 && gpsRow.gpsKm < gpsRow.travelKm * 2 + 0.5, gpsRow)
 if (gpsRow) {
   const gpsDay = await prisma.workDay.findFirstOrThrow({ where: { visits: { some: { id: gpsRow.id } } }, include: { visits: { include: { sessions: true } } } })
@@ -785,6 +791,55 @@ if (gpsRow) {
   await prisma.locationPing.deleteMany({ where: { promotorId: gpsDay.promotorId, recordedAt: { gt: gpsLeg.start, lt: gpsLeg.to.checkinAt } } })
   const empty = await recalc()
   check('trecho sem pontos de GPS fica "estimado", com o km da rota', empty?.gpsCoverage === 'estimado' && Math.abs(empty.gpsKm - empty.travelKm) < 0.5, empty)
+
+  // Rastro simulado: 6 min parado na loja depois do check-out, com o GPS pulando ~110 m para um lado e para o outro a
+  // cada 30 s (comum dentro de prédio), e depois o caminho em linha reta até o próximo cliente. Sem OSRM, o km é o da reta.
+  const exit = { latitude: gpsLeg.from.checkoutLat ?? gpsLeg.from.checkinLat!, longitude: gpsLeg.from.checkoutLng ?? gpsLeg.from.checkinLng! }
+  const arrival = { latitude: gpsLeg.to.checkinLat!, longitude: gpsLeg.to.checkinLng! }
+  const straightM = distanceMeters(exit.latitude, exit.longitude, arrival.latitude, arrival.longitude)
+  const leaveAt = gpsLeg.start.getTime() + 6.5 * 60_000
+  const arriveAt = gpsLeg.to.checkinAt.getTime()
+  const simulated = []
+  for (let t = gpsLeg.start.getTime() + 30_000, n = 0; t < leaveAt; t += 30_000, n++) simulated.push({ ...exit, latitude: exit.latitude + (n % 2 ? 0.001 : -0.001), at: t })
+  for (let t = leaveAt; t < arriveAt; t += 30_000) {
+    const k = (t - leaveAt) / (arriveAt - leaveAt)
+    simulated.push({ latitude: exit.latitude + (arrival.latitude - exit.latitude) * k, longitude: exit.longitude + (arrival.longitude - exit.longitude) * k, at: t })
+  }
+  await prisma.locationPing.createMany({
+    data: simulated.map((p) => ({ promotorId: gpsDay.promotorId, latitude: p.latitude, longitude: p.longitude, accuracy: 10, recordedAt: new Date(p.at) })),
+  })
+  const legMeters = async () => {
+    await recalc()
+    return (await prisma.visitSession.findUniqueOrThrow({ where: { id: gpsLeg.to.id } })).gpsMeters!
+  }
+  const stayed = await legMeters()
+  check('GPS pulando com o promotor parado na loja não vira km', Math.abs(stayed - straightM) < 5, { metros: stayed, reta: straightM })
+
+  // Tela de quilometragem: o trajeto do dia traz o caminho que entrou na conta (sem o rabisco da loja) e os pontos brutos
+  r = await call(admin, 'GET', `/admin/km/day?promotorId=${gpsDay.promotorId}&date=${gpsRow.date}`)
+  const kmLeg = r.data.legs?.find((l: any) => l.id === gpsLeg.to.id)
+  const driftKept = kmLeg?.runs.flat().some(([la, lo]: [number, number]) => Math.abs(lo - exit.longitude) < 1e-9 && Math.abs(Math.abs(la - exit.latitude) - 0.001) < 1e-9)
+  check(
+    'quilometragem: trajeto do dia com o km gravado, sem os pulos da loja, e os pontos brutos',
+    r.status === 200 && !!kmLeg && kmLeg.runs.length > 0 && driftKept === false && Math.abs(kmLeg.gpsKm * 1000 - stayed) < 1 && r.data.pings.length >= simulated.length,
+    { status: r.status, trecho: kmLeg && { runs: kmLeg.runs.length, gpsKm: kmLeg.gpsKm }, pulosNoTrajeto: driftKept },
+  )
+  r = await call(admin, 'GET', `/admin/km/day?promotorId=${gpsDay.promotorId}&date=2020-01-01`)
+  check('quilometragem: dia sem jornada responde 404', r.status === 404, r.data)
+
+  // Almoço aberto logo depois do check-out e terminado por uma justificativa antes de sair: só conta o caminho depois
+  const lunchSaved = await prisma.workDay.findUniqueOrThrow({ where: { id: gpsDay.id }, select: { lunchStartedAt: true, lunchEndedAt: true, lunchLat: true, lunchLng: true } })
+  await prisma.workDay.update({
+    where: { id: gpsDay.id },
+    data: { lunchStartedAt: new Date(gpsLeg.start.getTime() + 15_000), lunchEndedAt: new Date(leaveAt - 1000), lunchLat: exit.latitude, lunchLng: exit.longitude },
+  })
+  const afterJustified = await legMeters()
+  check('almoço terminado por justificativa: conta só o caminho depois dele', Math.abs(afterJustified - straightM) < 5, { metros: afterJustified, reta: straightM })
+  // A volta normal do almoço é a abertura do próximo cliente: o trecho inteiro depois do início do almoço não conta
+  await prisma.workDay.update({ where: { id: gpsDay.id }, data: { lunchEndedAt: gpsLeg.to.checkinAt } })
+  const wholeLunch = await legMeters()
+  check('almoço até a abertura do próximo cliente: o trecho fica com 0 km', wholeLunch < 1, { metros: wholeLunch })
+  await prisma.workDay.update({ where: { id: gpsDay.id }, data: lunchSaved })
 }
 r = await call(admin, 'GET', '/admin/settings')
 check('regras de envio no deslocamento no painel', r.data.values.trackingMovingSeconds === 30 && r.data.values.trackingMovingMeters === 200 && !!r.data.meta.trackingMovingMeters, r.data.values)

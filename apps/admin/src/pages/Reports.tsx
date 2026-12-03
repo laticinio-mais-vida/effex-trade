@@ -6,6 +6,7 @@ import {
   distanceModeLabel,
   downloadCsv,
   fmtDate,
+  fmtKm,
   fmtMinutes,
   fmtNumber,
   fmtTime,
@@ -159,15 +160,15 @@ function KmNote({ source, gpsSource }: { source: DistanceMode | null; gpsSource:
       <HelpLine summary={`Km pela rota ${distanceModeLabel[source]} e km percorrido pelo GPS do celular.`}>
         Km pela rota {distanceModeLabel[source]}. {why[source]}
         <br />
-        Km percorrido (GPS): o caminho que o celular registrou da saída de um cliente até a chegada no seguinte (inclui a ida e a volta do almoço)
-      {gpsSource ? `, ${gpsModeLabel[gpsSource]}` : ''}. É calculado alguns minutos depois que o promotor encerra o dia; onde faltou GPS, aquele pedaço segue a
-        rota estimada e fica marcado.
+        Km percorrido (GPS): o caminho que o celular registrou da saída de um cliente até a chegada no seguinte, sem o almoço
+      {gpsSource ? `, ${gpsModeLabel[gpsSource]}` : ''}. Paradas de alguns minutos no mesmo lugar contam como um ponto só (o GPS oscila dentro das lojas). É
+        calculado alguns minutos depois que o promotor encerra o dia; onde faltou GPS, aquele pedaço segue a rota estimada e fica marcado.
       </HelpLine>
     </div>
   )
 }
 
-const routeKm = (km: number | null) => (km != null ? `${fmtNumber(km, 1)} km` : '—')
+const routeKm = fmtKm
 
 const gpsCoverageChip: Record<Exclude<GpsCoverage, 'completo'>, { label: string; title: string }> = {
   parcial: { label: 'parte estimada', title: 'Faltou GPS em parte do trajeto (sem sinal, celular desligado ou sem permissão): essa parte segue a rota estimada' },
@@ -175,7 +176,7 @@ const gpsCoverageChip: Record<Exclude<GpsCoverage, 'completo'>, { label: string;
 }
 
 /** Km percorrido (GPS) de uma visita ou de um dia, marcado quando faltou GPS. */
-function GpsKm({ km, coverage, pending }: { km: number | null; coverage: GpsCoverage | null; pending: boolean }) {
+export function GpsKm({ km, coverage, pending }: { km: number | null; coverage: GpsCoverage | null; pending: boolean }) {
   if (pending)
     return (
       <span className="muted" title="Calculado alguns minutos depois que o promotor encerra o dia">

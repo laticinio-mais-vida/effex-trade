@@ -9,6 +9,7 @@ import { ALERT_LUNCH, alertInclude, checkLunchAlerts, serializeAlert } from '../
 import { auditErrorsData, auditErrorsPdf } from '../../services/audit-errors'
 import { requestInclude, serializeRequest } from '../../services/permissions'
 import { pendingContestsCount } from '../../services/contests'
+import { kmDay } from '../../services/km-day'
 import { auditBodySchema, saveAudit } from '../../services/photo-audits'
 import { visitReport } from '../../services/reports'
 import { rangeFromQuery, timeReportRange, timeScopeFor } from '../../services/time-report'
@@ -254,6 +255,14 @@ export async function adminOperacaoRoutes(app: FastifyInstance) {
     const { from, to } = range.resolve(q)
     if (toDbDate(to).getTime() - toDbDate(from).getTime() > 92 * 86_400_000) throw badRequest('Período máximo de 92 dias.')
     return visitReport({ from, to, promotorIds: await scopedPromotorIds(req.user, q.promotorId) })
+  })
+
+  // ---------------- Quilometragem ----------------
+  // Os totais por promotor e por dia vêm do relatório de execução; aqui, o trajeto de um dia (trechos, km e mapa)
+  app.get('/km/day', async (req) => {
+    const q = parse(z.object({ promotorId: zId, date: zDate }), req.query)
+    await scopedPromotorIds(req.user, q.promotorId)
+    return kmDay(q.promotorId, q.date)
   })
 
   // ---------------- Avaliação de fotos ----------------

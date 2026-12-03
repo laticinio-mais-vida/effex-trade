@@ -1,4 +1,4 @@
-import { prisma } from '../db'
+import { prisma, Prisma } from '../db'
 import { todayIn, toDbDate } from '../lib/dates'
 import { distanceMeters } from '../lib/geo'
 import { travelLegs } from './reports'
@@ -11,9 +11,11 @@ import { getSettings } from './settings'
  * É calculado uma vez, alguns minutos depois que o dia é encerrado, e gravado na abertura que fecha o trecho
  * (VisitSession.gpsMeters): o relatório só lê, abre rápido e o número não muda depois.
  *
- * Antes do encaixe saem os pontos de GPS falso, os imprecisos, o ponto que vai e volta rápido demais (salto do GPS) e os
- * "pulos" com o promotor parado. Onde faltam pontos (mais de dois intervalos de envio sem nenhum: sem sinal, celular
- * desligado ou sem permissão), aquele pedaço é a rota estimada e fica somado à parte, em gpsEstimatedMeters.
+ * O almoço não conta: do início dele até a volta (a abertura ou a justificativa seguinte, ou o encerramento do dia), o
+ * trecho fica sem km. Antes do encaixe saem os pontos de GPS falso, os imprecisos, o ponto que vai e volta rápido demais
+ * (salto do GPS), as paradas (o promotor ficou minutos no mesmo lugar e o GPS desenhou um rabisco em volta, comum dentro
+ * de loja) e os "pulos" com o promotor parado. Onde faltam pontos (mais de dois intervalos de envio sem nenhum: sem
+ * sinal, celular desligado ou sem permissão), aquele pedaço é a rota estimada e fica somado à parte, em gpsEstimatedMeters.
  */
 
 /** Posição com margem de erro maior que esta não entra (GPS fraco, posição pela antena). */
@@ -22,6 +24,15 @@ const MAX_ACCURACY_M = 100
 const STILL_M = 50
 /** 180 km/h: ponto que chega e sai acima disto é salto do GPS. */
 const MAX_SPEED_MS = 50
+/**
+ * Parada: os pontos ficam a até STAY_RADIUS_M do primeiro (ou a margem de erro de cada um) por STAY_MIN_MS ou mais.
+ * Dentro de prédio o GPS pula até uns 150 m sem o celular sair do lugar; andando de carro, ninguém fica 3 min nesse raio
+ * (no trânsito parado, a parada seguinte começa onde esta termina e o caminho continua contando).
+ */
+const STAY_RADIUS_M = 150
+const STAY_MIN_MS = 3 * 60_000
+/** Na parada, o ponto que pula para fora do raio e volta para dentro em até este tempo também é oscilação. */
+const STAY_EXCURSION_MS = 2 * 60_000
 /** Folga depois do encerramento, para chegarem as posições que ficaram guardadas no celular. */
 const SETTLE_MS = 5 * 60_000
 /** Dia que deu erro inesperado só é tentado de novo depois disto. */
@@ -64,6 +75,43 @@ function withoutSpikes(points: TracePoint[]) {
   return out
 }
 
+const median = (values: number[]) => {
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2
+}
+
+/**
+ * Junta cada parada num lugar só, para o rabisco do GPS em volta dele não virar km. O lugar é a saída, se a parada
+ * começa o trecho; a chegada (o check-in, conferido pela cerca), se termina; senão, o meio dos pontos (mediana, que não
+ * se deixa levar por um pulo). A saída e a chegada ficam sempre onde estão.
+ */
+function withoutStays(points: TracePoint[]) {
+  const out: TracePoint[] = []
+  const end = points.length - 1
+  let i = 0
+  while (i <= end) {
+    const first = points[i]!
+    let last = i
+    for (let j = i + 1; j <= end; j++) {
+      const p = points[j]!
+      if (meters(first, p) <= Math.max(STAY_RADIUS_M, p.accuracy ?? 0)) last = j
+      else if (p.at.getTime() - points[last]!.at.getTime() > STAY_EXCURSION_MS) break
+    }
+    if (points[last]!.at.getTime() - first.at.getTime() < STAY_MIN_MS) {
+      out.push(first)
+      i++
+      continue
+    }
+    const stay = points.slice(i, last + 1)
+    const place: LatLng =
+      i === 0 ? first : last === end ? points[end]! : { latitude: median(stay.map((p) => p.latitude)), longitude: median(stay.map((p) => p.longitude)) }
+    for (let j = i; j <= last; j++) out.push(j === 0 || j === end ? points[j]! : { ...points[j]!, latitude: place.latitude, longitude: place.longitude })
+    i = last + 1
+  }
+  return out
+}
+
 /** Tira os pulos com o promotor parado: só entra o ponto que se afastou do último mais que a margem. As pontas ficam. */
 function withoutStops(points: TracePoint[]) {
   const out: TracePoint[] = []
@@ -76,30 +124,40 @@ function withoutStops(points: TracePoint[]) {
 }
 
 /**
- * Metros de um trecho: os pedaços com pontos vão encaixados nas ruas (sem servidor de rotas, em linha reta); as lacunas,
- * pela rota estimada entre o último ponto antes e o primeiro depois (somadas também em estimated). null: o servidor de
- * rotas caiu no meio.
+ * Separa o trajeto onde faltou GPS (mais de gapMs sem ponto): os pedaços com pontos, já sem os pulos com o promotor
+ * parado, e as lacunas (o último ponto antes e o primeiro depois).
  */
-async function legMeters(track: TracePoint[], gapMs: number, withRoutes: boolean) {
+function splitGaps(track: TracePoint[], gapMs: number) {
   const runs: TracePoint[][] = [[track[0]!]]
-  let estimated = 0
+  const gaps: [TracePoint, TracePoint][] = []
   for (const [i, p] of track.entries()) {
     const prev = track[i - 1]
     if (!prev) continue
     if (p.at.getTime() - prev.at.getTime() > gapMs) {
-      estimated += (await legDistances([[prev, p]]))[0]!.meters
+      gaps.push([prev, p])
       runs.push([p])
     } else {
       runs.at(-1)!.push(p)
     }
   }
+  return { runs: runs.map(withoutStops).filter((run) => run.length >= 2), gaps }
+}
+
+/**
+ * Metros de um trecho: os pedaços com pontos vão encaixados nas ruas (sem servidor de rotas, em linha reta); as lacunas,
+ * pela rota estimada entre o último ponto antes e o primeiro depois (somadas também em estimated). null: o servidor de
+ * rotas caiu no meio.
+ */
+async function legMeters(track: TracePoint[], gapMs: number, withRoutes: boolean) {
+  const { runs, gaps } = splitGaps(track, gapMs)
+  const estimated = (await legDistances(gaps)).reduce((sum, d) => sum + d.meters, 0)
   let traced = 0
   let onRoads = true
-  for (const run of runs) {
-    const kept = withoutStops(run)
-    if (kept.length < 2) continue
-    if (!withRoutes) {
-      traced += pathMeters(kept)
+  for (const kept of runs) {
+    // Não saiu do lugar (uma parada, ou o almoço aberto na própria loja): não há o que encaixar nas ruas
+    const straight = pathMeters(kept)
+    if (!withRoutes || straight < STILL_M) {
+      traced += straight
       continue
     }
     const matched = await traceDistance(kept)
@@ -108,6 +166,74 @@ async function legMeters(track: TracePoint[], gapMs: number, withRoutes: boolean
     onRoads &&= matched.onRoads
   }
   return { meters: traced + estimated, estimated, onRoads }
+}
+
+/** Pedaço de um trecho que conta: de quando até quando, e onde começa e termina (se a posição é conhecida). */
+type Piece = { from: Date; to: Date; first: LatLng | null; last: LatLng | null }
+type Lunch = { from: Date; to: Date | null; at: LatLng | null }
+
+/**
+ * Tira o almoço de um trecho. O pedaço antes dele termina onde o almoço foi aberto; o depois (a volta foi uma
+ * justificativa, e o promotor seguiu para o próximo cliente) começa no primeiro ponto depois da volta. null: o trecho
+ * não cruza o almoço.
+ */
+function outsideLunch(leg: Piece, lunch: Lunch | null): Piece[] | null {
+  if (!lunch || lunch.from >= leg.to || (lunch.to && lunch.to <= leg.from)) return null
+  return [
+    ...(lunch.from > leg.from ? [{ ...leg, to: lunch.from, last: lunch.at }] : []),
+    ...(lunch.to && lunch.to < leg.to ? [{ ...leg, from: lunch.to, first: null }] : []),
+  ]
+}
+
+const gpsDayInclude = {
+  promotor: { select: { id: true, name: true } },
+  visits: {
+    where: { status: { not: 'CANCELADA' } },
+    orderBy: { position: 'asc' },
+    include: { client: { select: { name: true, latitude: true, longitude: true } }, sessions: { orderBy: { checkinAt: 'asc' } } },
+  },
+} satisfies Prisma.WorkDayInclude
+
+type GpsDay = Prisma.WorkDayGetPayload<{ include: typeof gpsDayInclude }>
+
+/**
+ * Os trechos do dia prontos para a conta: em cada um, os pedaços fora do almoço com os pontos já limpos (sem GPS falso,
+ * impreciso, saltos e paradas). crossesLunch: o trecho cruzou o almoço (ganha o km mesmo sem pedaço nenhum, zero).
+ */
+async function dayTracks(day: GpsDay) {
+  const sessions = day.visits.flatMap((v) => v.sessions.map((s) => ({ ...s, client: v.client, position: v.position, status: v.status })))
+  const legs = travelLegs(sessions)
+  if (legs.length === 0) return { gapMs: 0, legs: [] }
+  const { trackingIntervalMinutes } = await getSettings(day.promotorId)
+  const gapMs = (2 * trackingIntervalMinutes + 1) * 60_000
+  const pings = await prisma.locationPing.findMany({
+    where: { promotorId: day.promotorId, mocked: false, recordedAt: { gt: legs[0]!.start, lt: legs.at(-1)!.to.checkinAt } },
+    orderBy: { recordedAt: 'asc' },
+    select: { latitude: true, longitude: true, accuracy: true, recordedAt: true },
+  })
+  const usable = pings.filter((p) => p.accuracy == null || p.accuracy <= MAX_ACCURACY_M)
+  const lunch: Lunch | null = day.lunchStartedAt ? { from: day.lunchStartedAt, to: day.lunchEndedAt, at: point(day.lunchLat, day.lunchLng) } : null
+
+  return {
+    gapMs,
+    legs: legs.map(({ from, to, start }) => {
+      // Saída: onde foi o check-out (ou o check-in, se a abertura ficou sem saída); chegada: onde foi o check-in
+      const exit = point(from.checkoutLat, from.checkoutLng) ?? point(from.checkinLat, from.checkinLng) ?? point(from.client.latitude, from.client.longitude)
+      const arrival = point(to.checkinLat, to.checkinLng) ?? point(to.client.latitude, to.client.longitude)
+      const whole: Piece = { from: start, to: to.checkinAt, first: exit, last: arrival }
+      const cut = outsideLunch(whole, lunch)
+      const tracks = (cut ?? [whole])
+        .map((piece) => {
+          const inside: TracePoint[] = usable
+            .filter((p) => p.recordedAt > piece.from && p.recordedAt < piece.to)
+            .map((p) => ({ latitude: p.latitude, longitude: p.longitude, accuracy: p.accuracy, at: p.recordedAt }))
+          const points = [...(piece.first ? [{ ...piece.first, at: piece.from }] : []), ...inside, ...(piece.last ? [{ ...piece.last, at: piece.to }] : [])]
+          return withoutStays(withoutSpikes(oncePerSecond(points)))
+        })
+        .filter((track) => track.length >= 2)
+      return { from, to, start, crossesLunch: !!cut, tracks }
+    }),
+  }
 }
 
 /**
@@ -119,45 +245,24 @@ export async function computeDayGpsKm(workDayId: string): Promise<'gravado' | 'a
   const status = routingStatus()
   if (status.enabled ? status.down : process.env.NODE_ENV === 'production') return 'adiado'
 
-  const day = await prisma.workDay.findUniqueOrThrow({
-    where: { id: workDayId },
-    include: {
-      visits: {
-        where: { status: { not: 'CANCELADA' } },
-        orderBy: { position: 'asc' },
-        include: { client: { select: { latitude: true, longitude: true } }, sessions: { orderBy: { checkinAt: 'asc' } } },
-      },
-    },
-  })
+  const day = await prisma.workDay.findUniqueOrThrow({ where: { id: workDayId }, include: gpsDayInclude })
   if (day.gpsKmAt) return 'calculado_antes'
-  const legs = travelLegs(day.visits.flatMap((v) => v.sessions.map((s) => ({ ...s, client: v.client }))))
+  const { gapMs, legs } = await dayTracks(day)
 
   const results: { sessionId: string; meters: number; estimated: number }[] = []
   let onRoads = true
-  if (legs.length > 0) {
-    const { trackingIntervalMinutes } = await getSettings(day.promotorId)
-    const gapMs = (2 * trackingIntervalMinutes + 1) * 60_000
-    const pings = await prisma.locationPing.findMany({
-      where: { promotorId: day.promotorId, mocked: false, recordedAt: { gt: legs[0]!.start, lt: legs.at(-1)!.to.checkinAt } },
-      orderBy: { recordedAt: 'asc' },
-      select: { latitude: true, longitude: true, accuracy: true, recordedAt: true },
-    })
-    const usable = pings.filter((p) => p.accuracy == null || p.accuracy <= MAX_ACCURACY_M)
-
-    for (const { from, to, start } of legs) {
-      // Saída: onde foi o check-out (ou o check-in, se a abertura ficou sem saída); chegada: onde foi o check-in
-      const exit = point(from.checkoutLat, from.checkoutLng) ?? point(from.checkinLat, from.checkinLng) ?? point(from.client.latitude, from.client.longitude)
-      const arrival = point(to.checkinLat, to.checkinLng) ?? point(to.client.latitude, to.client.longitude)
-      const inside: TracePoint[] = usable
-        .filter((p) => p.recordedAt > start && p.recordedAt < to.checkinAt)
-        .map((p) => ({ latitude: p.latitude, longitude: p.longitude, accuracy: p.accuracy, at: p.recordedAt }))
-      const track = withoutSpikes(oncePerSecond([...(exit ? [{ ...exit, at: start }] : []), ...inside, ...(arrival ? [{ ...arrival, at: to.checkinAt }] : [])]))
-      if (track.length < 2) continue
+  for (const { to, crossesLunch, tracks } of legs) {
+    let total = 0
+    let estimated = 0
+    for (const track of tracks) {
       const leg = await legMeters(track, gapMs, status.enabled)
       if (!leg) return 'adiado'
       onRoads &&= leg.onRoads
-      results.push({ sessionId: to.id, meters: leg.meters, estimated: leg.estimated })
+      total += leg.meters
+      estimated += leg.estimated
     }
+    // O trecho que cruzou o almoço sempre ganha o número, nem que seja zero
+    if (tracks.length > 0 || crossesLunch) results.push({ sessionId: to.id, meters: total, estimated })
   }
 
   // O servidor de rotas caiu no meio da conta: pedaços teriam saído em linha reta sem aviso. Não grava, tenta depois.
@@ -171,6 +276,23 @@ export async function computeDayGpsKm(workDayId: string): Promise<'gravado' | 'a
     return true
   })
   return saved ? 'gravado' : 'calculado_antes'
+}
+
+/**
+ * O trajeto de um dia como ele entra na conta do km, para a tela de quilometragem desenhar: em cada trecho, os pedaços
+ * com pontos (runs, já limpos) e as lacunas sem GPS (gaps, que viram rota estimada). Segue as regras de agora, mesmo
+ * num dia que foi calculado antes delas mudarem.
+ */
+export async function traceDay(workDayId: string) {
+  const day = await prisma.workDay.findUniqueOrThrow({ where: { id: workDayId }, include: gpsDayInclude })
+  const { gapMs, legs } = await dayTracks(day)
+  return {
+    day,
+    legs: legs.map(({ tracks, ...leg }) => {
+      const split = tracks.map((track) => splitGaps(track, gapMs))
+      return { ...leg, runs: split.flatMap((s) => s.runs), gaps: split.flatMap((s) => s.gaps) }
+    }),
+  }
 }
 
 let running = false

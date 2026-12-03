@@ -274,6 +274,49 @@ export type Report = {
   rows: ReportRow[]
 }
 
+type Coord = [number, number]
+
+/** Trecho de um dia na tela de quilometragem: da saída de um cliente até a chegada no seguinte. */
+export type KmDayLeg = {
+  /** Abertura que fecha o trecho (onde o km fica gravado) */
+  id: string
+  from: { visitId: string; position: number; name: string }
+  to: { visitId: string; position: number; name: string }
+  start: string
+  end: string
+  /** O almoço caiu no trecho: o tempo de almoço não conta no km percorrido */
+  crossesLunch: boolean
+  routeKm: number | null
+  routeSource: 'ruas' | 'linha_reta' | null
+  /** Km percorrido (GPS) gravado; vazio enquanto o dia não foi calculado */
+  gpsKm: number | null
+  gpsEstimatedKm: number | null
+  /** Pedaços com pontos que entraram na conta (já sem GPS falso, impreciso, saltos e paradas) */
+  runs: Coord[][]
+  /** Pedaços sem GPS, completados pela rota estimada */
+  gaps: [Coord, Coord][]
+}
+
+export type KmDay = {
+  date: string
+  promotor: Ref
+  calculatedAt: string | null
+  mode: DistanceMode | null
+  closedAt: string | null
+  lunch: { start: string; end: string | null; latitude: number | null; longitude: number | null } | null
+  visits: {
+    id: string
+    position: number
+    status: VisitStatus
+    checkinAt: string | null
+    checkoutAt: string | null
+    client: { name: string; latitude: number | null; longitude: number | null }
+  }[]
+  legs: KmDayLeg[]
+  /** Todos os pontos que o celular mandou no dia, sem limpeza */
+  pings: { latitude: number; longitude: number; accuracy: number | null; mocked: boolean; at: string }[]
+}
+
 export type AuditStatus = 'APROVADA' | 'REPROVADA'
 export type ReviewVerdict = 'CORRETA' | 'INCORRETA'
 

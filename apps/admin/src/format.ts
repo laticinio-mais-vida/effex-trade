@@ -58,6 +58,9 @@ export function fmtNumber(n: number | null | undefined, digits = 0) {
   return n.toLocaleString('pt-BR', { minimumFractionDigits: digits, maximumFractionDigits: digits })
 }
 
+/** Distância em km com uma casa (relatório e quilometragem). */
+export const fmtKm = (km: number | null | undefined) => (km != null ? `${fmtNumber(km, 1)} km` : '—')
+
 /** Sem localização nova há mais que isto, o promotor conta como "sem sinal" (Hoje e mapa). */
 export const SIGNAL_STALE_MIN = 15
 

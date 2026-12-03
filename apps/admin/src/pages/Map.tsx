@@ -6,6 +6,7 @@ import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { cssVar } from '../css'
 import { fmtTime, initials, isStale, originLabel, timeAgo, today, visitStatusLabel } from '../format'
+import { pinIcon } from '../mapIcons'
 import type { MapData } from '../types'
 import { ErrorBox, ExecBar, Field, StatusPill } from '../ui'
 
@@ -14,11 +15,6 @@ type MapVisit = MapData['visits'][number]
 const located = (visits: MapVisit[]) =>
   visits.filter((v): v is MapVisit & { client: { latitude: number; longitude: number } } => v.client.latitude != null && v.client.longitude != null)
 
-/** Pino na cor do status; "não feito" fica cinza enquanto o dia está aberto e vermelho nos dias anteriores. */
-function pinIcon(status: string, label: string | number, dayOpen: boolean) {
-  const cls = `pin ${status}${dayOpen && status === 'PENDENTE' ? ' aberto' : ''}`
-  return L.divIcon({ className: '', html: `<div class="${cls}">${label}</div>`, iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -14] })
-}
 
 function personIcon(name: string, stale: boolean) {
   return L.divIcon({ className: '', html: `<div class="person ${stale ? 'stale' : ''}">${initials(name)}</div>`, iconSize: [34, 34], iconAnchor: [17, 17], popupAnchor: [0, -18] })

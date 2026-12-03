@@ -1168,6 +1168,83 @@ textarea.input {
   font-size: var(--fs-secundario);
 }
 
+/* ---------- Quilometragem ---------- */
+/* Na página em pilha, o espaço entre os blocos é o da pilha */
+.km-toolbar,
+.stack > .km-note {
+  margin-bottom: 0;
+}
+.km-detail {
+  scroll-margin-top: var(--esp-4);
+}
+.km-day-sum {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--esp-2) var(--esp-4);
+  font-size: var(--fs-secundario);
+}
+.km-map {
+  position: relative;
+  height: 480px;
+  border-top: 1px solid var(--divisoria);
+}
+.km-map .leaflet-container {
+  width: 100%;
+  height: 100%;
+  font-family: var(--font);
+}
+/* Legenda numa faixa embaixo do mapa (não cobre o trajeto) */
+.km-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--esp-2) var(--esp-4);
+  padding: var(--esp-2) var(--esp-4);
+  border-top: 1px solid var(--divisoria);
+  border-bottom: 1px solid var(--divisoria);
+  font-size: var(--fs-selo);
+}
+/* Traço da legenda: o caminho que conta (contínuo) e o pedaço sem GPS (tracejado) */
+.legend .line {
+  display: inline-block;
+  width: 22px;
+  margin-right: var(--esp-2);
+  border-top: 3px solid var(--marinho);
+  vertical-align: 3px;
+}
+.legend .line.dashed {
+  border-top-style: dashed;
+}
+.dot.bruto {
+  background: var(--neutro);
+  opacity: 0.6;
+}
+.dot.falso {
+  background: var(--nao-feito);
+}
+.pin-mini {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-right: var(--esp-1);
+  border-radius: 50%;
+  background: var(--marinho);
+  box-shadow: 0 0 0 2px var(--branco);
+  color: var(--branco);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 700;
+}
+/* Linha aberta (o dia ou o trecho que está no mapa) */
+table.data tr.on td {
+  background: var(--neutro-suave);
+}
+table.data tr.on td:first-child {
+  box-shadow: inset 4px 0 0 var(--marinho);
+}
+
 /* ---------- Fotos ---------- */
 .photo-grid {
   display: grid;

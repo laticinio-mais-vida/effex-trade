@@ -7,6 +7,7 @@ import { AuditErrorsPage } from './pages/AuditErrors'
 import { ContestsPage } from './pages/Contests'
 import { ClientsPage } from './pages/Clients'
 import { DashboardPage } from './pages/Dashboard'
+import { KmPage } from './pages/Km'
 import { LoginPage } from './pages/Login'
 import { MapPage } from './pages/Map'
 import { PhotosPage } from './pages/Photos'
@@ -34,6 +35,7 @@ const groups: { title: string; links: NavItem[] }[] = [
       { to: '/liberacoes', label: 'Liberações', icon: 'key-outline', badge: 'requests' },
       { to: '/relatorios', label: 'Relatórios', icon: 'bar-chart-outline' },
       { to: '/tempos', label: 'Tempos de roteiro', icon: 'timer-outline' },
+      { to: '/quilometragem', label: 'Quilometragem', icon: 'speedometer-outline' },
       { to: '/fotos', label: 'Avaliar fotos', icon: 'images-outline' },
       { to: '/correcoes', label: 'Auditorias dos vendedores', icon: 'checkmark-done-outline' },
       { to: '/contestacoes', label: 'Contestações', icon: 'chatbubbles-outline', badge: 'contests' },
@@ -115,6 +117,7 @@ export function App() {
           <Route path="/liberacoes" element={<RequestsPage />} />
           <Route path="/relatorios" element={<ReportsPage />} />
           <Route path="/tempos" element={<TimesPage />} />
+          <Route path="/quilometragem" element={<KmPage />} />
           <Route path="/fotos" element={<PhotosPage />} />
           <Route path="/correcoes" element={<AuditErrorsPage />} />
           <Route path="/contestacoes" element={<ContestsPage />} />
