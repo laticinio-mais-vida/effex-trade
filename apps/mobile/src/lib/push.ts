@@ -14,9 +14,23 @@ import { api } from './api'
 
 const CHANNEL = 'supervisor'
 let current: string | null = null
+/** Conta logada recebe push (layout do supervisor montado). Falso depois de sair da conta: nada mais é registrado. */
+let active = false
 // O Expo Go (SDK 53+) não tem push no Android e o expo-notifications dá erro ao tentar: lá, o supervisor fica só com
 // os avisos de dentro do app. É o mesmo teste que o expo-notifications usa para dar o erro
 const pushIndisponivel = Platform.OS === 'android' && isRunningInExpoGo()
+
+/** Entrega o token ao servidor, uma vez por token (o mesmo token de novo não gera outra chamada). */
+async function sendToken(token: unknown) {
+  if (!active || typeof token !== 'string' || !token || token === current) return
+  current = token
+  try {
+    await api('/auth/push-token', { body: { token } })
+  } catch {
+    // sem internet ou servidor antigo: tenta de novo na próxima abertura
+    if (current === token) current = null
+  }
+}
 
 async function register() {
   if (Platform.OS !== 'android') return
@@ -29,10 +43,10 @@ async function register() {
     const perm = await Notifications.getPermissionsAsync()
     const granted = perm.granted || (perm.canAskAgain && (await Notifications.requestPermissionsAsync()).granted)
     if (!granted) return
+    // No Android, este pedido também dispara o evento de token novo (addPushTokenListener abaixo): o sendToken ignora o
+    // token repetido. Antes o evento chamava o register de novo e virava um laço de milhares de chamadas por minuto
     const { data } = await Notifications.getDevicePushTokenAsync()
-    if (typeof data !== 'string' || !data) return
-    current = data
-    await api('/auth/push-token', { body: { token: data } })
+    await sendToken(data)
   } catch {
     // sem Firebase no build, sem internet ou servidor antigo: segue sem push
   }
@@ -42,8 +56,10 @@ async function register() {
 export function useSupervisorPush() {
   useEffect(() => {
     if (pushIndisponivel) return
+    active = true
     void register()
-    const tokenSub = Notifications.addPushTokenListener(() => void register())
+    // Token trocado pelo Firebase (raro): o evento já traz o token novo, sem pedir outro
+    const tokenSub = Notifications.addPushTokenListener((t) => void sendToken(t.data))
     const openScreen = (data: unknown) => {
       const screen = (data as { screen?: string } | null)?.screen
       if (screen === 'tempos') router.navigate('/supervisor/tempos')
@@ -53,6 +69,7 @@ export function useSupervisorPush() {
     // App aberto pelo toque no aviso (estava fechado)
     void Notifications.getLastNotificationResponseAsync().then((r) => r && openScreen(r.notification.request.content.data))
     return () => {
+      active = false
       tokenSub.remove()
       tapSub.remove()
     }
@@ -61,6 +78,8 @@ export function useSupervisorPush() {
 
 /** Ao sair da conta, o celular deixa de receber os avisos dela. Chamar antes de apagar o token de login. */
 export async function unregisterPush() {
+  // Primeiro desliga: um registro ainda em andamento não pode recriar o celular na conta que está saindo
+  active = false
   const token = current
   current = null
   if (!token) return
