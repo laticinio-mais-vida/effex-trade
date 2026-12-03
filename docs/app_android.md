@@ -235,6 +235,10 @@ configuração o app e o sistema funcionam normalmente, só sem o push. Não pre
    nativa: sem APK novo, o celular não recebe push).
 5. Instale o APK no celular do supervisor, entre com o login dele e permita as notificações. O celular se registra sozinho.
 
+Para conferir (ou quando o push não chega), no servidor: `docker exec effex_api npm run testar-push -- LOGIN` (login do
+supervisor ou de um promotor dele). Ele mostra onde a corrente quebra (conta de serviço, celular registrado, resposta do
+Firebase) e manda uma notificação de teste. No log da API, `push:` indica cada aviso que não saiu e o motivo.
+
 Cuidados: Samsung e Xiaomi podem segurar o push com o app "dormindo": em Configurações > Apps > EFFEX Trade > Bateria,
 escolha **Sem restrições**. Se trocar de projeto no Firebase, gere o APK de novo.
 

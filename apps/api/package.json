@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "smoke": "tsx scripts/smoke.ts",
     "criar-admin": "tsx scripts/criar-admin.ts",
+    "testar-push": "tsx scripts/testar-push.ts",
     "postinstall": "prisma generate",
     "importar-historico": "tsx scripts/importar-historico.ts",
     "simular-dia": "tsx scripts/simular-dia.ts"

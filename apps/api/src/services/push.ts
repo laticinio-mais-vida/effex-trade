@@ -63,7 +63,9 @@ export type PushMessage = {
 /** Canal Android do aviso (criado pelo app; o Android usa o canal para o som e a importância). */
 const CHANNEL = 'supervisor'
 
-async function sendOne(acc: ServiceAccount, token: string, deviceToken: string, msg: PushMessage) {
+type SendResult = { status: 'ok' | 'gone' | 'error'; detail?: string }
+
+async function sendOne(acc: ServiceAccount, token: string, deviceToken: string, msg: PushMessage): Promise<SendResult> {
   const res = await fetch(`https://fcm.googleapis.com/v1/projects/${acc.project_id}/messages:send`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -77,33 +79,58 @@ async function sendOne(acc: ServiceAccount, token: string, deviceToken: string, 
     }),
     signal: AbortSignal.timeout(10_000),
   })
-  if (res.ok) return 'ok' as const
-  const text = await res.text()
+  if (res.ok) return { status: 'ok' }
+  const detail = `${res.status}: ${(await res.text()).slice(0, 300)}`
   // Token que não existe mais (app desinstalado, dados limpos): sai da lista
-  if (res.status === 404 || /UNREGISTERED|INVALID_ARGUMENT/.test(text)) return 'gone' as const
-  console.error(`push: FCM recusou (${res.status}): ${text.slice(0, 200)}`)
-  return 'error' as const
+  if (res.status === 404 || /UNREGISTERED|INVALID_ARGUMENT/.test(detail)) return { status: 'gone', detail }
+  console.error(`push: FCM recusou (${detail})`)
+  return { status: 'error', detail }
 }
 
-/** Envia a notificação a todos os celulares dos usuários. Nunca lança erro: aviso que falha não derruba o fluxo. */
-export async function sendPush(userIds: string[], msg: PushMessage) {
+export type PushReport = {
+  /** Por que nada foi enviado (push desligado, ninguém para avisar, nenhum celular registrado, falha geral) */
+  skipped?: string
+  devices: { id: string; userId: string; status: SendResult['status']; detail?: string }[]
+}
+
+/**
+ * Envia a notificação a todos os celulares dos usuários. Nunca lança erro: aviso que falha não derruba o fluxo.
+ * Devolve o que aconteceu (usado pelo scripts/testar-push.ts); cada motivo de não enviar também vai para o log.
+ */
+export async function sendPush(userIds: string[], msg: PushMessage): Promise<PushReport> {
+  const report: PushReport = { devices: [] }
   try {
     const acc = loadAccount()
-    if (!acc || !userIds.length) return
-    const devices = await prisma.pushDevice.findMany({ where: { userId: { in: userIds }, user: { active: true } }, select: { id: true, token: true } })
-    if (!devices.length) return
+    if (!acc) return { ...report, skipped: 'push desligado (sem FCM_SERVICE_ACCOUNT válido)' }
+    if (!userIds.length) {
+      console.warn(`push: ninguém para avisar ("${msg.title}")`)
+      return { ...report, skipped: 'ninguém para avisar' }
+    }
+    const devices = await prisma.pushDevice.findMany({
+      where: { userId: { in: userIds }, user: { active: true } },
+      select: { id: true, userId: true, token: true },
+    })
+    if (!devices.length) {
+      // O celular só se registra ao abrir o app (supervisor/admin) com o APK que tem o Firebase e a notificação permitida
+      console.warn(`push: nenhum celular registrado para ${userIds.join(', ')} ("${msg.title}" não enviado)`)
+      return { ...report, skipped: 'nenhum celular registrado para quem deveria receber' }
+    }
     const token = await accessToken(acc)
-    const gone: string[] = []
-    await Promise.all(
-      devices.map(async (d) => {
-        if ((await sendOne(acc, token, d.token, msg)) === 'gone') gone.push(d.id)
-      }),
-    )
-    if (gone.length) await prisma.pushDevice.deleteMany({ where: { id: { in: gone } } })
+    report.devices = await Promise.all(devices.map(async (d) => ({ id: d.id, userId: d.userId, ...(await sendOne(acc, token, d.token, msg)) })))
+    const gone = report.devices.filter((d) => d.status === 'gone')
+    if (gone.length) {
+      console.warn(`push: ${gone.length} celular(es) removido(s), o FCM recusou o token (${gone[0].detail})`)
+      await prisma.pushDevice.deleteMany({ where: { id: { in: gone.map((d) => d.id) } } })
+    }
   } catch (e) {
     console.error('push: falha ao enviar', e instanceof Error ? e.message : e)
+    report.skipped = `falha ao enviar: ${e instanceof Error ? e.message : e}`
   }
+  return report
 }
+
+/** Projeto do Firebase da conta de serviço (para conferir com o do google-services.json do app). */
+export const pushProjectId = () => loadAccount()?.project_id ?? null
 
 /** Quem recebe o aviso de um promotor: o supervisor dele; sem supervisor, os administradores. */
 export async function recipientsFor(promotorId: string) {
