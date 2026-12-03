@@ -84,6 +84,7 @@ function appendFile(form: FormData, asset: Asset) {
 
 const metaLabels: Record<string, string> = {
   produto: 'Produto',
+  codigo: 'Código',
   validade: 'Validade',
   quantidade: 'Quantidade',
   avisoIntervaloCurto: 'Aviso de foto rápida confirmado',

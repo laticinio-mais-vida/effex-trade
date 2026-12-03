@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Pressable, Text } from 'react-native'
+import { Pressable, Text, View } from 'react-native'
 import { Button, Field, Muted, Sheet, styles } from '@/components/ui'
 import { photoTypeLabels } from '@/lib/format'
+import { colors, space } from '@/lib/theme'
 import type { PhotoType, VisitTask } from '@/lib/types'
+import { ProductChooser } from './ProductChooser'
 
 export type PhotoExtra = { taskId?: string; notes?: string; meta?: Record<string, unknown> }
 
@@ -34,7 +36,10 @@ export function PhotoInfoSheet({
   onClose: () => void
   onContinue: (extra: PhotoExtra) => void
 }) {
+  // Vencimento: o produto vem da lista do catálogo (com o código) ou, sem resultado na busca, do nome digitado
   const [product, setProduct] = useState('')
+  const [productCode, setProductCode] = useState<string | null>(null)
+  const [choosing, setChoosing] = useState(false)
   const [expiry, setExpiry] = useState('')
   const [quantity, setQuantity] = useState('')
   const [notes, setNotes] = useState('')
@@ -43,6 +48,8 @@ export function PhotoInfoSheet({
   useEffect(() => {
     if (!type) return
     setProduct('')
+    setProductCode(null)
+    setChoosing(false)
     setExpiry('')
     setQuantity('')
     setNotes('')
@@ -57,7 +64,10 @@ export function PhotoInfoSheet({
     const iso = parseBrDate(expiry)
     const qty = Number(quantity)
     valid = product.trim().length >= 2 && !!iso && Number.isInteger(qty) && qty > 0
-    extra = { notes: notes.trim() || undefined, meta: { produto: product.trim(), validade: iso, quantidade: qty } }
+    extra = {
+      notes: notes.trim() || undefined,
+      meta: { produto: product.trim(), ...(productCode ? { codigo: productCode } : {}), validade: iso, quantidade: qty },
+    }
   } else if (type === 'ATIVIDADE_EXTRA') {
     valid = !!taskId || notes.trim().length >= 5
     extra = { taskId: taskId ?? undefined, notes: notes.trim() || undefined }
@@ -66,7 +76,29 @@ export function PhotoInfoSheet({
   return (
     <Sheet visible title={`Foto: ${photoTypeLabels[type]}`} onClose={onClose}>
       {type === 'VENCIMENTO' ? (
-        <Field label="Produto" value={product} onChangeText={setProduct} placeholder="Ex.: Iogurte Morango 170g" />
+        <View style={{ gap: space.xs }}>
+          <Text style={styles.label}>Produto</Text>
+          <Pressable onPress={() => setChoosing(true)} style={[styles.input, { justifyContent: 'center' }]} accessibilityRole="button">
+            <Text style={product ? styles.text : [styles.text, { color: colors.bordaCampo }]}>{product || 'Toque para escolher o produto'}</Text>
+          </Pressable>
+          {product ? <Muted>{productCode ? `Código ${productCode} · toque para trocar` : 'Nome digitado (fora da lista) · toque para trocar'}</Muted> : null}
+          <ProductChooser
+            visible={choosing}
+            title="Produto com vencimento"
+            hint="Toque no produto da foto de vencimento ou busque pelo nome ou código."
+            onPick={(p) => {
+              setProduct(p.name)
+              setProductCode(p.code)
+              setChoosing(false)
+            }}
+            onFreeText={(name) => {
+              setProduct(name)
+              setProductCode(null)
+              setChoosing(false)
+            }}
+            onClose={() => setChoosing(false)}
+          />
+        </View>
       ) : null}
       {type === 'VENCIMENTO' ? (
         <>
