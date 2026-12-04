@@ -45,6 +45,9 @@ export function PhotoInfoSheet({
   const [notes, setNotes] = useState('')
   const [taskId, setTaskId] = useState<string | null>(null)
 
+  // Limpa só ao abrir. O atendimento passa uma lista de atividades nova a cada vez que se redesenha (a cada 30 s, ao
+  // abrir e fechar o teclado, ao recarregar o roteiro): com ela nas dependências, o formulário zerava enquanto o promotor
+  // digitava, e a data de vencimento sumia
   useEffect(() => {
     if (!type) return
     setProduct('')
@@ -54,7 +57,8 @@ export function PhotoInfoSheet({
     setQuantity('')
     setNotes('')
     setTaskId(tasks.find((t) => !t.done)?.id ?? null)
-  }, [type, tasks])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [type])
 
   if (!type) return null
 
