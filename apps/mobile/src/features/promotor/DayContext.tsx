@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, AppState } from 'react-native'
 import { api } from '@/lib/api'
+import { useLateJustificationRequired } from '@/lib/events'
 import { flushQueue, pingNow, startTracking, stopTracking, type TrackingMode } from '@/lib/tracking'
 import type { Day, PermissionRequest } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
@@ -87,6 +88,9 @@ export function DayProvider({ children }: { children: ReactNode }) {
     })
     return () => sub.remove()
   }, [reload])
+
+  // A API recusou uma ação por cliente de dia anterior sem justificativa: recarrega o dia para a trava aparecer
+  useLateJustificationRequired(reload)
 
   // Enquanto houver pedido aguardando o supervisor, consulta a cada 20 s
   const hasPending = requests.some((r) => r.status === 'PENDENTE')

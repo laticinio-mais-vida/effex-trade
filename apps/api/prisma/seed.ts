@@ -435,6 +435,9 @@ async function main() {
   }
 
   const today = todayIn()
+  // Trava da justificativa ligada a partir de hoje, como faz a migração trava_justificativa em produção: o histórico do
+  // seed (dias anteriores) não trava o promotor
+  await prisma.setting.create({ data: { key: 'justificationLockFrom', value: today } })
   const tasks = [
     await prisma.task.create({
       data: {

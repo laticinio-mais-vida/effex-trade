@@ -1338,6 +1338,60 @@ else {
   check('inativação em massa confirmada', r.status === 200 && r.data.inactivated === 60, r.data)
 }
 
+console.log('Trava da justificativa (cliente de dia anterior sem justificativa)')
+{
+  const lockKey = 'justificationLockFrom'
+  const savedLock = await prisma.setting.findUnique({ where: { key: lockKey } })
+  const setLock = (date: string) => prisma.setting.upsert({ where: { key: lockKey }, create: { key: lockKey, value: date }, update: { value: date } })
+  const p2 = promotor2
+  const p2Id = (await call(p2, 'GET', '/auth/me')).data.id as string
+  const today = todayIn()
+  const yesterday = addDays(today, -1)
+  const past = await prisma.visit.findMany({
+    where: { promotorId: p2Id, date: { gte: new Date(`${addDays(today, -3)}T00:00:00Z`), lt: new Date(`${today}T00:00:00Z`) }, status: { not: 'CANCELADA' } },
+    orderBy: [{ date: 'desc' }, { position: 'asc' }],
+    take: 2,
+  })
+  check('há visitas de dias anteriores no seed para o teste', past.length === 2, past.length)
+  const [a, b] = past
+  if (a && b) {
+    const reset = { status: 'PENDENTE' as const, justificationReasonId: null, justificationText: null, justifiedAt: null }
+    await prisma.visit.updateMany({ where: { id: { in: [a.id, b.id] } }, data: reset })
+    await setLock(addDays(today, -3))
+
+    let day2 = await call(p2, 'GET', '/promotor/day')
+    check('o dia informa os clientes de dias anteriores sem justificativa', day2.data.lateJustifications >= 2, day2.data.lateJustifications)
+    r = await call(p2, 'POST', '/promotor/lunch/start', {})
+    check('com pendência, a API recusa as ações do promotor', r.status === 409 && r.data.code === 'JUSTIFICATIVA_PENDENTE', r.data)
+    const list = await call(p2, 'GET', '/promotor/late-justifications')
+    const listed = (list.data.days as any[]).flatMap((d) => d.visits.map((v: any) => v.id))
+    check('lista por dia traz os clientes pendentes, os motivos e o mínimo do texto', listed.includes(a.id) && listed.includes(b.id) && list.data.reasons.length > 0 && list.data.justificationMinLength >= 0, list.data)
+    const reasonId = list.data.reasons[0].id as string
+    const minLen = list.data.justificationMinLength as number
+    if (minLen > 0) {
+      r = await call(p2, 'POST', '/promotor/late-justifications', { justifications: [{ visitId: a.id, reasonId, text: '' }] })
+      check('justificativa curta recusada', r.status === 422 && r.data.code === 'JUSTIFICATIVA_CURTA' && r.data.details?.visitId === a.id, r.data)
+    }
+    const text = 'Fiquei doente e não consegui trabalhar neste dia.'
+    r = await call(p2, 'POST', '/promotor/late-justifications', { justifications: listed.map((visitId) => ({ visitId, reasonId, text })) })
+    check('dia inteiro justificado de uma vez destrava o promotor', r.status === 200 && r.data.remaining === 0 && r.data.justified === listed.length, r.data)
+    const justifiedA = await prisma.visit.findUnique({ where: { id: a.id } })
+    check('a visita fica justificada, com a data em que foi justificada', justifiedA?.status === 'JUSTIFICADA' && justifiedA.justificationText === text && !!justifiedA.justifiedAt && todayIn(env.timezone, justifiedA.justifiedAt) === today, justifiedA)
+    day2 = await call(p2, 'GET', '/promotor/day')
+    check('sem pendência, o dia volta ao normal', day2.data.lateJustifications === 0, day2.data.lateJustifications)
+    r = await call(p2, 'POST', '/promotor/late-justifications', { justifications: [{ visitId: a.id, reasonId, text }] })
+    check('justificar de novo o que já foi justificado é recusado', r.status === 409 && r.data.code === 'ROTEIRO_MUDOU', r.data)
+
+    // "Não feito" de antes do lançamento da trava não trava
+    await prisma.visit.update({ where: { id: a.id }, data: reset })
+    await setLock(today)
+    day2 = await call(p2, 'GET', '/promotor/day')
+    check('não feito de antes da data da trava não trava', day2.data.lateJustifications === 0, { lateJustifications: day2.data.lateJustifications, yesterday })
+  }
+  if (savedLock) await prisma.setting.update({ where: { key: lockKey }, data: { value: savedLock.value as never } })
+  else await prisma.setting.delete({ where: { key: lockKey } }).catch(() => undefined)
+}
+
 await prisma.$disconnect()
 console.log(failures === 0 ? '\nTudo certo.' : `\n${failures} verificação(ões) falharam.`)
 process.exit(failures === 0 ? 0 : 1)

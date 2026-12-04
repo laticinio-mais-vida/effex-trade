@@ -1,5 +1,6 @@
 import * as SecureStore from 'expo-secure-store'
 import { loadApiUrl } from './config'
+import { emitLateJustificationRequired } from './events'
 
 const TOKEN_KEY = 'effex.token'
 const secureOptions: SecureStore.SecureStoreOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK }
@@ -78,6 +79,7 @@ export async function api<T = any>(path: string, opts: Options = {}): Promise<T>
   }
   if (!res.ok) {
     if (res.status === 401 && auth) onUnauthorized?.()
+    if (data?.code === 'JUSTIFICATIVA_PENDENTE') emitLateJustificationRequired()
     const message = (data && typeof data === 'object' && data.error) || `Erro ${res.status} no servidor.`
     throw new ApiError(res.status, message, data?.code, data?.details)
   }

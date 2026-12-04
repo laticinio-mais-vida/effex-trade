@@ -219,6 +219,8 @@ export interface Day {
   inProgressVisitId: string | null
   visits: Visit[]
   reasons: { id: string; label: string }[]
+  /** Clientes de dias anteriores sem atendimento e sem justificativa: maior que zero, o app trava até justificar */
+  lateJustifications?: number
 }
 
 export interface PermissionRequest {
