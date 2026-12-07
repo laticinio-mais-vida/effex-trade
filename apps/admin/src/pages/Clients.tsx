@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import L from 'leaflet'
 import { useEffect, useState } from 'react'
-import { Circle, MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-leaflet'
+import { Circle, MapContainer, Marker, TileLayer } from 'react-leaflet'
 import { api } from '../api'
 import { cssVar } from '../css'
 import { useAuth } from '../auth'
 import { downloadCsv, fmtDate, fmtDateTime, fmtMoney, fmtNumber, fmtQuantity, parseCsv, UFS } from '../format'
 import type { Client, ClientCity, ClientSales, ErpSyncStatus, Paged, ProductRef, SettingsResponse } from '../types'
+import { PickLocation, Recenter } from '../mapPick'
 import { Empty, ErrorBox, Field, Loading, Modal, PageHead, Pager, ProductPicker, Segmented } from '../ui'
 
 const PAGE_SIZE = 50
@@ -259,21 +260,6 @@ export function ClientsPage() {
       {importing && <ImportClients fromErp={fromErp} onClose={() => setImporting(false)} />}
     </div>
   )
-}
-
-function PickLocation({ onPick }: { onPick: (lat: number, lng: number) => void }) {
-  useMapEvents({ click: (e) => onPick(e.latlng.lat, e.latlng.lng) })
-  return null
-}
-
-/** Centraliza o mapa quando muda o alvo (ponto do cliente ou, sem ele, a cidade). */
-function Recenter({ lat, lng, zoom, target }: { lat: number; lng: number; zoom: number; target: string }) {
-  const map = useMap()
-  useEffect(() => {
-    map.setView([lat, lng], Math.max(map.getZoom(), zoom))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target])
-  return null
 }
 
 function ClientForm({ client, onClose }: { client: Client | null; onClose: () => void }) {

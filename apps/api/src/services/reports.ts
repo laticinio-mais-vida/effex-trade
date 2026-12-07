@@ -138,6 +138,13 @@ export async function visitReport(filter: { from: string; to: string; promotorId
     gpsCoverage: GpsCoverage | null
     /** O dia tem deslocamento, mas o km percorrido ainda não foi calculado (dia aberto ou encerrado há pouco) */
     gpsPending: boolean
+    /** Ida da casa até o primeiro cliente e volta do último até a casa, pela rota; vazias sem casa marcada no cálculo */
+    homeToFirstKm: number | null
+    lastToHomeKm: number | null
+    /** Ida + volta de casa */
+    homeKm: number | null
+    /** Km do dia: o percorrido entre clientes (GPS) mais a ida e a volta de casa */
+    totalKm: number | null
   }[] = []
 
   const dayGroups = [...groups.values()]
@@ -157,6 +164,11 @@ export async function visitReport(filter: { from: string; to: string; promotorId
     const gpsKm = sumOrNull(dayRows.map((r) => r.gpsKm))
     const gpsEstimatedKm = sumOrNull(dayRows.map((r) => r.gpsEstimatedKm))
     if (wd.gpsKmMode && gpsKm != null) gpsModes.push(wd.gpsKmMode as DistanceMode)
+    // A ida e a volta de casa saem no mesmo cálculo do km percorrido
+    const homeLeg = (meters: number | null) => (wd.gpsKmAt && meters != null ? round(meters / 1000) : null)
+    const homeToFirstKm = homeLeg(wd.homeToFirstMeters)
+    const lastToHomeKm = homeLeg(wd.lastToHomeMeters)
+    const homeKm = sumOrNull([homeToFirstKm, lastToHomeKm])
     days.push({
       date: fromDbDate(first.date),
       promotor: first.promotor,
@@ -182,11 +194,19 @@ export async function visitReport(filter: { from: string; to: string; promotorId
       gpsEstimatedKm,
       gpsCoverage: coverage(gpsKm, gpsEstimatedKm),
       gpsPending: dayRows.some((r) => r.gpsPending),
+      homeToFirstKm,
+      lastToHomeKm,
+      homeKm,
+      totalKm: sumOrNull([gpsKm, homeKm]),
     })
   }
 
   const gpsKmSource = gpsModes.length === 0 ? null : gpsModes.every((m) => m === gpsModes[0]) ? gpsModes[0]! : 'misto'
-  return { from: filter.from, to: filter.to, travelKmSource: combineSources(sources), gpsKmSource, summary: summarize(rows), days, rows }
+  const summary = summarize(rows).map((s) => {
+    const own = days.filter((d) => d.promotor.id === s.promotor.id)
+    return { ...s, totalHomeKm: sumOrNull(own.map((d) => d.homeKm)), totalKm: sumOrNull(own.map((d) => d.totalKm)) }
+  })
+  return { from: filter.from, to: filter.to, travelKmSource: combineSources(sources), gpsKmSource, summary, days, rows }
 }
 
 type Travel = { travelMin: number; travelKm: number | null; afterLunch: boolean; gpsMeters: number | null; gpsEstimatedMeters: number | null }

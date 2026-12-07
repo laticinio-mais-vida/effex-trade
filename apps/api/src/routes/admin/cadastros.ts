@@ -38,6 +38,8 @@ const userSelect = {
   addressDistrict: true,
   addressCity: true,
   addressState: true,
+  addressLat: true,
+  addressLng: true,
 } satisfies Prisma.UserSelect
 
 const zLogin = z
@@ -58,29 +60,36 @@ const zAddressText = (max: number) =>
     .transform((v) => v || null)
     .nullish()
 
-/** Endereço do promotor, tudo opcional. O CEP aceita pontuação e guarda só os dígitos. */
-const zAddress = z.object({
-  zip: z
-    .string()
-    .transform((v) => v.replace(/\D/g, ''))
-    .refine((v) => v === '' || v.length === 8, 'o CEP tem 8 dígitos')
-    .transform((v) => v || null)
-    .nullish(),
-  street: zAddressText(200),
-  number: zAddressText(20),
-  complement: zAddressText(120),
-  district: zAddressText(120),
-  city: zAddressText(120),
-  state: z
-    .string()
-    .trim()
-    .toUpperCase()
-    .refine((v) => v === '' || (UFS as readonly string[]).includes(v), 'UF inválida')
-    .transform((v) => v || null)
-    .nullish(),
-})
+/**
+ * Endereço do promotor, tudo opcional. O CEP aceita pontuação e guarda só os dígitos. A latitude e a longitude são onde
+ * fica a casa no mapa (com ela, o km do dia soma a ida e a volta de casa).
+ */
+const zAddress = z
+  .object({
+    zip: z
+      .string()
+      .transform((v) => v.replace(/\D/g, ''))
+      .refine((v) => v === '' || v.length === 8, 'o CEP tem 8 dígitos')
+      .transform((v) => v || null)
+      .nullish(),
+    street: zAddressText(200),
+    number: zAddressText(20),
+    complement: zAddressText(120),
+    district: zAddressText(120),
+    city: zAddressText(120),
+    state: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .refine((v) => v === '' || (UFS as readonly string[]).includes(v), 'UF inválida')
+      .transform((v) => v || null)
+      .nullish(),
+    latitude: zLat.nullish(),
+    longitude: zLng.nullish(),
+  })
+  .refine((a) => (a.latitude == null) === (a.longitude == null), 'Informe a latitude e a longitude da casa juntas.')
 
-/** Colunas do endereço. Sem endereço (null) apaga todas. */
+/** Colunas do endereço. Sem endereço (null) apaga todas, a casa no mapa junto. */
 function addressData(address: z.infer<typeof zAddress> | null | undefined) {
   return {
     addressZip: address?.zip ?? null,
@@ -90,6 +99,8 @@ function addressData(address: z.infer<typeof zAddress> | null | undefined) {
     addressDistrict: address?.district ?? null,
     addressCity: address?.city ?? null,
     addressState: address?.state ?? null,
+    addressLat: address?.latitude ?? null,
+    addressLng: address?.longitude ?? null,
   }
 }
 

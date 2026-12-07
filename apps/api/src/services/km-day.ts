@@ -1,7 +1,7 @@
 import { prisma } from '../db'
 import { localDayRange, toDbDate } from '../lib/dates'
 import { notFound } from '../lib/errors'
-import { traceDay } from './gps-km'
+import { dayEnds, traceDay } from './gps-km'
 import { legDistances, type LatLng } from './routing'
 
 type Coord = [number, number]
@@ -13,9 +13,10 @@ const pointOf = (c: { latitude: number | null; longitude: number | null }): LatL
 /**
  * Um dia na tela de quilometragem do painel. Por trecho (da saída de um cliente até a chegada no seguinte): o km pela
  * rota entre os dois clientes, o km percorrido (GPS) gravado e o caminho que entrou na conta (os pontos já limpos, como
- * em services/gps-km.ts). Vêm junto os pontos brutos do celular no dia, para o gestor ver o que foi descontado.
+ * em services/gps-km.ts). Vêm junto os pontos brutos do celular no dia, para o gestor ver o que foi descontado, e a ida
+ * e volta de casa. Onde fica a casa só vai para o administrador (showHome); o supervisor vê só o km.
  */
-export async function kmDay(promotorId: string, date: string) {
+export async function kmDay(promotorId: string, date: string, { showHome }: { showHome: boolean }) {
   const found = await prisma.workDay.findUnique({ where: { promotorId_date: { promotorId, date: toDbDate(date) } }, select: { id: true } })
   if (!found) throw notFound('Jornada')
   const { day, legs } = await traceDay(found.id)
@@ -26,10 +27,26 @@ export async function kmDay(promotorId: string, date: string) {
     select: { latitude: true, longitude: true, accuracy: true, mocked: true, recordedAt: true },
   })
   const calculated = !!day.gpsKmAt
+  // Casa: a gravada no cálculo do dia; antes dele, a do cadastro, só para mostrar (o km sai no cálculo)
+  const homePoint = calculated ? pointOf({ latitude: day.homeLat, longitude: day.homeLng }) : pointOf({ latitude: day.promotor.addressLat, longitude: day.promotor.addressLng })
+  const ends = dayEnds(day)
+  const km = (meters: number | null) => (calculated && meters != null ? meters / 1000 : null)
+  const endOf = (e: NonNullable<typeof ends>['first']) => ({ visitId: e.visitId, position: e.position, name: e.name, at: e.at, point: e.point && showHome ? coord(e.point) : null })
 
   return {
     date,
-    promotor: day.promotor,
+    promotor: { id: day.promotor.id, name: day.promotor.name },
+    /** Ida da casa até o primeiro cliente e volta do último até a casa (pela rota). null: sem casa marcada quando o dia foi calculado */
+    home:
+      homePoint && ends
+        ? {
+            point: showHome ? coord(homePoint) : null,
+            toFirstKm: km(day.homeToFirstMeters),
+            toHomeKm: km(day.lastToHomeMeters),
+            first: endOf(ends.first),
+            last: endOf(ends.last),
+          }
+        : null,
     /** Quando o km do dia foi gravado (vazio: ainda a calcular) e como os pontos foram ligados */
     calculatedAt: day.gpsKmAt,
     mode: day.gpsKmMode,

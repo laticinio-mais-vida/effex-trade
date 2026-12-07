@@ -66,7 +66,10 @@ export function serializeUser(
 
 /** Endereço do promotor; null quando nada foi preenchido. Só o administrador recebe (é dado pessoal). */
 export function serializeAddress(
-  user: Pick<User, 'addressZip' | 'addressStreet' | 'addressNumber' | 'addressComplement' | 'addressDistrict' | 'addressCity' | 'addressState'>,
+  user: Pick<
+    User,
+    'addressZip' | 'addressStreet' | 'addressNumber' | 'addressComplement' | 'addressDistrict' | 'addressCity' | 'addressState' | 'addressLat' | 'addressLng'
+  >,
 ) {
   const address = {
     /** CEP só com os 8 dígitos */
@@ -77,8 +80,11 @@ export function serializeAddress(
     district: user.addressDistrict,
     city: user.addressCity,
     state: user.addressState,
+    /** Onde fica a casa no mapa: com ela, o km do dia soma a ida e a volta de casa */
+    latitude: user.addressLat,
+    longitude: user.addressLng,
   }
-  return Object.values(address).some(Boolean) ? address : null
+  return Object.values(address).some((v) => v != null && v !== '') ? address : null
 }
 
 type VisitWithRelations = Visit & {

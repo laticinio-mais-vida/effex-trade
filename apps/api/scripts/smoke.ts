@@ -11,7 +11,7 @@ import { pausedMinutesWithin, travelLegs } from '../src/services/reports'
 import { ensureWorkDay } from '../src/services/workdays'
 import { prisma } from '../src/db'
 import { env } from '../src/env'
-import { addDays, todayIn } from '../src/lib/dates'
+import { addDays, todayIn, toDbDate } from '../src/lib/dates'
 import { HttpError } from '../src/lib/errors'
 import { distanceMeters } from '../src/lib/geo'
 import { signSync } from '../src/routes/sync'
@@ -1367,6 +1367,65 @@ console.log('Endereço do promotor')
   r = await call(admin, 'POST', '/admin/users', { name: 'Supervisor Endereço', login: 'teste.endereco.sup', password: '123456', role: 'SUPERVISOR', areas: [{ state: 'BA', city: 'Salvador' }], address })
   check('endereço ignorado fora do perfil promotor', r.status === 200 && r.data.address === null, r.data)
   await call(admin, 'PATCH', `/admin/users/${r.data.id}`, { active: false })
+}
+
+console.log('Ida e volta de casa no km')
+{
+  const pid = (await call(admin, 'GET', '/admin/users?search=promotor1')).data[0].id
+  const reportOf = async () => (await call(admin, 'GET', `/admin/reports/visits?from=${addDays(today, -3)}&to=${today}`)).data
+  const earlier = (await reportOf()).days.find((d: any) => d.promotor.id === pid && !d.gpsPending && d.gpsKm != null)
+  const home = { latitude: -12.95, longitude: -38.45 }
+  r = await call(admin, 'PATCH', `/admin/users/${pid}`, { address: { street: 'Rua Teste', number: '1', city: 'Salvador', state: 'BA', ...home } })
+  check('casa marcada no cadastro do promotor', r.status === 200 && r.data.address?.latitude === home.latitude && r.data.address.longitude === home.longitude, r.data)
+  r = await call(admin, 'PATCH', `/admin/users/${pid}`, { address: { city: 'Salvador', state: 'BA', latitude: -12.95 } })
+  check('latitude da casa sem a longitude recusada', r.status === 400, r.data)
+
+  // Valendo daqui para frente: o dia já calculado não ganha a ida e a volta
+  await computePendingGpsKm(new Date(Date.now() + 10 * 60_000))
+  const kept = (await reportOf()).days.find((d: any) => d.promotor.id === pid && d.date === earlier?.date)
+  check('dia calculado antes de marcar a casa continua sem a ida e a volta', !!kept && kept.homeKm === null && kept.totalKm === kept.gpsKm, kept)
+
+  // O mesmo dia calculado de novo (como numa reabertura), agora com a casa: sem servidor de rotas, em linha reta
+  const wd = await prisma.workDay.findUniqueOrThrow({
+    where: { promotorId_date: { promotorId: pid, date: toDbDate(earlier.date) } },
+    include: { visits: { where: { status: { not: 'CANCELADA' } }, include: { client: true, sessions: true } } },
+  })
+  await prisma.visitSession.updateMany({ where: { visit: { workDayId: wd.id } }, data: { gpsMeters: null, gpsEstimatedMeters: null } })
+  await prisma.workDay.update({ where: { id: wd.id }, data: { gpsKmAt: null, gpsKmMode: null } })
+  await computeDayGpsKm(wd.id)
+  const sessions = wd.visits.flatMap((v) => v.sessions.map((s) => ({ ...s, client: v.client })))
+  const leftAt = (s: (typeof sessions)[number]) => s.checkoutAt ?? s.checkinAt
+  const first = sessions.reduce((a, b) => (b.checkinAt < a.checkinAt ? b : a))
+  const last = sessions.reduce((a, b) => (leftAt(b) > leftAt(a) ? b : a))
+  const fromHomeKm = (c: { latitude: number | null; longitude: number | null }) => distanceMeters(home.latitude, home.longitude, c.latitude!, c.longitude!) / 1000
+  let report = await reportOf()
+  const day = report.days.find((d: any) => d.promotor.id === pid && d.date === earlier.date)
+  check(
+    'ida da casa até o primeiro cliente e volta do último até a casa',
+    !!day && Math.abs(day.homeToFirstKm - fromHomeKm(first.client)) < 0.06 && Math.abs(day.lastToHomeKm - fromHomeKm(last.client)) < 0.06,
+    { dia: day && { ida: day.homeToFirstKm, volta: day.lastToHomeKm }, esperado: { ida: fromHomeKm(first.client), volta: fromHomeKm(last.client) } },
+  )
+  check('km total do dia = entre clientes (GPS) + ida e volta de casa', day?.homeKm > 0 && Math.abs(day.totalKm - (day.gpsKm + day.homeKm)) < 0.06, day)
+  const summary = report.summary.find((s: any) => s.promotor.id === pid)
+  check('resumo por promotor soma a ida e a volta de casa', summary?.totalHomeKm >= day?.homeKm && summary.totalKm >= day.totalKm, summary)
+
+  // Quilometragem do dia: o administrador vê onde fica a casa; o supervisor, só o km
+  r = await call(admin, 'GET', `/admin/km/day?promotorId=${pid}&date=${earlier.date}`)
+  const h = r.data.home
+  check(
+    'quilometragem: ida e volta de casa no trajeto do dia, com a casa no mapa',
+    r.status === 200 && h?.point?.[0] === home.latitude && Math.abs(h.toFirstKm - day.homeToFirstKm) < 0.06 && h.first.visitId === first.visitId && h.last.visitId === last.visitId,
+    h,
+  )
+  r = await call(supervisor, 'GET', `/admin/km/day?promotorId=${pid}&date=${earlier.date}`)
+  check('quilometragem: supervisor vê o km de casa sem onde fica a casa', r.status === 200 && r.data.home?.point === null && r.data.home.first.point === null && r.data.home.toFirstKm != null, r.data.home)
+
+  // A casa do cálculo fica gravada no dia: mudar o cadastro depois não mexe no km já calculado
+  r = await call(admin, 'PATCH', `/admin/users/${pid}`, { address: null })
+  check('apagar o endereço apaga a casa no mapa', r.status === 200 && r.data.address === null, r.data)
+  report = await reportOf()
+  const after = report.days.find((d: any) => d.promotor.id === pid && d.date === earlier.date)
+  check('km de casa já calculado não muda com o cadastro', after?.homeKm === day?.homeKm, { antes: day?.homeKm, depois: after?.homeKm })
 }
 
 await prisma.$disconnect()

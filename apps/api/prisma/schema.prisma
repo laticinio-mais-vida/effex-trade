@@ -109,6 +109,10 @@ model User {
   addressDistrict   String?
   addressCity       String?
   addressState      String?
+  /// Onde fica a casa no mapa: achada pelo endereço no painel (OpenStreetMap) e ajustada à mão. Com ela, o km do dia
+  /// soma a ida da casa até o primeiro cliente e a volta do último cliente até a casa (services/gps-km.ts)
+  addressLat        Float?
+  addressLng        Float?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -319,6 +323,13 @@ model WorkDay {
   gpsKmAt   DateTime?
   /// Como os pontos de GPS foram ligados: ruas (encaixe no servidor de rotas), linha_reta (sem servidor) ou misto
   gpsKmMode String?
+  /// Ida e volta de casa, pela rota (não pelo GPS): da casa do promotor até o primeiro cliente do dia e do último cliente
+  /// até a casa. Gravadas junto com o km percorrido (gpsKmAt), com a casa que valia no cálculo (o promotor pode mudar
+  /// de endereço depois). Vazias se o promotor não tinha a casa marcada no mapa quando o dia foi calculado
+  homeLat           Float?
+  homeLng           Float?
+  homeToFirstMeters Float?
+  lastToHomeMeters  Float?
 
   visits  Visit[]
   alerts  Alert[]

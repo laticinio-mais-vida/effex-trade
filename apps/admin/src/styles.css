@@ -1268,6 +1268,22 @@ textarea.input {
 .legend .line.dashed {
   border-top-style: dashed;
 }
+/* Ida e volta de casa (pela rota, não pelo GPS) */
+.legend .line.dotted {
+  border-top-style: dotted;
+}
+/* Casa do promotor na legenda, menor que o pino do mapa */
+.legend .pin.marinho {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  margin-right: var(--esp-2);
+  vertical-align: -4px;
+}
+.legend .pin.marinho svg {
+  width: 10px;
+  height: 10px;
+}
 .dot.bruto {
   background: var(--neutro);
   opacity: 0.6;

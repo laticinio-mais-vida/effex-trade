@@ -1,13 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { MapContainer, Marker, TileLayer } from 'react-leaflet'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { areaLabel, fmtCep, roleLabel, UFS } from '../format'
+import { homeIcon } from '../mapIcons'
+import { PickLocation, Recenter } from '../mapPick'
 import type { Address, Area, ClientCity, Role, User } from '../types'
 import { Empty, ErrorBox, Field, Loading, Modal, PageHead, Segmented, useLookups } from '../ui'
 
 type RoleFilter = Role | 'todos'
-type AddressForm = Record<keyof Address, string>
+/** Campos de texto do endereço (a casa no mapa fica à parte) */
+type AddressForm = Record<Exclude<keyof Address, 'latitude' | 'longitude'>, string>
+type Point = { latitude: number; longitude: number }
 
 /** Endereço do cadastro nos campos do formulário: vazio no lugar de null e CEP pontuado. */
 function addressForm(a: Address | null | undefined): AddressForm {
@@ -127,6 +132,8 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
   })
   const [areas, setAreas] = useState<Area[]>(user?.areas ?? [])
   const [address, setAddress] = useState(() => addressForm(user?.address))
+  const saved = user?.address
+  const [home, setHome] = useState<Point | null>(saved?.latitude != null && saved.longitude != null ? { latitude: saved.latitude, longitude: saved.longitude } : null)
   const needsSupervisor = form.role === 'PROMOTOR' || form.role === 'VENDEDOR'
   const needsAreas = form.role !== 'ADMIN'
   // Só o promotor tem endereço: nos outros perfis o campo some e o endereço é apagado ao salvar
@@ -144,7 +151,7 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
         email: form.email || null,
         phone: form.phone || null,
         areas: needsAreas ? areas : [],
-        address: hasAddress ? address : null,
+        address: hasAddress ? { ...address, latitude: home?.latitude ?? null, longitude: home?.longitude ?? null } : null,
         ...(form.password ? { password: form.password } : {}),
         ...(user ? { active: form.active } : {}),
       }
@@ -217,6 +224,7 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
         {needsAreas && <AreasField areas={areas} onChange={setAreas} />}
         {/* Atualização em função: a resposta do CEP chega depois e não pode desfazer o que foi digitado enquanto isso */}
         {hasAddress && <AddressFields address={address} onChange={(patch) => setAddress((a) => ({ ...a, ...patch }))} />}
+        {hasAddress && <HomeMap address={address} home={home} onHome={setHome} />}
         {user && (
           <label className="check full">
             <input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} />
@@ -282,7 +290,14 @@ function AddressFields({ address, onChange }: { address: AddressForm; onChange: 
         <span className="small muted">Opcional. Digite o CEP para preencher rua, bairro, cidade e UF. Só administradores veem.</span>
       </div>
       <Field label="CEP">
-        <input className="input num" inputMode="numeric" value={address.zip} placeholder="00000-000" onChange={(e) => changeZip(e.target.value)} />
+        <input
+          className="input"
+          style={{ fontVariantNumeric: 'tabular-nums' }}
+          inputMode="numeric"
+          value={address.zip}
+          placeholder="00000-000"
+          onChange={(e) => changeZip(e.target.value)}
+        />
         {zipDigits > 0 && zipDigits !== 8 ? (
           <span className="field-error small">O CEP tem 8 dígitos.</span>
         ) : (
@@ -326,6 +341,151 @@ function AddressFields({ address, onChange }: { address: AddressForm; onChange: 
         </select>
       </Field>
     </>
+  )
+}
+
+/** Quão perto da casa o endereço chegou no mapa (pela classificação do resultado no OpenStreetMap). */
+type GeoPrecision = 'numero' | 'rua' | 'bairro' | 'cidade'
+type HomeStatus = { kind: 'buscando' } | { kind: 'achou'; precision: GeoPrecision } | { kind: 'nao-achou' } | { kind: 'falhou' } | { kind: 'manual' } | null
+
+const zoomFor: Record<GeoPrecision, number> = { numero: 17, rua: 16, bairro: 14, cidade: 12 }
+
+/**
+ * Onde fica o endereço no mapa, pelo Nominatim (serviço público do OpenStreetMap, chamado direto do navegador). Vai do
+ * mais preciso ao menos: rua com número, só a rua, o bairro e a cidade. Muita casa não tem número no OpenStreetMap: aí
+ * o pino cai no meio da rua e o administrador arrasta. null: não achou nem a cidade.
+ */
+async function geocodeAddress(a: AddressForm): Promise<(Point & { precision: GeoPrecision }) | null> {
+  const city = a.city.trim()
+  const street = a.street.trim()
+  const number = a.number.trim()
+  const district = a.district.trim()
+  const tries: Record<string, string>[] = [
+    ...(street && /\d/.test(number) ? [{ street: `${number} ${street}`, city, state: a.state }] : []),
+    ...(street ? [{ street, city, state: a.state }] : []),
+    ...(district ? [{ q: `${district}, ${city}, ${a.state}` }] : []),
+    { city, state: a.state },
+  ]
+  for (const [i, params] of tries.entries()) {
+    // O Nominatim pede no máximo um pedido por segundo
+    if (i > 0) await new Promise((resolve) => setTimeout(resolve, 1100))
+    const url = new URL('https://nominatim.openstreetmap.org/search')
+    for (const [key, value] of Object.entries({ format: 'jsonv2', limit: '1', countrycodes: 'br', ...params })) url.searchParams.set(key, value)
+    const res = await fetch(url, { signal: AbortSignal.timeout(10_000) })
+    if (!res.ok) throw new Error(`OpenStreetMap respondeu ${res.status}`)
+    const [hit] = (await res.json()) as { lat: string; lon: string; place_rank: number }[]
+    if (!hit) continue
+    const precision: GeoPrecision = hit.place_rank >= 28 ? 'numero' : hit.place_rank >= 26 ? 'rua' : hit.place_rank >= 17 ? 'bairro' : 'cidade'
+    return { latitude: Number(hit.lat), longitude: Number(hit.lon), precision }
+  }
+  return null
+}
+
+const homeMessage: Record<Exclude<NonNullable<HomeStatus>['kind'], 'achou'> | GeoPrecision, { text: string; warn: boolean }> = {
+  buscando: { text: 'Procurando a casa no mapa pelo endereço…', warn: false },
+  numero: { text: 'Casa marcada pelo endereço. Confira o pino e, se precisar, arraste até a casa.', warn: false },
+  rua: { text: 'Achou a rua, mas não o número: arraste o pino até a casa.', warn: true },
+  bairro: { text: 'Achou só o bairro: arraste o pino até a casa.', warn: true },
+  cidade: { text: 'Achou só a cidade: arraste o pino até a casa.', warn: true },
+  'nao-achou': { text: 'Não achou o endereço no mapa: clique no mapa onde fica a casa.', warn: true },
+  falhou: { text: 'Não deu para buscar no mapa agora: clique no mapa onde fica a casa.', warn: true },
+  manual: { text: 'Casa marcada à mão no mapa.', warn: false },
+}
+
+/**
+ * A casa do promotor no mapa: com ela, o km do dia soma a ida de casa até o primeiro cliente e a volta do último até a
+ * casa. Quando o endereço muda (ou ao abrir um cadastro com endereço e sem casa marcada), busca sozinho pelo endereço;
+ * o administrador confere e arrasta o pino ou clica no mapa.
+ */
+function HomeMap({ address, home, onHome }: { address: AddressForm; home: Point | null; onHome: (home: Point | null) => void }) {
+  const [status, setStatus] = useState<HomeStatus>(null)
+  // A cada resultado da busca o mapa vai até o pino (arrastar ou clicar não move o mapa)
+  const [view, setView] = useState({ key: 0, zoom: home ? 16 : 11 })
+  const where = [address.street, address.number, address.district, address.city, address.state].map((s) => s.trim().toLowerCase()).join('|')
+  const canSearch = address.city.trim().length >= 2 && !!address.state
+  // Endereço da última busca: abrir um cadastro com a casa já marcada não busca de novo
+  const searched = useRef(home ? where : '')
+
+  const locate = (key: string, target: AddressForm) => {
+    searched.current = key
+    setStatus({ kind: 'buscando' })
+    geocodeAddress(target).then(
+      (found) => {
+        if (searched.current !== key) return
+        if (!found) return setStatus({ kind: 'nao-achou' })
+        onHome({ latitude: found.latitude, longitude: found.longitude })
+        setView((v) => ({ key: v.key + 1, zoom: zoomFor[found.precision] }))
+        setStatus({ kind: 'achou', precision: found.precision })
+      },
+      () => searched.current === key && setStatus({ kind: 'falhou' }),
+    )
+  }
+
+  // Busca um pouco depois de parar de digitar (o complemento e o CEP não mudam o lugar)
+  useEffect(() => {
+    if (where === searched.current || !canSearch) return
+    const timer = setTimeout(() => locate(where, address), 1200)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [where, canSearch])
+
+  const pick = (latitude: number, longitude: number) => {
+    searched.current = where
+    onHome({ latitude, longitude })
+    setStatus({ kind: 'manual' })
+  }
+  const message = status ? homeMessage[status.kind === 'achou' ? status.precision : status.kind] : null
+  const center: [number, number] = home ? [home.latitude, home.longitude] : [-12.97, -38.48]
+
+  return (
+    <div className="field full" style={{ minWidth: 0 }}>
+      <span>Casa no mapa</span>
+      <span className="small muted" style={{ fontWeight: 400, whiteSpace: 'normal' }}>
+        Com a casa marcada, o km do dia soma a ida de casa até o primeiro cliente e a volta do último cliente até a casa, pela rota. Clique no mapa ou arraste o pino até a casa.
+      </span>
+      <div style={{ height: 260, borderRadius: 'var(--raio)', overflow: 'hidden', border: '1px solid var(--divisoria)' }}>
+        <MapContainer center={center} zoom={view.zoom} style={{ height: '100%' }}>
+          <TileLayer attribution="&copy; OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+          <PickLocation onPick={pick} />
+          <Recenter lat={center[0]} lng={center[1]} zoom={view.zoom} target={String(view.key)} />
+          {home && (
+            <Marker
+              position={center}
+              draggable
+              icon={homeIcon}
+              eventHandlers={{ dragend: (e) => pick(e.target.getLatLng().lat, e.target.getLatLng().lng) }}
+            />
+          )}
+        </MapContainer>
+      </div>
+      <div className="btn-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <span
+          className={`small ${message?.warn ? 'field-error' : 'field-hint'}`}
+          role="status"
+          style={{ fontWeight: 400, whiteSpace: 'normal', flex: 1, minWidth: 0 }}
+        >
+          {message?.text ?? (home ? 'Casa marcada no mapa.' : 'Sem a casa no mapa, a ida e a volta de casa não entram no km.')}
+        </span>
+        <span className="btn-row">
+          <button type="button" className="btn small" disabled={!canSearch || status?.kind === 'buscando'} onClick={() => locate(where, address)}>
+            Buscar pelo endereço
+          </button>
+          {home && (
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => {
+                searched.current = where
+                onHome(null)
+                setStatus(null)
+              }}
+            >
+              Tirar do mapa
+            </button>
+          )}
+        </span>
+      </div>
+    </div>
   )
 }
 
