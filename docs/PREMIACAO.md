@@ -35,7 +35,7 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 
 ## Etapas
 
-### Etapa 1: trava da justificativa. ✅ Feita (sem commit)
+### Etapa 1: trava da justificativa. ✅ Feita (commit 3a6f247)
 
 **Testes**
 - O teste automático da API (`npm run smoke`) passou por completo, com 9 verificações novas da trava.
@@ -63,12 +63,12 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 
 **Atenção ao publicar:** os promotores precisam de uma versão nova do app. Quem estiver com o app antigo e tiver pendência fica sem conseguir agir e vê só a mensagem de erro.
 
-### Etapa 2: avaliação das justificativas. ✅ Feita (sem commit; falta testar as telas)
+### Etapa 2: avaliação das justificativas. ✅ Feita (commit 69b437f)
 
 **Testes**
 - `npm run smoke` passou por completo, com a seção nova "Avaliação das justificativas" (permissões, lote atômico, decisão do admin acima da do supervisor, filtros, mês fechado, cliente refeito).
 - A checagem de tipos passou na API, no app e no painel.
-- **Falta testar as telas:** aba Gestão no celular (supervisor) e página Justificativas no painel (admin).
+- As telas foram testadas em 07/12/2026: aba Gestão no celular (supervisor) e página Justificativas no painel (admin) funcionaram.
 
 **Regras decididas nesta etapa**
 - A decisão do admin vale acima da do supervisor: depois dela, o supervisor não muda. Recusar não exige observação.
