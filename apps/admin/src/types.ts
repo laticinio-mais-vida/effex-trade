@@ -16,6 +16,18 @@ export type Product = ProductRef & { category: string | null; active: boolean; e
 /** Cidade atendida pelo usuário; sem cidade = a UF inteira. */
 export type Area = { state: string; city: string | null }
 
+/** Endereço do promotor (só o administrador recebe) */
+export type Address = {
+  /** CEP só com os 8 dígitos */
+  zip: string | null
+  street: string | null
+  number: string | null
+  complement: string | null
+  district: string | null
+  city: string | null
+  state: string | null
+}
+
 export type User = {
   id: string
   name: string
@@ -27,6 +39,8 @@ export type User = {
   supervisorId: string | null
   supervisor?: Ref | null
   areas: Area[]
+  /** Só do promotor; null sem endereço preenchido */
+  address?: Address | null
   createdAt: string
 }
 

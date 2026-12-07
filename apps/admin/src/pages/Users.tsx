@@ -1,12 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { api } from '../api'
 import { useAuth } from '../auth'
-import { areaLabel, roleLabel, UFS } from '../format'
-import type { Area, ClientCity, Role, User } from '../types'
+import { areaLabel, fmtCep, roleLabel, UFS } from '../format'
+import type { Address, Area, ClientCity, Role, User } from '../types'
 import { Empty, ErrorBox, Field, Loading, Modal, PageHead, Segmented, useLookups } from '../ui'
 
 type RoleFilter = Role | 'todos'
+type AddressForm = Record<keyof Address, string>
+
+/** Endereço do cadastro nos campos do formulário: vazio no lugar de null e CEP pontuado. */
+function addressForm(a: Address | null | undefined): AddressForm {
+  return {
+    zip: fmtCep(a?.zip),
+    street: a?.street ?? '',
+    number: a?.number ?? '',
+    complement: a?.complement ?? '',
+    district: a?.district ?? '',
+    city: a?.city ?? '',
+    state: a?.state ?? '',
+  }
+}
 
 const ROLES: Role[] = ['PROMOTOR', 'VENDEDOR', 'SUPERVISOR', 'ADMIN']
 const newLabel: Record<Role, string> = { PROMOTOR: 'Novo promotor', VENDEDOR: 'Novo vendedor', SUPERVISOR: 'Novo supervisor', ADMIN: 'Novo administrador' }
@@ -112,8 +126,13 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
     active: user?.active ?? true,
   })
   const [areas, setAreas] = useState<Area[]>(user?.areas ?? [])
+  const [address, setAddress] = useState(() => addressForm(user?.address))
   const needsSupervisor = form.role === 'PROMOTOR' || form.role === 'VENDEDOR'
   const needsAreas = form.role !== 'ADMIN'
+  // Só o promotor tem endereço: nos outros perfis o campo some e o endereço é apagado ao salvar
+  const hasAddress = form.role === 'PROMOTOR'
+  const zipDigits = address.zip.replace(/\D/g, '').length
+  const badZip = hasAddress && zipDigits > 0 && zipDigits !== 8
 
   const save = useMutation({
     mutationFn: () => {
@@ -125,6 +144,7 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
         email: form.email || null,
         phone: form.phone || null,
         areas: needsAreas ? areas : [],
+        address: hasAddress ? address : null,
         ...(form.password ? { password: form.password } : {}),
         ...(user ? { active: form.active } : {}),
       }
@@ -149,8 +169,8 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
           </button>
           <button
             className="btn primary"
-            disabled={save.isPending || !form.name || !form.login || (!user && form.password.length < 6) || missingAreas}
-            title={missingAreas ? 'Inclua ao menos uma cidade atendida.' : undefined}
+            disabled={save.isPending || !form.name || !form.login || (!user && form.password.length < 6) || missingAreas || badZip}
+            title={missingAreas ? 'Inclua ao menos uma cidade atendida.' : badZip ? 'O CEP tem 8 dígitos.' : undefined}
             onClick={() => save.mutate()}
           >
             {user ? 'Salvar usuário' : `Criar ${roleLabel[form.role].toLowerCase()}`}
@@ -195,6 +215,8 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
           <input className="input" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
         </Field>
         {needsAreas && <AreasField areas={areas} onChange={setAreas} />}
+        {/* Atualização em função: a resposta do CEP chega depois e não pode desfazer o que foi digitado enquanto isso */}
+        {hasAddress && <AddressFields address={address} onChange={(patch) => setAddress((a) => ({ ...a, ...patch }))} />}
         {user && (
           <label className="check full">
             <input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} />
@@ -204,6 +226,106 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
       </div>
       <ErrorBox error={save.error} />
     </Modal>
+  )
+}
+
+/**
+ * Rua, bairro, cidade e UF do CEP no ViaCEP (serviço público e gratuito, chamado direto do navegador).
+ * null = o CEP não existe. CEP geral da cidade não traz rua nem bairro: só vem o que o ViaCEP tem.
+ */
+async function lookupCep(digits: string): Promise<Partial<AddressForm> | null> {
+  const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`, { signal: AbortSignal.timeout(8000) })
+  if (!res.ok) throw new Error(`ViaCEP respondeu ${res.status}`)
+  const data = (await res.json()) as { erro?: boolean | string; logradouro?: string; bairro?: string; localidade?: string; uf?: string }
+  if (data.erro) return null
+  const found = { street: data.logradouro, district: data.bairro, city: data.localidade, state: data.uf }
+  return Object.fromEntries(Object.entries(found).filter(([, v]) => v?.trim()))
+}
+
+type CepStatus = 'buscando' | 'nao-encontrado' | 'falhou' | null
+const cepMessage: Record<Exclude<CepStatus, null>, string> = {
+  buscando: 'Buscando o endereço do CEP…',
+  'nao-encontrado': 'CEP não encontrado: confira o número ou preencha o endereço à mão.',
+  falhou: 'Não deu para consultar o CEP agora: preencha o endereço à mão.',
+}
+
+/** Endereço do promotor, tudo opcional. O CEP preenche rua, bairro, cidade e UF; a cidade sugere as que já têm clientes. */
+function AddressFields({ address, onChange }: { address: AddressForm; onChange: (patch: Partial<AddressForm>) => void }) {
+  const cities = useQuery({ queryKey: ['client-cities'], queryFn: () => api<ClientCity[]>('/admin/client-cities') })
+  const zipDigits = address.zip.replace(/\D/g, '').length
+  const [cepStatus, setCepStatus] = useState<CepStatus>(null)
+  // Último CEP digitado: começa no do cadastro, para abrir o usuário não buscar de novo; resposta de CEP antigo é ignorada
+  const lastCep = useRef(address.zip.replace(/\D/g, ''))
+
+  const changeZip = (value: string) => {
+    const zip = fmtCep(value)
+    const digits = zip.replace(/\D/g, '')
+    onChange({ zip })
+    if (digits === lastCep.current) return
+    lastCep.current = digits
+    if (digits.length !== 8) return setCepStatus(null)
+    setCepStatus('buscando')
+    lookupCep(digits).then(
+      (found) => {
+        if (lastCep.current !== digits) return
+        if (found) onChange(found)
+        setCepStatus(found ? null : 'nao-encontrado')
+      },
+      () => lastCep.current === digits && setCepStatus('falhou'),
+    )
+  }
+
+  return (
+    <>
+      <div className="full" style={{ display: 'grid', gap: 'var(--esp-1)', marginTop: 'var(--esp-2)' }}>
+        <h3>Endereço do promotor</h3>
+        <span className="small muted">Opcional. Digite o CEP para preencher rua, bairro, cidade e UF. Só administradores veem.</span>
+      </div>
+      <Field label="CEP">
+        <input className="input num" inputMode="numeric" value={address.zip} placeholder="00000-000" onChange={(e) => changeZip(e.target.value)} />
+        {zipDigits > 0 && zipDigits !== 8 ? (
+          <span className="field-error small">O CEP tem 8 dígitos.</span>
+        ) : (
+          cepStatus && (
+            <span className={`small ${cepStatus === 'buscando' ? 'field-hint' : 'field-error'}`} role="status" style={{ whiteSpace: 'normal' }}>
+              {cepMessage[cepStatus]}
+            </span>
+          )
+        )}
+      </Field>
+      <Field label="Bairro">
+        <input className="input" value={address.district} onChange={(e) => onChange({ district: e.target.value })} />
+      </Field>
+      <Field label="Rua" className="full">
+        <input className="input" value={address.street} placeholder="ex.: Rua das Flores" onChange={(e) => onChange({ street: e.target.value })} />
+      </Field>
+      <Field label="Número">
+        <input className="input" value={address.number} placeholder="ex.: 120 ou S/N" onChange={(e) => onChange({ number: e.target.value })} />
+      </Field>
+      <Field label="Complemento">
+        <input className="input" value={address.complement} placeholder="ex.: Apto 302" onChange={(e) => onChange({ complement: e.target.value })} />
+      </Field>
+      <Field label="Cidade">
+        <input className="input" list="address-cities" value={address.city} onChange={(e) => onChange({ city: e.target.value })} />
+        <datalist id="address-cities">
+          {cities.data
+            ?.filter((c) => c.state === address.state)
+            .map((c) => (
+              <option key={c.city} value={c.city} />
+            ))}
+        </datalist>
+      </Field>
+      <Field label="UF">
+        <select className="input" value={address.state} onChange={(e) => onChange({ state: e.target.value })}>
+          <option value="">—</option>
+          {UFS.map((uf) => (
+            <option key={uf} value={uf}>
+              {uf}
+            </option>
+          ))}
+        </select>
+      </Field>
+    </>
   )
 }
 

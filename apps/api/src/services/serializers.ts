@@ -64,6 +64,23 @@ export function serializeUser(
   }
 }
 
+/** Endereço do promotor; null quando nada foi preenchido. Só o administrador recebe (é dado pessoal). */
+export function serializeAddress(
+  user: Pick<User, 'addressZip' | 'addressStreet' | 'addressNumber' | 'addressComplement' | 'addressDistrict' | 'addressCity' | 'addressState'>,
+) {
+  const address = {
+    /** CEP só com os 8 dígitos */
+    zip: user.addressZip,
+    street: user.addressStreet,
+    number: user.addressNumber,
+    complement: user.addressComplement,
+    district: user.addressDistrict,
+    city: user.addressCity,
+    state: user.addressState,
+  }
+  return Object.values(address).some(Boolean) ? address : null
+}
+
 type VisitWithRelations = Visit & {
   client: Client
   photos?: (Photo & { products?: { product: Product }[] })[]

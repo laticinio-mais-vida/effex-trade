@@ -100,6 +100,15 @@ model User {
   supervisorId String?
   supervisor   User?    @relation("Team", fields: [supervisorId], references: [id])
   team         User[]   @relation("Team")
+  /// Endereço do promotor (cadastro no painel, tudo opcional). Só promotores guardam: quem deixa de ser promotor perde.
+  /// O CEP fica só com os 8 dígitos; a UF, em maiúsculas
+  addressZip        String?
+  addressStreet     String?
+  addressNumber     String?
+  addressComplement String?
+  addressDistrict   String?
+  addressCity       String?
+  addressState      String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

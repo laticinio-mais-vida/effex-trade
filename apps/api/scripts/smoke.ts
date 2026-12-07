@@ -1338,6 +1338,37 @@ else {
   check('inativação em massa confirmada', r.status === 200 && r.data.inactivated === 60, r.data)
 }
 
+console.log('Endereço do promotor')
+{
+  const address = { zip: '41.820-020', street: '  Rua   das Flores ', number: '120', complement: '', district: 'Pituba', city: 'Salvador', state: 'ba' }
+  r = await call(admin, 'POST', '/admin/users', { name: 'Promotor Endereço', login: 'teste.endereco', password: '123456', role: 'PROMOTOR', areas: [{ state: 'BA', city: 'Salvador' }], address })
+  const a = r.data.address
+  check(
+    'promotor criado com endereço (CEP só com dígitos, espaços e vazios limpos, UF maiúscula)',
+    r.status === 200 && a?.zip === '41820020' && a.street === 'Rua das Flores' && a.complement === null && a.state === 'BA',
+    r.data,
+  )
+  const id = r.data.id
+  r = await call(admin, 'PATCH', `/admin/users/${id}`, { address: { ...address, zip: '4182' } })
+  check('CEP incompleto recusado', r.status === 400, r.data)
+  r = await call(admin, 'PATCH', `/admin/users/${id}`, { address: { ...address, state: 'XX' } })
+  check('UF do endereço inválida recusada', r.status === 400, r.data)
+  r = await call(admin, 'PATCH', `/admin/users/${id}`, { phone: '71 99999-0000' })
+  check('editar sem mandar o endereço mantém o atual', r.status === 200 && r.data.address?.street === 'Rua das Flores', r.data)
+  r = await call(admin, 'GET', '/admin/users?search=teste.endereco')
+  check('lista do administrador traz o endereço', r.data[0]?.address?.district === 'Pituba', r.data)
+  r = await call(supervisor, 'GET', '/admin/users?search=teste.endereco')
+  check('supervisor não recebe o endereço', r.status === 200 && r.data.length === 1 && !('address' in r.data[0]), r.data)
+  r = await call(admin, 'PATCH', `/admin/users/${id}`, { address: { zip: '', street: '', number: '', complement: '', district: '', city: '', state: '' } })
+  check('endereço todo vazio vira sem endereço', r.status === 200 && r.data.address === null, r.data)
+  r = await call(admin, 'PATCH', `/admin/users/${id}`, { address })
+  r = await call(admin, 'PATCH', `/admin/users/${id}`, { role: 'VENDEDOR', active: false })
+  check('quem deixa de ser promotor perde o endereço', r.status === 200 && r.data.address === null, r.data)
+  r = await call(admin, 'POST', '/admin/users', { name: 'Supervisor Endereço', login: 'teste.endereco.sup', password: '123456', role: 'SUPERVISOR', areas: [{ state: 'BA', city: 'Salvador' }], address })
+  check('endereço ignorado fora do perfil promotor', r.status === 200 && r.data.address === null, r.data)
+  await call(admin, 'PATCH', `/admin/users/${r.data.id}`, { active: false })
+}
+
 await prisma.$disconnect()
 console.log(failures === 0 ? '\nTudo certo.' : `\n${failures} verificação(ões) falharam.`)
 process.exit(failures === 0 ? 0 : 1)
