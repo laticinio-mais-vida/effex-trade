@@ -4,13 +4,12 @@ import { View } from 'react-native'
 import { Segmented } from '@/components/ui'
 import { PhotoAuditScreen } from '@/features/audit/PhotoAuditScreen'
 import { VendorAuditScreen } from '@/features/audit/VendorAuditScreen'
-import { ContestScreen } from '@/features/contests/ContestScreen'
 import { colors, space } from '@/lib/theme'
 
-type Section = 'avaliar' | 'vendedores' | 'contestacoes'
-const SECTIONS: Section[] = ['avaliar', 'vendedores', 'contestacoes']
+type Section = 'avaliar' | 'vendedores'
+const SECTIONS: Section[] = ['avaliar', 'vendedores']
 
-/** Aba Fotos do supervisor: avaliar as fotos, conferir as auditorias dos vendedores e decidir as contestações. */
+/** Aba Fotos do supervisor: avaliar as fotos e conferir as auditorias dos vendedores (as contestações ficam na aba Gestão). */
 export default function SupervisorFotos() {
   // ?secao=vendedores abre direto numa das partes (ex.: tocar num vendedor na Equipe)
   const { secao } = useLocalSearchParams<{ secao?: string }>()
@@ -28,11 +27,10 @@ export default function SupervisorFotos() {
           options={[
             { value: 'avaliar', label: 'Avaliar' },
             { value: 'vendedores', label: 'Vendedores' },
-            { value: 'contestacoes', label: 'Contestações' },
           ]}
         />
       </View>
-      {section === 'avaliar' ? <PhotoAuditScreen /> : section === 'vendedores' ? <VendorAuditScreen /> : <ContestScreen />}
+      {section === 'avaliar' ? <PhotoAuditScreen /> : <VendorAuditScreen />}
     </View>
   )
 }

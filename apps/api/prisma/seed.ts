@@ -21,6 +21,7 @@ const between = (a: number, b: number) => a + Math.floor(rand() * (b - a + 1))
 
 async function clear() {
   await prisma.erpSync.deleteMany()
+  await prisma.justificationDiscard.deleteMany()
   await prisma.photoContest.deleteMany()
   await prisma.auditReview.deleteMany()
   await prisma.photoAudit.deleteMany()

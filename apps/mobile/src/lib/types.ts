@@ -358,6 +358,30 @@ export interface SupervisorSummary {
   pendingContests?: number
   /** Alertas sem "ciente" */
   openAlerts?: number
+  /** Justificativas dos promotores esperando avaliação (API antiga não manda) */
+  pendingJustifications?: number
+}
+
+/** Justificativa de um promotor na lista de avaliação do supervisor (e do admin). */
+export interface JustificationItem {
+  /** Id da visita justificada */
+  id: string
+  date: string
+  promotor: { id: string; name: string }
+  client: { id: string; name: string; city: string | null }
+  reason: { id: string; label: string } | null
+  text: string | null
+  justifiedAt: string | null
+  /** Justificada depois do dia da visita */
+  late: boolean
+  review: { decision: 'ACEITA' | 'RECUSADA'; note: string | null; decidedBy: { id: string; name: string; role: Role }; decidedAt: string } | null
+  /** Decisão do administrador: o supervisor não muda */
+  locked: boolean
+}
+
+export interface JustificationList extends Paged<JustificationItem> {
+  reasons: { id: string; label: string }[]
+  promotores: { id: string; name: string }[]
 }
 
 export interface Team {

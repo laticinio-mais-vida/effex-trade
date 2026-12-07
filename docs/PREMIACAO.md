@@ -63,16 +63,37 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 
 **Atenção ao publicar:** os promotores precisam de uma versão nova do app. Quem estiver com o app antigo e tiver pendência fica sem conseguir agir e vê só a mensagem de erro.
 
-### Etapa 2: avaliação das justificativas. ⏳ Próxima
+### Etapa 2: avaliação das justificativas. ✅ Feita (sem commit; falta testar as telas)
 
-- Guardar a decisão em cada visita justificada: Aceita ou Recusada, quem decidiu, quando e uma observação opcional. Ver no código se a decisão fica na própria tabela de visitas ou numa tabela nova.
-- **Supervisor (app):** lista das justificativas da equipe com contador de pendentes, filtros por promotor e por mês, e seleção de várias para Aceitar ou Recusar de uma vez.
-- **Admin (painel):** a mesma lista, com todos os promotores e a possibilidade de mudar decisões.
-- A decisão não pode mudar depois que o mês for fechado (isso depende da etapa 3).
-- Incluir as justificativas anteriores ao lançamento.
-- Acrescentar testes no smoke.
+**Testes**
+- `npm run smoke` passou por completo, com a seção nova "Avaliação das justificativas" (permissões, lote atômico, decisão do admin acima da do supervisor, filtros, mês fechado, cliente refeito).
+- A checagem de tipos passou na API, no app e no painel.
+- **Falta testar as telas:** aba Gestão no celular (supervisor) e página Justificativas no painel (admin).
 
-### Etapa 3: aba Premiação no painel (só admin). ⏳
+**Regras decididas nesta etapa**
+- A decisão do admin vale acima da do supervisor: depois dela, o supervisor não muda. Recusar não exige observação.
+- O supervisor escolhe quantas justificativas ver por tela (25, 50, 100 ou 200). Não há "selecionar todos do filtro": só "selecionar todas desta tela" (até 200 por decisão).
+- **Cliente refeito no mesmo dia:** se o promotor voltar a um cliente já justificado (inclusão como cliente extra), a mesma visita volta a ser pendente. A justificativa e a decisão saem da visita e ficam na tabela `JustificationDiscard`, só no banco, sem tela. O cliente conta uma vez só.
+- "Mês fechado" é o botão Fechar mês da etapa 3. A trava já existe: a configuração `premiacaoClosedMonths` (lista de "AAAA-MM") começa vazia, e a etapa 3 passa a preenchê-la.
+
+**Na API**
+- `prisma/migrations/20261207145834_avaliacao_justificativa/`: enum `JustificationDecision` (ACEITA, RECUSADA) e as tabelas `JustificationReview` (uma por visita justificada: decisão, observação, quem decidiu, quando) e `JustificationDiscard` (registro interno).
+- `src/services/justification-reviews.ts`: listar com filtros, contar pendentes, decidir em lote (tudo ou nada) e apagar a justificativa de um cliente refeito.
+- `src/routes/supervisor.ts`: `GET /supervisor/justifications`, `POST /supervisor/justifications/decide` e `pendingJustifications` no `/supervisor/summary`. O painel do admin usa as mesmas rotas.
+- `src/services/visits.ts`: `addExtraVisit` reaproveita a visita justificada do dia (cliente refeito).
+- `src/routes/admin/operacao.ts`: `pendingJustifications` no dashboard.
+- Filtros da lista: mês, promotor, supervisor (só admin), situação, motivo, nome do cliente, justificada depois do dia, quem decidiu.
+- Erros novos: `JUSTIFICATIVA_FORA_DO_ESCOPO` (403), `DECISAO_DO_ADMIN` (409), `MES_FECHADO` (409).
+
+**No app (supervisor)**
+- A aba **Liberações** virou **Gestão**, com seletor no topo: Liberações (e alertas), Justificativas e Contestações. As Contestações saíram da aba Fotos, que ficou com Avaliar e Vendedores. O contador da aba Gestão soma liberações, alertas, justificativas e contestações.
+- `features/justifications/JustificationScreen.tsx`: filtros, seleção de várias, Aceitar e Recusar com observação opcional.
+- `features/supervisor/RequestsScreen.tsx`: a tela de Liberações, movida sem mudanças.
+
+**No painel (admin)**
+- Página `/justificativas` (menu Operação), com tabela, filtros, seleção em lote, quem decidiu e contador no menu e na tela Hoje.
+
+### Etapa 3: aba Premiação no painel (só admin). ⏳ Próxima
 
 - **Números ao vivo do mês, por promotor:**
   - fotos (aprovadas ÷ todas);

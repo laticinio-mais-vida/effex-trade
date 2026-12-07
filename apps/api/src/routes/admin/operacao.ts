@@ -9,6 +9,7 @@ import { ALERT_LUNCH, alertInclude, checkLunchAlerts, serializeAlert } from '../
 import { auditErrorsData, auditErrorsPdf } from '../../services/audit-errors'
 import { requestInclude, serializeRequest } from '../../services/permissions'
 import { pendingContestsCount } from '../../services/contests'
+import { pendingJustificationsCount } from '../../services/justification-reviews'
 import { kmDay } from '../../services/km-day'
 import { auditBodySchema, saveAudit } from '../../services/photo-audits'
 import { visitReport } from '../../services/reports'
@@ -135,7 +136,7 @@ export async function adminOperacaoRoutes(app: FastifyInstance) {
     await checkLunchAlerts()
     const ids = await scopedPromotorIds(req.user)
     const alerts = await prisma.alert.findMany({ where: { acknowledgedAt: null, promotorId: { in: ids } }, include: alertInclude, orderBy: { createdAt: 'desc' } })
-    const [byStatus, pendingRequests, photosToday, photosUnreviewed, onlineNow, pendingContests] = await Promise.all([
+    const [byStatus, pendingRequests, photosToday, photosUnreviewed, onlineNow, pendingContests, pendingJustifications] = await Promise.all([
       prisma.visit.groupBy({ by: ['status'], where: { date: toDbDate(today), promotorId: { in: ids }, status: { not: 'CANCELADA' } }, _count: true }),
       prisma.permissionRequest.count({ where: { status: 'PENDENTE', date: toDbDate(today), promotorId: { in: ids } } }),
       prisma.photo.count({ where: { visit: { date: toDbDate(today), promotorId: { in: ids } } } }),
@@ -143,6 +144,7 @@ export async function adminOperacaoRoutes(app: FastifyInstance) {
       prisma.photo.count({ where: { audits: { none: { auditorId: req.user.sub } }, visit: { date: { gte: toDbDate(addDays(today, -7)) }, promotorId: { in: ids } } } }),
       prisma.locationPing.groupBy({ by: ['promotorId'], where: { promotorId: { in: ids }, recordedAt: { gte: new Date(Date.now() - 15 * 60_000) } } }),
       pendingContestsCount(req.user),
+      pendingJustificationsCount(req.user),
     ])
     const count = (s: string) => byStatus.find((b) => b.status === s)?._count ?? 0
     return {
@@ -161,6 +163,8 @@ export async function adminOperacaoRoutes(app: FastifyInstance) {
       photosUnreviewed,
       /** Contestações de fotos esperando decisão (promotores da equipe; administrador: todas) */
       pendingContests,
+      /** Justificativas dos promotores esperando avaliação */
+      pendingJustifications,
       alerts: alerts.map(serializeAlert),
     }
   })
