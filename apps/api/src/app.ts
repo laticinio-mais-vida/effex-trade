@@ -9,6 +9,7 @@ import { env } from './env'
 import { HttpError } from './lib/errors'
 import { adminCadastrosRoutes } from './routes/admin/cadastros'
 import { adminOperacaoRoutes } from './routes/admin/operacao'
+import { adminPremiacaoRoutes } from './routes/admin/premiacao'
 import { adminProdutosRoutes } from './routes/admin/produtos'
 import { auditRoutes } from './routes/audit'
 import { authRoutes } from './routes/auth'
@@ -55,6 +56,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   await app.register(adminCadastrosRoutes, { prefix: '/admin' })
   await app.register(adminOperacaoRoutes, { prefix: '/admin' })
   await app.register(adminProdutosRoutes, { prefix: '/admin' })
+  await app.register(adminPremiacaoRoutes, { prefix: '/admin' })
   await app.register(syncRoutes, { prefix: '/sync' })
   await app.register(updatesRoutes, { prefix: '/updates' })
 

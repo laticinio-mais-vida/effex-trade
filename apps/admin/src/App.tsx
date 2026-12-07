@@ -12,6 +12,7 @@ import { KmPage } from './pages/Km'
 import { LoginPage } from './pages/Login'
 import { MapPage } from './pages/Map'
 import { PhotosPage } from './pages/Photos'
+import { PremiacaoPage } from './pages/Premiacao'
 import { ProductsPage } from './pages/Products'
 import { ReasonsPage } from './pages/Reasons'
 import { ReportsPage } from './pages/Reports'
@@ -25,7 +26,7 @@ import type { Dashboard } from './types'
 import { Icon, type IconName } from './icons'
 import { Loading } from './ui'
 
-type NavItem = { to: string; label: string; icon: IconName; badge?: 'requests' | 'contests' | 'justifications' | 'alerts' }
+type NavItem = { to: string; label: string; icon: IconName; adminOnly?: boolean; badge?: 'requests' | 'contests' | 'justifications' | 'alerts' }
 
 const groups: { title: string; links: NavItem[] }[] = [
   {
@@ -41,6 +42,7 @@ const groups: { title: string; links: NavItem[] }[] = [
       { to: '/correcoes', label: 'Auditorias dos vendedores', icon: 'checkmark-done-outline' },
       { to: '/contestacoes', label: 'Contestações', icon: 'chatbubbles-outline', badge: 'contests' },
       { to: '/justificativas', label: 'Justificativas', icon: 'document-text-outline', badge: 'justifications' },
+      { to: '/premiacao', label: 'Premiação', icon: 'cash-outline', adminOnly: true },
     ],
   },
   {
@@ -77,7 +79,7 @@ function Sidebar() {
           <div className="nav-group" key={g.title}>
             <div className="nav-group-title">{g.title}</div>
             <div className="nav-group-items">
-              {g.links.map((l) => (
+              {g.links.filter((l) => !l.adminOnly || user?.role === 'ADMIN').map((l) => (
                 <NavLink key={l.to} to={l.to} end={l.to === '/'} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
                   <Icon name={l.icon} />
                   <span className="nav-label">{l.label}</span>
@@ -124,6 +126,7 @@ export function App() {
           <Route path="/correcoes" element={<AuditErrorsPage />} />
           <Route path="/contestacoes" element={<ContestsPage />} />
           <Route path="/justificativas" element={<JustificationsPage />} />
+          <Route path="/premiacao" element={user.role === 'ADMIN' ? <PremiacaoPage /> : <Navigate to="/" replace />} />
           <Route path="/roteiros" element={<RoutesPage />} />
           <Route path="/clientes" element={<ClientsPage />} />
           <Route path="/produtos" element={<ProductsPage />} />

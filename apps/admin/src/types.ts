@@ -612,3 +612,27 @@ export interface JustificationList extends Paged<JustificationItem> {
   promotores: { id: string; name: string; supervisorId: string | null }[]
   supervisores: { id: string; name: string }[]
 }
+
+// ---------- Premiação (só administrador) ----------
+export type PremiacaoTier = { min: number; value: number }
+export type PremiacaoConfig = { fotos: PremiacaoTier[]; roteiro: PremiacaoTier[] }
+export type PremiacaoRow = {
+  promotor: { id: string; name: string; active: boolean }
+  supervisor: { id: string; name: string } | null
+  photos: { total: number; approved: number; notApproved: number; unevaluated: number; pct: number | null; tierMin: number | null; prize: number }
+  route: { total: number; done: number; justified: number; accepted: number; refused: number; awaiting: number; notDone: number; pct: number | null; tierMin: number | null; prize: number }
+  total: number
+}
+export type PremiacaoMonth = {
+  month: string
+  status: 'ABERTO' | 'FECHADO'
+  through: string
+  partial: boolean
+  config: PremiacaoConfig
+  pendingJustifications: number
+  unevaluatedPhotos: number
+  rows: PremiacaoRow[]
+  totals: { fotos: number; roteiro: number; total: number; max: number }
+  closing: { closedAt: string; closedBy: { id: string; name: string } } | null
+  reopened?: { reopenedAt: string; reopenedBy: { id: string; name: string } | null } | null
+}

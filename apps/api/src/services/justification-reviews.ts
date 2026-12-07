@@ -16,7 +16,7 @@ import { promotorScope } from './scope'
  * configuração "premiacaoClosedMonths" (["2026-11", ...]) e começa vazia.
  */
 
-const CLOSED_MONTHS_KEY = 'premiacaoClosedMonths'
+export const CLOSED_MONTHS_KEY = 'premiacaoClosedMonths'
 export const MAX_DECIDE_AT_ONCE = 200
 
 const zMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'use o formato AAAA-MM')
@@ -44,13 +44,13 @@ export const justificationDecideBody = z.object({
   note: z.string().trim().max(500).optional(),
 })
 
-function monthRange(month: string) {
+export function monthRange(month: string) {
   const [y, m] = month.split('-').map(Number) as [number, number]
   const next = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`
   return { gte: toDbDate(`${month}-01`), lt: toDbDate(`${next}-01`) }
 }
 
-async function closedMonths(): Promise<string[]> {
+export async function closedMonths(): Promise<string[]> {
   const row = await prisma.setting.findUnique({ where: { key: CLOSED_MONTHS_KEY } })
   return Array.isArray(row?.value) ? (row.value as unknown[]).filter((v): v is string => typeof v === 'string') : []
 }

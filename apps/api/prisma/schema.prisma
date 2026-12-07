@@ -126,6 +126,8 @@ model User {
   contests          PhotoContest[]      @relation("ContestPromotor")
   contestsDecided   PhotoContest[]      @relation("ContestDecider")
   justificationsDecided JustificationReview[] @relation("JustificationDecider")
+  premiacaoClosed       PremiacaoClosing[]    @relation("PremiacaoCloser")
+  premiacaoReopened     PremiacaoClosing[]    @relation("PremiacaoReopener")
   clientsGeofenceExempt Client[]        @relation("ClientGeofenceExempt")
   timeFlags             TimeFlag[]          @relation("TimeFlagPromotor")
   timeFlagsAcked        TimeFlag[]          @relation("TimeFlagAck")
@@ -867,4 +869,21 @@ model JustificationDiscard {
 
   @@index([visitId])
   @@index([promotorId, date])
+}
+
+/// Fechamento mensal da premiação. Guarda uma foto (snapshot) de todos os números e das faixas do momento: o mês
+/// fechado é lido daqui e não muda mais. Fechado = existe linha do mês sem reopenedAt (reabrir guarda quem e quando).
+model PremiacaoClosing {
+  id           String    @id @default(cuid())
+  /// AAAA-MM
+  month        String
+  closedById   String
+  closedBy     User      @relation("PremiacaoCloser", fields: [closedById], references: [id])
+  closedAt     DateTime  @default(now())
+  snapshot     Json
+  reopenedById String?
+  reopenedBy   User?     @relation("PremiacaoReopener", fields: [reopenedById], references: [id])
+  reopenedAt   DateTime?
+
+  @@index([month])
 }
