@@ -149,7 +149,7 @@ export async function premiacaoWorkbook(data: Exportable): Promise<Buffer> {
   const note = ws.getRow(9 + data.rows.length)
   ws.mergeCells(note.number, 1, note.number, last)
   note.getCell(1).value =
-    'Fotos: aprovadas ÷ todas as fotos do mês (foto sem avaliação conta como não aprovada). Roteiro: (visitas − justificativas recusadas − não feitos) ÷ visitas. Justificativa aceita não desconta.'
+    'Fotos: aprovadas ÷ fotos avaliadas (foto sem avaliação ainda não pesa; meses fechados antes de 07/12/2026 usaram aprovadas ÷ todas as fotos). Roteiro: (visitas − justificativas recusadas − não feitos) ÷ visitas. Justificativa aceita não desconta.'
   note.getCell(1).font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF475467' } }
   note.getCell(1).alignment = { wrapText: true, vertical: 'top' }
   note.height = 30

@@ -17,6 +17,7 @@ import { clientSearch, located } from '../services/clients'
 import { justifyFlag, processTimeEvents, promotorTimeView } from '../services/time-flags'
 import { contestBodySchema, createContest, listRejectedForPromotor } from '../services/contests'
 import { assertNoLateJustifications, countLateJustifications, justifyLate, listLateJustifications } from '../services/late-justifications'
+import { promotorPremiacaoView } from '../services/premiacao'
 import { clientScope } from '../services/scope'
 import { serializeClient } from '../services/serializers'
 import {
@@ -80,6 +81,9 @@ export async function promotorRoutes(app: FastifyInstance) {
     /** Clientes de dias anteriores sem justificativa: maior que zero, o app trava até o promotor justificar */
     return { ...day, lateJustifications }
   })
+
+  /** Cards de premiação da tela inicial: só os números do próprio promotor, mês corrente até ontem. */
+  app.get('/premiacao', async (req) => promotorPremiacaoView(req.user.sub))
 
   /** Clientes de dias anteriores que ficaram sem atendimento e sem justificativa, por dia. */
   app.get('/late-justifications', async (req) => listLateJustifications(req.user.sub))

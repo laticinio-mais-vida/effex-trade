@@ -619,7 +619,8 @@ export type PremiacaoConfig = { fotos: PremiacaoTier[]; roteiro: PremiacaoTier[]
 export type PremiacaoRow = {
   promotor: { id: string; name: string; active: boolean }
   supervisor: { id: string; name: string } | null
-  photos: { total: number; approved: number; notApproved: number; unevaluated: number; pct: number | null; tierMin: number | null; prize: number }
+  /** `evaluated` não existe nos meses fechados antes de 07/12/2026 (regra antiga: ÷ todas) */
+  photos: { total: number; evaluated?: number; approved: number; notApproved: number; unevaluated: number; pct: number | null; tierMin: number | null; prize: number }
   route: { total: number; done: number; justified: number; accepted: number; refused: number; awaiting: number; notDone: number; pct: number | null; tierMin: number | null; prize: number }
   total: number
 }

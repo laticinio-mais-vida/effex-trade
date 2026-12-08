@@ -40,7 +40,7 @@ function Row({ r }: { r: PremiacaoRow }) {
       <td className="num">
         <strong>{fmtPct(p.pct)}</strong>
         <div className="small muted">
-          {p.approved} de {p.total} fotos
+          {p.approved} de {p.evaluated ?? p.total} fotos avaliadas
           {p.unevaluated > 0 && <> · {p.unevaluated} sem avaliação</>}
         </div>
       </td>

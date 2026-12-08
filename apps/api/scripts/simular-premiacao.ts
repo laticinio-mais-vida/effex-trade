@@ -1,7 +1,7 @@
 /**
  * Dados simulados para ver a aba Premiação, SÓ em banco de teste.
  *
- * Recria um mês inteiro (padrão: o mês anterior) para os promotores do seed, com visitas feitas, justificadas e não
+ * Recria um mês inteiro (padrão: o mês anterior; aceita o mês corrente, só até ontem) para os promotores do seed, com visitas feitas, justificadas e não
  * feitas, fotos avaliadas (e algumas sem avaliação) e justificativas aceitas, recusadas e ainda pendentes. Os
  * promotores têm desempenhos diferentes para cair em faixas diferentes. As fotos reaproveitam uma imagem que já existe
  * no seed. Roda de novo sem problema: apaga o que simulou antes naquele mês.
@@ -22,15 +22,21 @@ const prev = (() => {
   return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`
 })()
 const month = arg('--mes') ?? prev
-if (month >= today.slice(0, 7)) throw new Error('Escolha um mês que já terminou.')
+if (month > today.slice(0, 7)) throw new Error('Esse mês ainda não começou.')
+// Mês corrente (para ver os cards do app): simula só os dias úteis até ontem
 
 // Número pseudoaleatório repetível
 let seed = 20261207
 const rand = () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296)
 
-const range = monthRange(month)
+const full = monthRange(month)
+// Mês corrente: mexe só nos dias até ontem (o dia de hoje do seed fica intacto)
+const range = month === today.slice(0, 7) ? { gte: full.gte, lt: toDbDate(today) } : full
 const promotores = await prisma.user.findMany({ where: { role: 'PROMOTOR', active: true }, orderBy: { login: 'asc' } })
 const ids = promotores.map((p) => p.id)
+
+// A imagem de exemplo vem de uma foto que já existe (pega antes de apagar o mês)
+const sample = await prisma.photo.findFirstOrThrow({ select: { path: true } })
 
 // Limpa o que já existia no mês (e a marca de mês fechado)
 await prisma.premiacaoClosing.deleteMany({ where: { month } })
@@ -46,7 +52,6 @@ if (args.includes('--limpar')) {
 
 const clients = await prisma.client.findMany({ where: { active: true }, take: 12, orderBy: { createdAt: 'asc' } })
 const reasons = await prisma.justificationReason.findMany({ where: { active: true } })
-const sample = await prisma.photo.findFirstOrThrow({ select: { path: true } })
 const vendedor = await prisma.user.findFirstOrThrow({ where: { role: 'VENDEDOR' } })
 const supervisor = await prisma.user.findFirstOrThrow({ where: { role: 'SUPERVISOR' } })
 const admin = await prisma.user.findFirstOrThrow({ where: { role: 'ADMIN' } })
@@ -62,7 +67,7 @@ const profiles = [
 const days: string[] = []
 for (let d = `${month}-01`; d < `${addDays(`${month}-01`, 31).slice(0, 7) === month ? addDays(`${month}-01`, 31) : range.lt.toISOString().slice(0, 10)}`; d = addDays(d, 1)) {
   const wd = new Date(`${d}T12:00:00Z`).getUTCDay()
-  if (wd !== 0 && wd !== 6 && d.startsWith(month)) days.push(d)
+  if (wd !== 0 && wd !== 6 && d.startsWith(month) && d < today) days.push(d)
 }
 
 const pendingJustifications: string[] = []

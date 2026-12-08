@@ -6,7 +6,8 @@ import { CLOSED_MONTHS_KEY, closedMonths, monthRange } from './justification-rev
 
 /**
  * Premiação mensal dos promotores (substitui a planilha PROMOTORIA.xlsm). Dois critérios, cada um com faixas editáveis:
- *  - Fotos: aprovadas ÷ todas as fotos do mês (foto sem avaliação conta como não aprovada).
+ *  - Fotos: aprovadas ÷ fotos avaliadas do mês (foto sem avaliação ainda não pesa). Meses fechados antes de 07/12/2026
+ *    usaram aprovadas ÷ todas; a foto gravada deles não muda.
  *  - Roteiro: (total − justificativas Recusadas − não feitos) ÷ total.
  * A premiação do supervisor, o tempo e os desvios ficam fora por enquanto.
  *
@@ -99,7 +100,7 @@ export const zMonthParam = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'use o fo
 export type PremiacaoRow = {
   promotor: { id: string; name: string; active: boolean }
   supervisor: { id: string; name: string } | null
-  photos: { total: number; approved: number; notApproved: number; unevaluated: number; pct: number | null; tierMin: number | null; prize: number }
+  photos: { total: number; evaluated: number; approved: number; notApproved: number; unevaluated: number; pct: number | null; tierMin: number | null; prize: number }
   route: {
     total: number
     done: number
@@ -124,7 +125,7 @@ export type PremiacaoMonth = {
   config: PremiacaoConfig
   /** Justificativas do mês ainda sem avaliação (impedem o fechamento) */
   pendingJustifications: number
-  /** Fotos do mês que ninguém avaliou (contam como não aprovadas) */
+  /** Fotos do mês que ninguém avaliou (ainda não entram na conta) */
   unevaluatedPhotos: number
   rows: PremiacaoRow[]
   totals: { fotos: number; roteiro: number; total: number; max: number }
@@ -136,7 +137,8 @@ function assertMonthNotFuture(month: string) {
   if (month > currentMonth()) throw badRequest('Esse mês ainda não começou.')
 }
 
-export async function computeMonth(month: string, configOverride?: PremiacaoConfig): Promise<PremiacaoMonth> {
+/** `onlyPromotorId` calcula só um promotor (usado pelos cards do app); sem ele, calcula todos. */
+export async function computeMonth(month: string, configOverride?: PremiacaoConfig, onlyPromotorId?: string): Promise<PremiacaoMonth> {
   assertMonthNotFuture(month)
   const config = configOverride ?? (await getPremiacaoConfig())
   const range = monthRange(month)
@@ -147,13 +149,14 @@ export async function computeMonth(month: string, configOverride?: PremiacaoConf
   const through = partial ? addDays(today, -1) : addDays(fromDbDate(range.lt), -1)
   const dateWhere = { gte: range.gte, lt: upper }
 
+  const who = onlyPromotorId ? { id: onlyPromotorId, role: 'PROMOTOR' as const } : { role: 'PROMOTOR' as const }
   const [visits, photos] = await Promise.all([
     prisma.visit.findMany({
-      where: { date: dateWhere, status: { not: 'CANCELADA' }, promotor: { role: 'PROMOTOR' } },
+      where: { date: dateWhere, status: { not: 'CANCELADA' }, promotor: who },
       select: { promotorId: true, status: true, justificationReview: { select: { decision: true } } },
     }),
     prisma.photo.findMany({
-      where: { visit: { date: dateWhere, status: { not: 'CANCELADA' }, promotor: { role: 'PROMOTOR' } } },
+      where: { visit: { date: dateWhere, status: { not: 'CANCELADA' }, promotor: who } },
       select: { visit: { select: { promotorId: true } }, audits: { select: { status: true, auditor: { select: { role: true } }, review: { select: { verdict: true } } } } },
     }),
   ])
@@ -203,7 +206,8 @@ export async function computeMonth(month: string, configOverride?: PremiacaoConf
   const rows: PremiacaoRow[] = users
     .map((u) => {
       const a = acc.get(u.id)!
-      const fPct = a.photos.total > 0 ? (a.photos.approved / a.photos.total) * 100 : null
+      const evaluated = a.photos.total - a.photos.unevaluated
+      const fPct = evaluated > 0 ? (a.photos.approved / evaluated) * 100 : null
       const fTier = tierFor(fPct, config.fotos)
       const rPct = a.route.total > 0 ? ((a.route.total - a.route.refused - a.route.notDone) / a.route.total) * 100 : null
       const rTier = tierFor(rPct, config.roteiro)
@@ -214,8 +218,9 @@ export async function computeMonth(month: string, configOverride?: PremiacaoConf
         supervisor: u.supervisor,
         photos: {
           total: a.photos.total,
+          evaluated,
           approved: a.photos.approved,
-          notApproved: a.photos.total - a.photos.approved,
+          notApproved: evaluated - a.photos.approved,
           unevaluated: a.photos.unevaluated,
           pct: fPct,
           tierMin: fTier?.min ?? null,
@@ -237,6 +242,52 @@ export async function computeMonth(month: string, configOverride?: PremiacaoConf
     unevaluatedPhotos,
     rows,
     totals: { fotos: sum((r) => r.photos.prize), roteiro: sum((r) => r.route.prize), total: sum((r) => r.total), max: cents(rows.length * (maxPrize(config.fotos) + maxPrize(config.roteiro))) },
+  }
+}
+
+// ---------------------------------------------------------------- Cards do promotor
+
+const nextTierOf = (pct: number | null, tiers: Tier[]) => [...tiers].sort((a, b) => a.min - b.min).find((t) => pct === null || pct + 1e-9 < t.min) ?? null
+
+/**
+ * Os números do próprio promotor no mês corrente, até ontem (cards da tela inicial). Não revela decisões individuais:
+ * recusadas e não feitos vêm somados em `outOfCount`, e justificativas pendentes não aparecem.
+ */
+export async function promotorPremiacaoView(promotorId: string) {
+  const month = currentMonth()
+  const data = await computeMonth(month, undefined, promotorId)
+  const row = data.rows.find((r) => r.promotor.id === promotorId)
+  const { config } = data
+  const maxTotal = cents(maxPrize(config.fotos) + maxPrize(config.roteiro))
+  // Primeiro dia do mês: ainda não há dia contado
+  const newMonth = todayIn().slice(8) === '01'
+  const fPct = row?.photos.pct ?? null
+  const rPct = row?.route.pct ?? null
+  return {
+    month,
+    through: data.through,
+    newMonth,
+    tiers: config,
+    max: { fotos: maxPrize(config.fotos), roteiro: maxPrize(config.roteiro), total: maxTotal },
+    current: cents((row?.photos.prize ?? 0) + (row?.route.prize ?? 0)),
+    photos: {
+      total: row?.photos.total ?? 0,
+      evaluated: row?.photos.evaluated ?? 0,
+      approved: row?.photos.approved ?? 0,
+      pct: fPct,
+      tierMin: row?.photos.tierMin ?? null,
+      prize: row?.photos.prize ?? 0,
+      next: nextTierOf(fPct, config.fotos),
+    },
+    route: {
+      total: row?.route.total ?? 0,
+      done: row?.route.done ?? 0,
+      outOfCount: (row?.route.refused ?? 0) + (row?.route.notDone ?? 0),
+      pct: rPct,
+      tierMin: row?.route.tierMin ?? null,
+      prize: row?.route.prize ?? 0,
+      next: nextTierOf(rPct, config.roteiro),
+    },
   }
 }
 

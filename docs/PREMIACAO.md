@@ -19,7 +19,7 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 
 | Assunto | Decisão |
 |---|---|
-| Fotos (regra oficial) | Aprovadas ÷ todas as fotos do mês. Foto não avaliada conta como não aprovada. |
+| Fotos (regra oficial) | Aprovadas ÷ **fotos avaliadas** do mês. Foto sem avaliação ainda não pesa (mudou em 07/12/2026; meses já fechados ficam como estão). |
 | Roteiro (aderência) | (total − justificativas Recusadas − não feitos) ÷ total |
 | Tempos e desvios | Fora da premiação por enquanto. Talvez entrem no futuro. |
 | Avaliação de justificativa | **Aceita** não desconta; **Recusada** desconta. |
@@ -30,7 +30,7 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 | Fechar o mês | Só depois de tudo avaliado. O fechamento grava uma foto dos números e exporta uma planilha. A premiação é paga no início do mês seguinte, referente ao mês anterior completo. |
 | Justificativas antigas | As anteriores ao lançamento também entram na lista de avaliação, mas não travam o app. |
 | Aba Premiação | Só para o admin. Faixas editáveis. Permite tirar um promotor da média do supervisor. |
-| Cards do promotor | Aparecem na tela inicial e contam até ontem. Valor real, já com as recusas. No card, fotos = aprovadas ÷ avaliadas, com o aviso "X aguardando avaliação". |
+| Cards do promotor | Aparecem na tela inicial e contam até ontem. Valor real, já com as recusas, mostrado só como total ("N visitas fora da conta"), sem apontar quais justificativas e sem contar as aguardando avaliação. Fotos: mesma regra do fechamento (aprovadas ÷ avaliadas), com "X aguardando avaliação" no detalhe. |
 | Descartado ou para o futuro | Motivos aceitos automaticamente (futuro). Afastamento do promotor (descartado). |
 
 ## Etapas
@@ -103,9 +103,9 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 **Regras decididas nesta etapa**
 - **Supervisor fica de fora por enquanto** (fórmula, tabela e "tirar da média"). Entra no futuro.
 - **Faixas editáveis no painel**, valendo "a partir de" (≥). Padrão da imagem da campanha: fotos 80% = R$50, 90% = R$100, 100% = R$150; roteiro 90% = R$50, 95% = R$100, 100% = R$150. Abaixo da menor faixa, R$0. Ficam em `Setting` (`premiacaoConfig`).
-- **Foto aprovada pela hierarquia:** vale a decisão do nível mais alto que avaliou (administrador, depois supervisor, depois vendedor). A auditoria do vendedor que o supervisor conferiu como incorreta conta ao contrário. Dois do mesmo nível: qualquer reprovação reprova. Sem avaliação: não conta como aprovada. Todos os tipos de foto entram (inclusive atividade extra).
+- **Foto aprovada pela hierarquia:** vale a decisão do nível mais alto que avaliou (administrador, depois supervisor, depois vendedor). A auditoria do vendedor que o supervisor conferiu como incorreta conta ao contrário. Dois do mesmo nível: qualquer reprovação reprova. Sem avaliação: ainda não pesa na conta (ver regra de fotos acima). Todos os tipos de foto entram (inclusive atividade extra).
 - **Roteiro:** (visitas − justificativas Recusadas − não feitos) ÷ visitas. Visita "em atendimento" num dia que já passou conta como não feita. Justificativa pendente ainda não desconta.
-- **Mês corrente** é contado só até ontem. Só dá para fechar um mês que já terminou e sem justificativa pendente. Fotos sem avaliação não impedem o fechamento (contam como não aprovadas).
+- **Mês corrente** é contado só até ontem. Só dá para fechar um mês que já terminou e sem justificativa pendente. Fotos sem avaliação não impedem o fechamento (ainda não pesam na conta).
 - **Fechar** grava uma foto (snapshot) dos números e das faixas e coloca o mês em `premiacaoClosedMonths`. O mês fechado é lido da foto e não muda mais. **Reabrir** é só do admin e registra quem e quando.
 - **"De até R$ X possíveis"** (no cartão do total): número de promotores × (maior prêmio de fotos + maior prêmio de roteiro). É o que seria pago se todos acertassem 100% nos dois critérios.
 - A planilha é um adendo: o trabalho é feito no painel.
@@ -121,35 +121,29 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 **No painel (admin)**
 - Página `/premiacao` (menu Operação, escondida do supervisor): seletor de mês (começa no mês anterior), totais, tabela por promotor, editor de faixas, Fechar mês, Reabrir mês e Exportar planilha.
 
-### Etapa 4: cards na tela inicial do promotor. ⏳ Próxima (plano pronto, sem código ainda)
+### Etapa 4: cards na tela inicial do promotor. ✅ Feita (falta teste no celular)
 
-**Escopo (do combinado)**
-- **Card "Meus ganhos":** quanto está ganhando hoje e quanto ganharia batendo as metas (hoje R$300, mas calculado das faixas editáveis, nunca fixo).
-- **Um card por critério (roteiro e fotos):** percentual, etiqueta da faixa e detalhes que abrem ao tocar.
-- **Regras:** conta até ontem; valor real, já com as recusas; fotos = aprovadas ÷ avaliadas, com "X aguardando avaliação".
+**Decisões (07/12/2026)**
+- Roteiro no card: só o percentual final e "N visitas fora da conta" (recusadas + não feitos somados). Não aponta quais justificativas e não mostra as aguardando avaliação.
+- Fotos: a regra passou a ser aprovadas ÷ avaliadas **também no fechamento e no painel**, então o card bate com o valor pago. Meses já fechados não mudam (a foto gravada deles fica como está, e o painel mostra `total` quando o campo `evaluated` não existe).
+- Só o mês corrente. No primeiro dia do mês: "Seus números do mês aparecem a partir de amanhã". O mês anterior nunca aparece.
+- Os cards ficam abaixo do cartão "Agora".
 
-**Plano**
-1. **API.** Nova rota `GET /promotor/premiacao` (token do promotor, só os dados dele). Reaproveita `computeMonth` (`services/premiacao.ts`), que ganha um filtro por promotor para não calcular a equipe toda. Devolve, para o mês corrente até ontem:
-   - fotos: total, aprovadas, avaliadas, aguardando avaliação, percentual (aprovadas ÷ avaliadas) e faixa;
-   - roteiro: visitas, feitas, justificadas, não feitas, percentual e faixa;
-   - as faixas dos dois critérios (para mostrar "falta X% para a próxima faixa" e "R$ a mais");
-   - valor de hoje, valor máximo (maior faixa de cada critério) e a data "contado até".
-   É só leitura: continua liberada durante a trava da justificativa. Não mostra nenhuma decisão individual de justificativa.
-2. **App (`apps/mobile`).** Em `app/promotor/(tabs)/index.tsx`, logo abaixo do cartão "Agora" (para não empurrar a ação principal para baixo):
-   - componente `features/promotor/PremiacaoCards.tsx`, com o card "Meus ganhos" (valor atual, meta e barra de progresso) e dois cards compactos (Roteiro e Fotos), com percentual e etiqueta da faixa;
-   - ao tocar em um critério abre um `Sheet` (já existe em `components/ui`) com os detalhes: contagens, a escada de faixas (a atual destacada) e o que falta para a próxima;
-   - carrega junto do dia (nova consulta no `DayContext` ou `useQuery` própria) e atualiza no puxar para recarregar.
-3. **Estados vazios.** Primeiro dia do mês (nada contado ainda) mostra "Seus números do mês aparecem a partir de amanhã". Sem fotos avaliadas: "Aguardando as primeiras avaliações". Se a rota falhar, os cards somem sem travar a tela inicial.
-4. **Testes.** Seção nova no `npm run smoke` (números do promotor batem com o painel, promotor não vê o de outro, funciona com a trava ligada, faixas editadas refletem no card); checagem de tipos na API e no app; teste no celular (Expo Go). O `simular-premiacao` hoje só cria meses já terminados; para ver o card é preciso criar dados do mês corrente até ontem (ajustar o script para aceitar o mês corrente, parando em ontem).
+**Testes**
+- `npm run smoke` passou por completo, com 5 verificações novas dos cards (bate com o painel, faixas editadas, não revela decisão, supervisor sem acesso) e as de fotos ajustadas à regra nova.
+- A checagem de tipos passou na API, no app e no painel.
+- **Pendente:** ver os cards no celular (Expo Go). Para ter dados do mês corrente: `npm run simular-premiacao -- --mes AAAA-MM` (agora aceita o mês corrente, só até ontem; `--limpar` apaga).
 
-**Pontos a decidir com o usuário antes de programar**
-1. **"Já com as recusas" x "promotor não vê a decisão".** As duas regras se chocam: se o percentual do roteiro já desconta as recusadas, o promotor consegue deduzir qual justificativa foi recusada. Proposta: o card mostra só o percentual final e a contagem "N visitas fora da conta", sem apontar quais justificativas, e as aguardando avaliação aparecem à parte ("N justificativas aguardando avaliação"). Confirmar se é isso.
-2. **Fotos aprovadas ÷ avaliadas no card x ÷ todas no fechamento.** O card é uma prévia otimista (foto sem avaliação ainda não pesa), e o valor oficial pode ser menor no fechamento. Proposta: deixar isso claro no texto do card ("valor previsto; fotos sem avaliação ainda podem mudar") e usar a hierarquia de decisão (admin > supervisor > vendedor) igual ao painel.
-3. **Mês novo.** No começo do mês não há dados. Opção A: mostrar só "a partir de amanhã". Opção B: mostrar também o resultado do mês anterior (já fechado ou não). Recomendação: A.
-4. **Mês anterior ainda não fechado.** O promotor vê o valor do mês anterior? Recomendação: não (só o mês corrente), para ele não ver um número que ainda pode mudar.
-5. **Onde fica o card.** Recomendação: abaixo do cartão "Agora". Alternativa: no fim da tela, antes de "Outras ações".
+**Na API**
+- `src/services/premiacao.ts`: fotos = aprovadas ÷ avaliadas (campo novo `photos.evaluated`); `computeMonth` aceita filtro por promotor; `promotorPremiacaoView` monta o card.
+- `src/routes/promotor.ts`: `GET /promotor/premiacao` (só leitura, liberada durante a trava).
+- `premiacao-xlsx.ts`: nota da planilha com a regra nova.
 
-**Publicação:** a rota é nova e o app antigo a ignora, então não quebra quem não atualizar; mas os cards só aparecem na versão nova do app.
+**No app**
+- `features/promotor/PremiacaoCards.tsx`: "Meus ganhos" (valor atual, meta e barra), cards Roteiro e Fotos e folha de detalhes com a escada de faixas e o que falta para a próxima.
+- `app/promotor/(tabs)/index.tsx`: carrega junto do dia e atualiza no puxar para recarregar. Se a rota falhar, os cards não aparecem.
+
+**Publicação:** a rota é nova e o app antigo a ignora; os cards só aparecem na versão nova do app.
 
 ## Regras de trabalho
 

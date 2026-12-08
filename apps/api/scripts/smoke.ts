@@ -1566,7 +1566,7 @@ console.log('Premiação (cálculo, faixas editáveis, fechamento e planilha)')
   await photo([{ by: 'vend', status: 'APROVADA' }])
   await photo([{ by: 'vend', status: 'APROVADA' }])
   await photo([{ by: 'vend', status: 'APROVADA' }])
-  await photo([]) // ninguém avaliou: não conta como aprovada
+  await photo([]) // ninguém avaliou: ainda não pesa na conta
 
   const rowOf = (r: { data: any }) => (r.data.rows as any[]).find((x) => x.promotor.id === p2Id)
 
@@ -1583,7 +1583,7 @@ console.log('Premiação (cálculo, faixas editáveis, fechamento e planilha)')
 
   r = await call(admin, 'GET', `/admin/premiacao?month=${month}`)
   let row = rowOf(r)
-  check('fotos: vale o nível mais alto de quem avaliou', r.status === 200 && row?.photos.total === 8 && row.photos.approved === 5 && row.photos.unevaluated === 1, row?.photos)
+  check('fotos: vale o nível mais alto de quem avaliou', r.status === 200 && row?.photos.total === 8 && row.photos.approved === 5 && row.photos.unevaluated === 1 && row.photos.evaluated === 7, row?.photos)
   check('roteiro: total, recusadas e não feitos', row?.route.total === 4 && row.route.done === 2 && row.route.awaiting === 1 && row.route.notDone === 1 && row.route.refused === 0, row?.route)
   check('justificativa pendente ainda não desconta (aderência 75%)', row?.route.pct === 75, row?.route.pct)
   check('abaixo da menor faixa: R$ 0', row?.photos.prize === 0 && row.route.prize === 0 && row.total === 0, row)
@@ -1593,7 +1593,7 @@ console.log('Premiação (cálculo, faixas editáveis, fechamento e planilha)')
   check('admin edita as faixas', r.status === 200, r.data)
   r = await call(admin, 'GET', `/admin/premiacao?month=${month}`)
   row = rowOf(r)
-  check('o prêmio de fotos segue a faixa editada (62,5% = R$ 70)', row?.photos.pct === 62.5 && row.photos.prize === 70 && row.photos.tierMin === 50, row?.photos)
+  check('o prêmio de fotos segue a faixa editada (5 de 7 avaliadas = 71,4% = R$ 70)', Math.abs((row?.photos.pct ?? 0) - 71.428571) < 0.001 &&row.photos.prize === 70 && row.photos.tierMin === 50, row?.photos)
   check('o prêmio de roteiro segue a faixa editada (75% = R$ 40)', row?.route.prize === 40 && row.total === 110, row?.route)
 
   r = await call(admin, 'POST', '/admin/premiacao/close', { month: todayIn().slice(0, 7) })
@@ -1633,6 +1633,19 @@ console.log('Premiação (cálculo, faixas editáveis, fechamento e planilha)')
   check('reaberto, as decisões voltam a poder mudar', r.status === 200, r.data)
   r = await call(admin, 'POST', '/admin/premiacao/reopen', { month })
   check('não reabre o que não está fechado', r.status === 404, r.data)
+
+  // Cards do promotor (mês corrente, até ontem)
+  const cur = todayIn().slice(0, 7)
+  await prisma.setting.upsert({ where: { key: configKey }, create: { key: configKey, value: { fotos: [{ min: 50, value: 70 }], roteiro: [{ min: 60, value: 40 }] } }, update: { value: { fotos: [{ min: 50, value: 70 }], roteiro: [{ min: 60, value: 40 }] } } })
+  r = await call(promotor2, 'GET', '/promotor/premiacao')
+  const card = r.data
+  const panel = rowOf(await call(admin, 'GET', `/admin/premiacao?month=${cur}`))
+  check('card do promotor responde com o mês corrente', r.status === 200 && card.month === cur && typeof card.current === 'number', r.data)
+  check('card bate com o painel (fotos, roteiro e valor)', card.photos.pct === (panel?.photos.pct ?? null) && card.route.pct === (panel?.route.pct ?? null) && card.current === (panel?.total ?? 0), { card, panel })
+  check('card usa as faixas editadas (máximo R$ 110)', card.max.total === 110 && card.max.fotos === 70 && card.max.roteiro === 40, card.max)
+  check('card não revela a decisão das justificativas', !JSON.stringify(card).match(/refused|accepted|awaiting|aceita|recusada/i), Object.keys(card.route))
+  r = await call(supervisor, 'GET', '/promotor/premiacao')
+  check('supervisor não acessa o card do promotor', r.status === 403, r.status)
 
   // Limpeza
   await prisma.premiacaoClosing.deleteMany({ where: { month } })
