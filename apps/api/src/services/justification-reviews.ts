@@ -19,6 +19,17 @@ import { promotorScope } from './scope'
 export const CLOSED_MONTHS_KEY = 'premiacaoClosedMonths'
 export const MAX_DECIDE_AT_ONCE = 200
 
+/**
+ * Primeiro dia que entra na avaliação ("2026-12-01", gravado pela migração). Justificativas de dias anteriores não
+ * aparecem na lista nem no contador (os meses anteriores já foram fechados fora do sistema). Sem a chave, vale tudo.
+ */
+export const REVIEW_FROM_KEY = 'justificationReviewFrom'
+
+async function reviewFrom(): Promise<Prisma.VisitWhereInput | null> {
+  const value = (await prisma.setting.findUnique({ where: { key: REVIEW_FROM_KEY } }))?.value
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? { date: { gte: toDbDate(value) } } : null
+}
+
 const zMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'use o formato AAAA-MM')
 
 export const justificationListQuery = z.object({
@@ -81,6 +92,8 @@ async function whereFor(user: AuthUser, q: JustificationListQuery): Promise<Pris
   if (q.supervisorId && user.role === 'ADMIN') promotor.supervisorId = q.supervisorId
 
   const and: Prisma.VisitWhereInput[] = []
+  const from = await reviewFrom()
+  if (from) and.push(from)
   if (q.late !== undefined) {
     const ids = await lateVisitIds(q.month)
     and.push(q.late ? { id: { in: ids } } : { id: { notIn: ids } })
@@ -149,8 +162,9 @@ export async function listJustifications(user: AuthUser, q: JustificationListQue
 }
 
 /** Justificativas ainda sem avaliação (de todos os meses) das equipes que o usuário enxerga. */
-export function pendingJustificationsCount(user: AuthUser) {
-  return prisma.visit.count({ where: { status: 'JUSTIFICADA', promotor: promotorScope(user), justificationReview: null } })
+export async function pendingJustificationsCount(user: AuthUser) {
+  const from = await reviewFrom()
+  return prisma.visit.count({ where: { status: 'JUSTIFICADA', promotor: promotorScope(user), justificationReview: null, ...from } })
 }
 
 /**
@@ -160,7 +174,7 @@ export function pendingJustificationsCount(user: AuthUser) {
 export async function decideJustifications(user: AuthUser, body: z.infer<typeof justificationDecideBody>) {
   const ids = [...new Set(body.visitIds)]
   const visits = await prisma.visit.findMany({
-    where: { id: { in: ids }, status: 'JUSTIFICADA', promotor: promotorScope(user) },
+    where: { id: { in: ids }, status: 'JUSTIFICADA', promotor: promotorScope(user), ...(await reviewFrom()) },
     select: { id: true, date: true, justificationReview: { select: { decidedBy: { select: { role: true } } } } },
   })
   if (visits.length !== ids.length) {

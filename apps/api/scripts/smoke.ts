@@ -1428,6 +1428,19 @@ console.log('Avaliação das justificativas (supervisor e admin)')
     r = await call(supervisor, 'GET', '/supervisor/summary')
     check('o resumo traz o contador de pendentes', r.status === 200 && r.data.pendingJustifications >= 3, r.data)
 
+    // Avaliação só a partir de uma data (em produção: 01/12/2026): as anteriores somem da lista, do contador e da decisão
+    const pendingBefore = r.data.pendingJustifications as number
+    await prisma.setting.upsert({ where: { key: 'justificationReviewFrom' }, create: { key: 'justificationReviewFrom', value: today }, update: { value: today } })
+    r = await call(supervisor, 'GET', `/supervisor/justifications?month=${month}&promotorId=${p2Id}&pageSize=200`)
+    check('justificativas anteriores à data de início não aparecem na lista', r.status === 200 && ids.every((id) => !listIds(r).includes(id)), r.data.total)
+    r = await call(supervisor, 'GET', '/supervisor/summary')
+    check('nem no contador de pendentes', r.status === 200 && r.data.pendingJustifications <= pendingBefore - 3, { before: pendingBefore, now: r.data.pendingJustifications })
+    r = await call(supervisor, 'POST', '/supervisor/justifications/decide', { visitIds: [j1.id], decision: 'ACEITA' })
+    check('nem podem ser decididas', r.status === 403, r.data)
+    await prisma.setting.delete({ where: { key: 'justificationReviewFrom' } })
+    r = await call(supervisor, 'GET', `/supervisor/justifications?month=${month}&promotorId=${p2Id}&pageSize=200`)
+    check('sem a data de início, voltam a aparecer', ids.every((id) => listIds(r).includes(id)), r.data.total)
+
     r = await call(supervisor, 'GET', `/supervisor/justifications?month=${month}&promotorId=${p2Id}&late=true&pageSize=200`)
     check('filtro "justificadas depois do dia"', listIds(r).includes(j3.id) && !listIds(r).includes(j1.id), r.data)
     r = await call(supervisor, 'GET', `/supervisor/justifications?month=${month}&promotorId=${p2Id}&late=false&pageSize=200`)
