@@ -16,6 +16,21 @@ export type Product = ProductRef & { category: string | null; active: boolean; e
 /** Cidade atendida pelo usuário; sem cidade = a UF inteira. */
 export type Area = { state: string; city: string | null }
 
+/** Endereço do promotor (só o administrador recebe) */
+export type Address = {
+  /** CEP só com os 8 dígitos */
+  zip: string | null
+  street: string | null
+  number: string | null
+  complement: string | null
+  district: string | null
+  city: string | null
+  state: string | null
+  /** Onde fica a casa no mapa: com ela, o km do dia soma a ida e a volta de casa */
+  latitude: number | null
+  longitude: number | null
+}
+
 export type User = {
   id: string
   name: string
@@ -27,6 +42,8 @@ export type User = {
   supervisorId: string | null
   supervisor?: Ref | null
   areas: Area[]
+  /** Só do promotor; null sem endereço preenchido */
+  address?: Address | null
   createdAt: string
 }
 
@@ -223,6 +240,10 @@ export type ReportSummary = {
   totalGpsEstimatedKm: number | null
   /** Dias com deslocamento ainda sem o km percorrido calculado */
   gpsPendingDays: number
+  /** Ida e volta de casa no período (pela rota) */
+  totalHomeKm: number | null
+  /** Km percorrido entre clientes (GPS) mais a ida e a volta de casa */
+  totalKm: number | null
   geofenceWaivers: number
   checkinsWithoutGeofence: number
   photoWaivers: number
@@ -257,6 +278,13 @@ export type ReportDay = {
   gpsEstimatedKm: number | null
   gpsCoverage: GpsCoverage | null
   gpsPending: boolean
+  /** Ida da casa até o primeiro cliente e volta do último até a casa, pela rota; vazias sem casa marcada no cálculo */
+  homeToFirstKm: number | null
+  lastToHomeKm: number | null
+  /** Ida + volta de casa */
+  homeKm: number | null
+  /** Km do dia: o percorrido entre clientes (GPS) mais a ida e a volta de casa */
+  totalKm: number | null
 }
 
 /** De onde vêm as distâncias: servidor de rotas (ruas), linha reta (sem servidor ou trecho sem rota) ou os dois. */
@@ -299,9 +327,17 @@ export type KmDayLeg = {
   gaps: [Coord, Coord][]
 }
 
+/** Ponta da ida (primeiro cliente) ou da volta (último cliente) de casa */
+export type KmDayHomeEnd = { visitId: string; position: number; name: string; at: string; point: Coord | null }
+
 export type KmDay = {
   date: string
   promotor: Ref
+  /**
+   * Ida da casa até o primeiro cliente e volta do último até a casa (pela rota). Antes do cálculo, os km vêm vazios.
+   * Onde fica a casa (point) só vem para o administrador. null: sem casa marcada quando o dia foi calculado.
+   */
+  home: { point: Coord | null; toFirstKm: number | null; toHomeKm: number | null; first: KmDayHomeEnd; last: KmDayHomeEnd } | null
   calculatedAt: string | null
   mode: DistanceMode | null
   closedAt: string | null

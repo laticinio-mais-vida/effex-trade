@@ -451,7 +451,19 @@ async function autoCloseVisit(tx: Tx, visit: Visit) {
 async function reopenDay(tx: Tx, workDay: { id: string; endedAt: Date | null; closedAt: Date | null }, visitId: string | null) {
   const { count } = await tx.workDay.updateMany({
     where: { id: workDay.id, OR: [{ closedAt: { not: null } }, { endedAt: { not: null } }] },
-    data: { endedAt: null, closedAt: null, endLat: null, endLng: null, gpsKmAt: null, gpsKmMode: null },
+    // O km (e a ida e volta de casa) é calculado de novo no novo encerramento
+    data: {
+      endedAt: null,
+      closedAt: null,
+      endLat: null,
+      endLng: null,
+      gpsKmAt: null,
+      gpsKmMode: null,
+      homeLat: null,
+      homeLng: null,
+      homeToFirstMeters: null,
+      lastToHomeMeters: null,
+    },
   })
   if (count === 0) return
   await tx.workDayReopen.create({

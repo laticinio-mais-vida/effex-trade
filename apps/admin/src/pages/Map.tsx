@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import L from 'leaflet'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from 'react-leaflet'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { cssVar } from '../css'
 import { fmtTime, initials, isStale, originLabel, timeAgo, today, visitStatusLabel } from '../format'
+import { Icon } from '../icons'
 import { pinIcon } from '../mapIcons'
 import type { MapData } from '../types'
 import { ErrorBox, ExecBar, Field, StatusPill } from '../ui'
@@ -30,6 +31,44 @@ function FitBounds({ points, fitKey }: { points: [number, number][]; fitKey: str
     setDone(fitKey)
   }, [fitKey, points, done, map])
   return null
+}
+
+/** Bloco da lateral que abre e fecha pelo título; fechado, a linha de baixo resume o que está escolhido. */
+function SideSection({
+  title,
+  count,
+  hint,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string
+  count?: number
+  hint: ReactNode
+  open: boolean
+  onToggle: () => void
+  children: ReactNode
+}) {
+  const id = useId()
+  return (
+    <section className={`map-section ${open ? 'open' : ''}`}>
+      <button type="button" className="map-section-head" aria-expanded={open} aria-controls={id} onClick={onToggle}>
+        <Icon name={open ? 'chevron-down' : 'chevron-forward'} />
+        <span className="map-section-title">
+          <strong>
+            {title}
+            {count != null && <span className="muted"> · {count}</span>}
+          </strong>
+          <span className="small muted">{hint}</span>
+        </span>
+      </button>
+      {open && (
+        <div id={id} className="map-section-body">
+          {children}
+        </div>
+      )}
+    </section>
+  )
 }
 
 function useCountdown(updatedAt: number, seconds: number) {
@@ -77,7 +116,15 @@ export function MapPage() {
     ]
   }, [data])
 
-  const select = (id: string) => setParams(id ? { promotor: id } : {})
+  // Sem promotor na URL, abre a lista de promotores; com um escolhido, abre direto os clientes dele
+  const [promotoresOpen, setPromotoresOpen] = useState(!promotorId)
+  const [clientesOpen, setClientesOpen] = useState(!!promotorId)
+  const select = (id: string) => {
+    setParams(id ? { promotor: id } : {})
+    setPromotoresOpen(false)
+    setClientesOpen(!!id)
+  }
+  const chosen = list.find((p) => p.id === promotorId)
   const selected = data?.promotores.find((p) => p.id === promotorId)
   const dayOpen = date === today()
   const now = query.dataUpdatedAt
@@ -99,45 +146,65 @@ export function MapPage() {
             {dayOpen ? `Próxima atualização em ${countdown}` : 'Dia encerrado: posição final de cada promotor.'}
           </span>
         </div>
-        <div className="map-list">
-          <button className={`map-item ${!promotorId ? 'on' : ''}`} onClick={() => select('')}>
-            <div className="map-item-top">
-              <strong>Todos os promotores</strong>
-              <span className="muted small num">{list.length}</span>
-            </div>
-          </button>
-          {list.map((p) => {
-            const stale = isStale(p.lastPing?.recordedAt, now)
-            return (
-              <button key={p.id} className={`map-item ${p.id === promotorId ? 'on' : ''}`} onClick={() => select(p.id)}>
-                <div className="map-item-top">
-                  <strong>{p.name}</strong>
-                  <span className="num small">
-                    {p.stats.done}/{p.stats.total}
-                  </span>
-                </div>
-                <ExecBar stats={p.stats} />
-                <span className="small muted">
-                  {p.lunch && !p.lunch.end ? (
-                    <span className={p.lunch.overdue ? 'texto-erro' : undefined}>
-                      Em almoço desde {fmtTime(p.lunch.start)}
-                      {p.lunch.overdue ? ', acima do limite (supervisor alertado)' : ''}.{' '}
+        <div className="map-sections">
+          <SideSection
+            title="Promotores"
+            count={list.length}
+            hint={chosen ? `${chosen.name} · ${chosen.stats.done}/${chosen.stats.total} feitos` : 'Todos os promotores'}
+            open={promotoresOpen}
+            onToggle={() => setPromotoresOpen((o) => !o)}
+          >
+            <button className={`map-item ${!promotorId ? 'on' : ''}`} onClick={() => select('')}>
+              <div className="map-item-top">
+                <strong>Todos os promotores</strong>
+                <span className="muted small num">{list.length}</span>
+              </div>
+            </button>
+            {list.map((p) => {
+              const stale = isStale(p.lastPing?.recordedAt, now)
+              return (
+                <button key={p.id} className={`map-item ${p.id === promotorId ? 'on' : ''}`} onClick={() => select(p.id)}>
+                  <div className="map-item-top">
+                    <strong>{p.name}</strong>
+                    <span className="num small">
+                      {p.stats.done}/{p.stats.total}
                     </span>
-                  ) : (
-                    ''
-                  )}
-                  {p.currentVisit ? `Em ${p.currentVisit.clientName} desde ${fmtTime(p.currentVisit.since)}. ` : ''}
-                  <span className={stale && dayOpen ? 'texto-erro' : undefined}>
-                    {p.lastPing ? `Último sinal ${timeAgo(p.lastPing.recordedAt)}` : 'Sem sinal no dia'}
+                  </div>
+                  <ExecBar stats={p.stats} />
+                  <span className="small muted">
+                    {p.lunch && !p.lunch.end ? (
+                      <span className={p.lunch.overdue ? 'texto-erro' : undefined}>
+                        Em almoço desde {fmtTime(p.lunch.start)}
+                        {p.lunch.overdue ? ', acima do limite (supervisor alertado)' : ''}.{' '}
+                      </span>
+                    ) : (
+                      ''
+                    )}
+                    {p.currentVisit ? `Em ${p.currentVisit.clientName} desde ${fmtTime(p.currentVisit.since)}. ` : ''}
+                    <span className={stale && dayOpen ? 'texto-erro' : undefined}>
+                      {p.lastPing ? `Último sinal ${timeAgo(p.lastPing.recordedAt)}` : 'Sem sinal no dia'}
+                    </span>
                   </span>
-                </span>
-              </button>
-            )
-          })}
-          {selected && data && (
-            <div className="map-detail">
-              <h3>Clientes de {selected.name.split(' ')[0]}</h3>
-              <ol className="route-list">
+                </button>
+              )
+            })}
+          </SideSection>
+
+          <SideSection
+            title="Clientes"
+            count={selected && data ? data.visits.length : undefined}
+            hint={chosen ? `Roteiro de ${chosen.name}` : 'Escolha um promotor'}
+            open={clientesOpen}
+            onToggle={() => setClientesOpen((o) => !o)}
+          >
+            {!promotorId ? (
+              <p className="map-empty small muted">Escolha um promotor em Promotores para ver os clientes do roteiro dele.</p>
+            ) : !selected || !data ? (
+              <p className="map-empty small muted">{query.isError ? 'Não foi possível carregar os clientes.' : 'Carregando clientes…'}</p>
+            ) : data.visits.length === 0 ? (
+              <p className="map-empty small muted">Nenhum cliente no roteiro deste dia.</p>
+            ) : (
+              <ol className="route-list map-clients">
                 {data.visits.map((v) => (
                   <li key={v.id}>
                     <span className="route-num">{v.position}</span>
@@ -152,8 +219,8 @@ export function MapPage() {
                   </li>
                 ))}
               </ol>
-            </div>
-          )}
+            )}
+          </SideSection>
         </div>
       </aside>
 

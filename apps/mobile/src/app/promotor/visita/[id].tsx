@@ -62,16 +62,22 @@ const stepNames: Record<VisitStep, string> = {
 }
 const PHOTO_STEPS: VisitStep[] = ['ANTES', 'DEPOIS', 'PRODUTOS', 'RUPTURA']
 
+/** Foto pela câmera; null se o promotor cancelar ou a câmera não abrir (com aviso: uma falha nunca fica calada). */
 async function takePicture(): Promise<Asset | null> {
-  const perm = await ImagePicker.requestCameraPermissionsAsync()
-  if (!perm.granted) {
-    Alert.alert('Câmera bloqueada', 'Permita o uso da câmera nas configurações do celular para registrar as fotos.')
+  try {
+    const perm = await ImagePicker.requestCameraPermissionsAsync()
+    if (!perm.granted) {
+      Alert.alert('Câmera bloqueada', 'Permita o uso da câmera nas configurações do celular para registrar as fotos.')
+      return null
+    }
+    // Qualidade 1: a câmera só copia o arquivo, sem recomprimir a foto inteira; quem reduz e comprime é o shrinkPhoto
+    const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1, allowsEditing: false, exif: false })
+    if (result.canceled || !result.assets?.[0]) return null
+    return shrinkPhoto(result.assets[0])
+  } catch (e) {
+    Alert.alert('A câmera não abriu', `${errorMessage(e)}\n\nTente de novo. Se continuar, feche e abra o app.`)
     return null
   }
-  // Qualidade 1: a câmera só copia o arquivo, sem recomprimir a foto inteira; quem reduz e comprime é o shrinkPhoto
-  const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1, allowsEditing: false, exif: false })
-  if (result.canceled || !result.assets?.[0]) return null
-  return shrinkPhoto(result.assets[0])
 }
 
 /**
@@ -1070,10 +1076,14 @@ export default function VisitaScreen() {
         type={infoFor}
         tasks={tasks.filter(needsPhoto)}
         onClose={() => setInfoFor(null)}
-        onContinue={(extra) => {
+        onContinue={async (extra) => {
           const type = infoFor!
+          // A câmera abre por cima da folha, que só fecha com a foto tirada: fechar a folha e abrir a câmera no mesmo
+          // instante não é confiável, e cancelando a câmera o que foi preenchido continua lá
+          const asset = await takePicture()
+          if (!asset) return
           setInfoFor(null)
-          void capture(type, extra)
+          await upload(asset, type, { ...extra, takenAt: new Date().toISOString() })
         }}
       />
 

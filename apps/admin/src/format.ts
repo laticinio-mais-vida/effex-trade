@@ -130,6 +130,12 @@ export const roleLabel: Record<Role, string> = { ADMIN: 'Administrador', SUPERVI
 /** "Salvador - BA" ou "BA (todas as cidades)" */
 export const areaLabel = (a: Area) => (a.city ? `${a.city} - ${a.state}` : `${a.state} (todas as cidades)`)
 
+/** CEP "41820020" como "41820-020"; enquanto digita, pontua o que der. */
+export function fmtCep(cep: string | null | undefined) {
+  const digits = (cep ?? '').replace(/\D/g, '').slice(0, 8)
+  return digits.length > 5 ? `${digits.slice(0, 5)}-${digits.slice(5)}` : digits
+}
+
 export const UFS = ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO']
 
 export const requestStatusLabel: Record<RequestStatus, string> = { PENDENTE: 'Aguardando', APROVADA: 'Aprovada', NEGADA: 'Negada', CANCELADA: 'Cancelada' }

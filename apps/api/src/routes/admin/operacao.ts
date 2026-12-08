@@ -266,7 +266,8 @@ export async function adminOperacaoRoutes(app: FastifyInstance) {
   app.get('/km/day', async (req) => {
     const q = parse(z.object({ promotorId: zId, date: zDate }), req.query)
     await scopedPromotorIds(req.user, q.promotorId)
-    return kmDay(q.promotorId, q.date)
+    // Onde fica a casa do promotor (dado pessoal) só para o administrador; o supervisor vê o km da ida e volta
+    return kmDay(q.promotorId, q.date, { showHome: req.user.role === 'ADMIN' })
   })
 
   // ---------------- Avaliação de fotos ----------------

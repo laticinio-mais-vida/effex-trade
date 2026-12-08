@@ -221,6 +221,9 @@ function Summary({ data }: { data: Report }) {
             <th className="r" title="Caminho que o celular registrou da saída de um cliente até a chegada no seguinte">
               Km percorrido (GPS)
             </th>
+            <th className="r" title="Da casa até o primeiro cliente e do último até a casa, pela rota (com a casa marcada no cadastro do promotor)">
+              Ida e volta de casa
+            </th>
             <th className="r">Rupturas</th>
             <th className="r">Encerr. automático</th>
             <th className="r">Liberações</th>
@@ -259,6 +262,7 @@ function Summary({ data }: { data: Report }) {
                   </div>
                 )}
               </td>
+              <td className="r">{routeKm(s.totalHomeKm)}</td>
               <td className="r">{s.ruptures}</td>
               <td className={`r ${s.autoClosed ? 'tom-nao-feito' : ''}`}>{s.autoClosed}</td>
               <td className="r" title="Check-ins fora da cerca liberados / visitas liberadas sem fotos">
@@ -295,6 +299,9 @@ function Days({ data }: { data: Report }) {
             </th>
             <th className="r" title="Caminho que o celular registrou da saída de um cliente até a chegada no seguinte">
               Km percorrido (GPS)
+            </th>
+            <th className="r" title="Da casa até o primeiro cliente e do último até a casa, pela rota (com a casa marcada no cadastro do promotor)">
+              Ida e volta de casa
             </th>
           </tr>
         </thead>
@@ -354,6 +361,14 @@ function Days({ data }: { data: Report }) {
               <td className="r">{routeKm(d.travelKm)}</td>
               <td className="r">
                 <GpsKm km={d.gpsKm} coverage={d.gpsCoverage} pending={d.gpsPending} />
+              </td>
+              <td className="r">
+                {routeKm(d.homeKm)}
+                {d.homeKm != null && (
+                  <div className="small muted">
+                    {fmtNumber(d.homeToFirstKm ?? 0, 1)} + {fmtNumber(d.lastToHomeKm ?? 0, 1)}
+                  </div>
+                )}
               </td>
             </tr>
           ))}

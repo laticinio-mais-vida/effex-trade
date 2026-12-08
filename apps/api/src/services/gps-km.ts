@@ -16,6 +16,9 @@ import { getSettings } from './settings'
  * (salto do GPS), as paradas (o promotor ficou minutos no mesmo lugar e o GPS desenhou um rabisco em volta, comum dentro
  * de loja) e os "pulos" com o promotor parado. Onde faltam pontos (mais de dois intervalos de envio sem nenhum: sem
  * sinal, celular desligado ou sem permissão), aquele pedaço é a rota estimada e fica somado à parte, em gpsEstimatedMeters.
+ *
+ * Com a casa do promotor marcada no cadastro, o mesmo cálculo grava no dia a ida da casa até o primeiro cliente e a volta
+ * do último cliente até a casa, pela rota (o GPS só liga no primeiro check-in): WorkDay.homeToFirstMeters e lastToHomeMeters.
  */
 
 /** Posição com margem de erro maior que esta não entra (GPS fraco, posição pela antena). */
@@ -186,7 +189,7 @@ function outsideLunch(leg: Piece, lunch: Lunch | null): Piece[] | null {
 }
 
 const gpsDayInclude = {
-  promotor: { select: { id: true, name: true } },
+  promotor: { select: { id: true, name: true, addressLat: true, addressLng: true } },
   visits: {
     where: { status: { not: 'CANCELADA' } },
     orderBy: { position: 'asc' },
@@ -195,6 +198,42 @@ const gpsDayInclude = {
 } satisfies Prisma.WorkDayInclude
 
 type GpsDay = Prisma.WorkDayGetPayload<{ include: typeof gpsDayInclude }>
+
+/**
+ * Primeiro e último atendimento do dia, para a ida e a volta de casa: a abertura com o primeiro check-in e a que saiu por
+ * último (check-out, ou o check-in se ficou sem saída). O ponto é o do cliente, que é o mesmo todo dia; sem ele, onde
+ * foi o check-in (ou o check-out). null: nenhum atendimento aberto no dia.
+ */
+export function dayEnds(day: GpsDay) {
+  const sessions = day.visits.flatMap((v) => v.sessions.map((s) => ({ ...s, visit: v })))
+  if (sessions.length === 0) return null
+  const leftAt = (s: (typeof sessions)[number]) => s.checkoutAt ?? s.checkinAt
+  const first = sessions.reduce((a, b) => (b.checkinAt < a.checkinAt ? b : a))
+  const last = sessions.reduce((a, b) => (leftAt(b) > leftAt(a) ? b : a))
+  const end = (s: (typeof sessions)[number], at: Date, fallback: LatLng | null) => ({
+    visitId: s.visitId,
+    position: s.visit.position,
+    name: s.visit.client.name,
+    at,
+    point: point(s.visit.client.latitude, s.visit.client.longitude) ?? fallback,
+  })
+  return {
+    first: end(first, first.checkinAt, point(first.checkinLat, first.checkinLng)),
+    last: end(last, leftAt(last), point(last.checkoutLat, last.checkoutLng) ?? point(last.checkinLat, last.checkinLng)),
+  }
+}
+
+/** Ida da casa até o primeiro cliente e volta do último até a casa, pela rota. null: sem casa marcada ou sem atendimento. */
+async function homeLegs(day: GpsDay) {
+  const home = point(day.promotor.addressLat, day.promotor.addressLng)
+  const ends = dayEnds(day)
+  if (!home || !ends?.first.point || !ends.last.point) return null
+  const [toFirst, toHome] = await legDistances([
+    [home, ends.first.point],
+    [ends.last.point, home],
+  ])
+  return { home, toFirstMeters: toFirst!.meters, toHomeMeters: toHome!.meters }
+}
 
 /**
  * Os trechos do dia prontos para a conta: em cada um, os pedaços fora do almoço com os pontos já limpos (sem GPS falso,
@@ -264,13 +303,25 @@ export async function computeDayGpsKm(workDayId: string): Promise<'gravado' | 'a
     // O trecho que cruzou o almoço sempre ganha o número, nem que seja zero
     if (tracks.length > 0 || crossesLunch) results.push({ sessionId: to.id, meters: total, estimated })
   }
+  // Ida e volta de casa: com a casa que o cadastro tem agora (dias calculados antes de ela ser marcada ficam sem)
+  const home = await homeLegs(day)
 
   // O servidor de rotas caiu no meio da conta: pedaços teriam saído em linha reta sem aviso. Não grava, tenta depois.
   if (routingStatus().failures !== status.failures) return 'adiado'
   const mode = results.length === 0 ? null : !status.enabled ? 'linha_reta' : onRoads ? 'ruas' : 'misto'
   const saved = await prisma.$transaction(async (tx) => {
     // Só grava quem pegou o dia ainda sem cálculo (duas contas ao mesmo tempo não se sobrepõem)
-    const { count } = await tx.workDay.updateMany({ where: { id: day.id, gpsKmAt: null }, data: { gpsKmAt: new Date(), gpsKmMode: mode } })
+    const { count } = await tx.workDay.updateMany({
+      where: { id: day.id, gpsKmAt: null },
+      data: {
+        gpsKmAt: new Date(),
+        gpsKmMode: mode,
+        homeLat: home?.home.latitude ?? null,
+        homeLng: home?.home.longitude ?? null,
+        homeToFirstMeters: home?.toFirstMeters ?? null,
+        lastToHomeMeters: home?.toHomeMeters ?? null,
+      },
+    })
     if (count === 0) return false
     for (const r of results) await tx.visitSession.update({ where: { id: r.sessionId }, data: { gpsMeters: r.meters, gpsEstimatedMeters: r.estimated } })
     return true

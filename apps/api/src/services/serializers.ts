@@ -64,6 +64,29 @@ export function serializeUser(
   }
 }
 
+/** Endereço do promotor; null quando nada foi preenchido. Só o administrador recebe (é dado pessoal). */
+export function serializeAddress(
+  user: Pick<
+    User,
+    'addressZip' | 'addressStreet' | 'addressNumber' | 'addressComplement' | 'addressDistrict' | 'addressCity' | 'addressState' | 'addressLat' | 'addressLng'
+  >,
+) {
+  const address = {
+    /** CEP só com os 8 dígitos */
+    zip: user.addressZip,
+    street: user.addressStreet,
+    number: user.addressNumber,
+    complement: user.addressComplement,
+    district: user.addressDistrict,
+    city: user.addressCity,
+    state: user.addressState,
+    /** Onde fica a casa no mapa: com ela, o km do dia soma a ida e a volta de casa */
+    latitude: user.addressLat,
+    longitude: user.addressLng,
+  }
+  return Object.values(address).some((v) => v != null && v !== '') ? address : null
+}
+
 type VisitWithRelations = Visit & {
   client: Client
   photos?: (Photo & { products?: { product: Product }[] })[]

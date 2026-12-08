@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { requireRole, type AuthUser } from '../../auth'
 import { isUniqueViolation, prisma, Prisma, Role, TaskRecurrence, VisitModule } from '../../db'
-import { cityKey, zCity, zUf } from '../../lib/cities'
+import { cityKey, UFS, zCity, zUf } from '../../lib/cities'
 import { fromDbDate, toDbDate, todayIn } from '../../lib/dates'
 import { badRequest, conflict, notFound } from '../../lib/errors'
 import { parse, zDate, zId, zIdParam, zLat, zLng, zPage, zQueryBool } from '../../lib/validate'
@@ -16,7 +16,7 @@ import { distanceMatrix } from '../../services/routing'
 import { listScheduled, SCHEDULE_DAYS_AHEAD } from '../../services/scheduled-visits'
 import { DEFAULT_MODULES, zModules } from '../../services/visit-structure'
 import { areaWhere, assertAdmin, clientScope, inAreas, loadAreas, promotorScope } from '../../services/scope'
-import { serializeClient, serializeUser } from '../../services/serializers'
+import { serializeAddress, serializeClient, serializeUser } from '../../services/serializers'
 import { photoTypeLabels } from '../../services/settings'
 import { lockPromotorDay, planRouteDay, syncTodayWithRoute } from '../../services/workdays'
 
@@ -31,6 +31,15 @@ const userSelect = {
   supervisorId: true,
   createdAt: true,
   areas: { select: { state: true, city: true }, orderBy: [{ state: 'asc' }, { city: 'asc' }] },
+  addressZip: true,
+  addressStreet: true,
+  addressNumber: true,
+  addressComplement: true,
+  addressDistrict: true,
+  addressCity: true,
+  addressState: true,
+  addressLat: true,
+  addressLng: true,
 } satisfies Prisma.UserSelect
 
 const zLogin = z
@@ -42,6 +51,59 @@ const zLogin = z
 /** Cidade atendida; sem cidade = a UF inteira. */
 const zArea = z.object({ state: zUf, city: zCity.nullish() })
 
+/** Texto opcional do endereço: sem espaços sobrando; vazio vira null. */
+const zAddressText = (max: number) =>
+  z
+    .string()
+    .transform((v) => v.replace(/\s+/g, ' ').trim())
+    .pipe(z.string().max(max))
+    .transform((v) => v || null)
+    .nullish()
+
+/**
+ * Endereço do promotor, tudo opcional. O CEP aceita pontuação e guarda só os dígitos. A latitude e a longitude são onde
+ * fica a casa no mapa (com ela, o km do dia soma a ida e a volta de casa).
+ */
+const zAddress = z
+  .object({
+    zip: z
+      .string()
+      .transform((v) => v.replace(/\D/g, ''))
+      .refine((v) => v === '' || v.length === 8, 'o CEP tem 8 dígitos')
+      .transform((v) => v || null)
+      .nullish(),
+    street: zAddressText(200),
+    number: zAddressText(20),
+    complement: zAddressText(120),
+    district: zAddressText(120),
+    city: zAddressText(120),
+    state: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .refine((v) => v === '' || (UFS as readonly string[]).includes(v), 'UF inválida')
+      .transform((v) => v || null)
+      .nullish(),
+    latitude: zLat.nullish(),
+    longitude: zLng.nullish(),
+  })
+  .refine((a) => (a.latitude == null) === (a.longitude == null), 'Informe a latitude e a longitude da casa juntas.')
+
+/** Colunas do endereço. Sem endereço (null) apaga todas, a casa no mapa junto. */
+function addressData(address: z.infer<typeof zAddress> | null | undefined) {
+  return {
+    addressZip: address?.zip ?? null,
+    addressStreet: address?.street ?? null,
+    addressNumber: address?.number ?? null,
+    addressComplement: address?.complement ?? null,
+    addressDistrict: address?.district ?? null,
+    addressCity: address?.city ?? null,
+    addressState: address?.state ?? null,
+    addressLat: address?.latitude ?? null,
+    addressLng: address?.longitude ?? null,
+  }
+}
+
 const userCreate = z.object({
   name: z.string().trim().min(2).max(120),
   login: zLogin,
@@ -51,6 +113,8 @@ const userCreate = z.object({
   phone: z.string().trim().max(30).nullish(),
   supervisorId: zId.nullish(),
   areas: z.array(zArea).max(200).optional(),
+  /** Só do promotor: nos outros perfis é ignorado. Na edição, mandar troca o endereço inteiro; null apaga */
+  address: zAddress.nullish(),
 })
 const userUpdate = userCreate.partial().extend({ active: z.boolean().optional() })
 
@@ -170,21 +234,28 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
       select: { ...userSelect, supervisor: { select: { id: true, name: true } } },
       orderBy: [{ role: 'asc' }, { name: 'asc' }],
     })
-    return users.map((u) => ({ ...serializeUser(u), supervisor: u.supervisor }))
+    // O endereço do promotor é dado pessoal: só o administrador (quem edita o cadastro) recebe
+    const isAdmin = req.user.role === 'ADMIN'
+    return users.map((u) => ({ ...serializeUser(u), supervisor: u.supervisor, ...(isAdmin ? { address: serializeAddress(u) } : {}) }))
   })
 
   app.post('/users', async (req) => {
     assertAdmin(req.user)
-    const { password, areas: input, ...body } = parse(userCreate, req.body)
+    const { password, areas: input, address, ...body } = parse(userCreate, req.body)
     await assertSupervisor(body.supervisorId)
     const areas = body.role === 'ADMIN' ? [] : normalizeAreas(input ?? [])
     assertAreas(body.role, areas)
     try {
       const user = await prisma.user.create({
-        data: { ...body, passwordHash: await bcrypt.hash(password, 10), areas: { create: areas } },
+        data: {
+          ...body,
+          ...(body.role === 'PROMOTOR' ? addressData(address) : {}),
+          passwordHash: await bcrypt.hash(password, 10),
+          areas: { create: areas },
+        },
         select: userSelect,
       })
-      return serializeUser(user)
+      return { ...serializeUser(user), address: serializeAddress(user) }
     } catch (e) {
       if (isUniqueViolation(e)) throw conflict('Já existe um usuário com este login.')
       throw e
@@ -198,7 +269,7 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
     await assertSupervisor(body.supervisorId)
     const current = await prisma.user.findUnique({ where: { id }, select: { role: true, areas: { select: { state: true, city: true } } } })
     if (!current) throw notFound('Usuário')
-    const { password, areas: input, ...data } = body
+    const { password, areas: input, address, ...data } = body
     const role = data.role ?? current.role
     const areas = role === 'ADMIN' ? [] : input ? normalizeAreas(input) : current.areas
     assertAreas(role, areas)
@@ -209,10 +280,12 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
           ...data,
           ...(password ? { passwordHash: await bcrypt.hash(password, 10) } : {}),
           ...(input || role === 'ADMIN' ? { areas: { deleteMany: {}, create: areas } } : {}),
+          // Sem mandar o endereço, o promotor fica com o atual; quem deixa de ser promotor perde o endereço
+          ...(role !== 'PROMOTOR' ? addressData(null) : address !== undefined ? addressData(address) : {}),
         },
         select: userSelect,
       })
-      return serializeUser(user)
+      return { ...serializeUser(user), address: serializeAddress(user) }
     } catch (e) {
       if (isUniqueViolation(e)) throw conflict('Já existe um usuário com este login.')
       throw e

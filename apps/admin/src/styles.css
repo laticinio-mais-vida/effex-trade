@@ -1017,9 +1017,67 @@ textarea.input {
 .btn-row.end {
   align-items: flex-end;
 }
-.map-list {
+/* Promotores e Clientes: cada bloco abre pelo título e, aberto, rola sozinho; os dois títulos ficam sempre à vista */
+.map-sections {
   flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.map-section {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+  border-bottom: 1px solid var(--divisoria);
+}
+.map-section.open {
+  flex: 0 1 auto;
+  min-height: 160px;
+}
+.map-section-head {
+  display: flex;
+  align-items: center;
+  gap: var(--esp-2);
+  width: 100%;
+  padding: var(--esp-3) var(--esp-4);
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--texto);
+  text-align: left;
+  cursor: pointer;
+}
+.map-section-head:hover {
+  background: var(--fundo);
+}
+.map-section-title {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.map-section-title .small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.map-section-body {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  border-top: 1px solid var(--divisoria);
+}
+.map-section-body > .map-item:last-child,
+.map-clients li:last-child {
+  border-bottom: none;
+}
+.map-clients {
+  padding: 0 var(--esp-4);
+}
+.map-empty {
+  margin: 0;
+  padding: var(--esp-3) var(--esp-4);
 }
 .map-item {
   display: grid;
@@ -1046,12 +1104,6 @@ textarea.input {
   justify-content: space-between;
   align-items: baseline;
   gap: var(--esp-2);
-}
-.map-detail {
-  padding: var(--esp-3) var(--esp-4);
-}
-.map-detail h3 {
-  margin-bottom: var(--esp-2);
 }
 .map-canvas {
   position: relative;
@@ -1215,6 +1267,22 @@ textarea.input {
 }
 .legend .line.dashed {
   border-top-style: dashed;
+}
+/* Ida e volta de casa (pela rota, não pelo GPS) */
+.legend .line.dotted {
+  border-top-style: dotted;
+}
+/* Casa do promotor na legenda, menor que o pino do mapa */
+.legend .pin.marinho {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  margin-right: var(--esp-2);
+  vertical-align: -4px;
+}
+.legend .pin.marinho svg {
+  width: 10px;
+  height: 10px;
 }
 .dot.bruto {
   background: var(--neutro);
