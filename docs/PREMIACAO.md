@@ -1,6 +1,6 @@
 # Premiação dos promotores: apêndice da feature
 
-Branch: `feature/premiacao`. Atualizado em 07/12/2026.
+Branch: `feature/premiacao`. Atualizado em 08/12/2026.
 
 Este arquivo existe para retomar o trabalho numa sessão nova. Para começar, basta colar:
 
@@ -28,7 +28,7 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 | O promotor vê a decisão? | **Não.** Ele só vê o status das fotos, como já acontece hoje. |
 | Trava no app | Se um cliente de dia anterior ficar sem justificativa, o app do promotor trava inteiro até ele justificar. A trava também vale no servidor. Não existe recusa automática. Tem o botão "justificar o dia inteiro". A trava só vale a partir do lançamento. |
 | Fechar o mês | Só depois de tudo avaliado. O fechamento grava uma foto dos números e exporta uma planilha. A premiação é paga no início do mês seguinte, referente ao mês anterior completo. |
-| Justificativas antigas | As anteriores ao lançamento também entram na lista de avaliação, mas não travam o app. |
+| Justificativas antigas | **Só entram na avaliação as de 01/12/2026 em diante.** Os meses anteriores já foram fechados fora do sistema: as justificativas deles não aparecem na lista, não entram no contador e não podem ser decididas. Também não travam o app (a trava vale só a partir do lançamento). A data fica na configuração `justificationReviewFrom`, gravada por migração. |
 | Aba Premiação | Só para o admin. Faixas editáveis. Permite tirar um promotor da média do supervisor. |
 | Cards do promotor | Aparecem na tela inicial e contam até ontem. Valor real, já com as recusas, mostrado só como total ("N visitas fora da conta"), sem apontar quais justificativas e sem contar as aguardando avaliação. Fotos: mesma regra do fechamento (aprovadas ÷ avaliadas), com "X aguardando avaliação" no detalhe. |
 | Descartado ou para o futuro | Motivos aceitos automaticamente (futuro). Afastamento do promotor (descartado). |
@@ -121,7 +121,7 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 **No painel (admin)**
 - Página `/premiacao` (menu Operação, escondida do supervisor): seletor de mês (começa no mês anterior), totais, tabela por promotor, editor de faixas, Fechar mês, Reabrir mês e Exportar planilha.
 
-### Etapa 4: cards na tela inicial do promotor. ✅ Feita (falta teste no celular)
+### Etapa 4: cards na tela inicial do promotor. ✅ Feita (commit 49e9e0d, testada no celular)
 
 **Decisões (07/12/2026)**
 - Roteiro no card: só o percentual final e "N visitas fora da conta" (recusadas + não feitos somados). Não aponta quais justificativas e não mostra as aguardando avaliação.
@@ -132,7 +132,7 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 **Testes**
 - `npm run smoke` passou por completo, com 5 verificações novas dos cards (bate com o painel, faixas editadas, não revela decisão, supervisor sem acesso) e as de fotos ajustadas à regra nova.
 - A checagem de tipos passou na API, no app e no painel.
-- **Pendente:** ver os cards no celular (Expo Go). Para ter dados do mês corrente: `npm run simular-premiacao -- --mes AAAA-MM` (agora aceita o mês corrente, só até ontem; `--limpar` apaga).
+- Testada no celular (Expo Go) em 08/12/2026. Para ter dados do mês corrente: `npm run simular-premiacao -- --mes AAAA-MM` (agora aceita o mês corrente, só até ontem; `--limpar` apaga).
 
 **Na API**
 - `src/services/premiacao.ts`: fotos = aprovadas ÷ avaliadas (campo novo `photos.evaluated`); `computeMonth` aceita filtro por promotor; `promotorPremiacaoView` monta o card.
@@ -144,6 +144,19 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 - `app/promotor/(tabs)/index.tsx`: carrega junto do dia e atualiza no puxar para recarregar. Se a rota falhar, os cards não aparecem.
 
 **Publicação:** a rota é nova e o app antigo a ignora; os cards só aparecem na versão nova do app.
+
+### Corte da avaliação em 01/12/2026. ✅ Feito (commit dbb5c7f)
+
+- Migração `20261208120000_avaliacao_a_partir_de_dezembro`: grava `justificationReviewFrom` = `2026-12-01`. A data é fixa de propósito: se a publicação escorregar para janeiro, dezembro (mês pago no início de janeiro) continua entrando.
+- `services/justification-reviews.ts`: a lista, o contador de pendentes e a decisão em lote ignoram visitas anteriores à data. Sem a chave, vale tudo (é o caso do banco local, porque o seed apaga as configurações).
+- O smoke ganhou 4 verificações (somem da lista e do contador, 403 ao decidir, voltam sem a chave). Total: 378 ok.
+- A premiação por mês não mudou: meses anteriores a dezembro continuam calculáveis no painel com o que existir no banco.
+
+## Teste geral da branch (08/12/2026)
+
+- `npm run smoke` completo: 378 ok. Migrações aplicadas do zero num banco vazio, sem diferença para o schema. Checagem de tipos na API, no app e no painel, e build do painel.
+- Atenção ao publicar: (1) a data da trava é o dia em que a migração rodar na VPS, e quem estiver com app antigo e tiver cliente de dia anterior sem justificativa fica sem agir, então publique a versão nova do app antes ou junto; (2) a migração não foi testada contra os dados reais da VPS; (3) o `npm audit` da API aponta 13 vulnerabilidades de dependências (1 crítica, 5 altas), que parecem anteriores à branch e não foram investigadas.
+- Dica do smoke: o login tem limite de tentativas, então rodar duas vezes seguidas dá `MUITAS_TENTATIVAS`. Espere 1 minuto e rode `npm run db:seed` antes de cada rodada, porque o smoke altera os dados.
 
 ## Regras de trabalho
 
