@@ -25,9 +25,15 @@ export const MAX_DECIDE_AT_ONCE = 200
  */
 export const REVIEW_FROM_KEY = 'justificationReviewFrom'
 
-async function reviewFrom(): Promise<Prisma.VisitWhereInput | null> {
+/** Data de início da avaliação ("AAAA-MM-DD"), ou null quando não há corte. */
+export async function reviewFromDate(): Promise<string | null> {
   const value = (await prisma.setting.findUnique({ where: { key: REVIEW_FROM_KEY } }))?.value
-  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? { date: { gte: toDbDate(value) } } : null
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null
+}
+
+async function reviewFrom(): Promise<Prisma.VisitWhereInput | null> {
+  const from = await reviewFromDate()
+  return from ? { date: { gte: toDbDate(from) } } : null
 }
 
 const zMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'use o formato AAAA-MM')

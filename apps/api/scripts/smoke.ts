@@ -1586,6 +1586,12 @@ console.log('Premiação (cálculo, faixas editáveis, fechamento e planilha)')
   await photo([{ by: 'vend', status: 'APROVADA' }])
   await photo([{ by: 'vend', status: 'APROVADA' }])
   await photo([]) // ninguém avaliou: ainda não pesa na conta
+  // Só as fotos de depois são avaliadas: as de outros tipos não entram na conta, avaliadas ou não
+  const otherType = (type: 'ANTES' | 'FACHADA') => prisma.photo.create({ data: { visitId: vDone1.id, type, path: 'smoke/premiacao.png', takenAt: new Date('2020-03-10T14:00:00Z') } })
+  const antesAvaliada = await otherType('ANTES')
+  await prisma.photoAudit.create({ data: { photoId: antesAvaliada.id, auditorId: adminUser.id, status: 'REPROVADA' } })
+  const antesPendente = await otherType('ANTES')
+  const fachada = await otherType('FACHADA')
 
   const rowOf = (r: { data: any }) => (r.data.rows as any[]).find((x) => x.promotor.id === p2Id)
 
@@ -1603,10 +1609,32 @@ console.log('Premiação (cálculo, faixas editáveis, fechamento e planilha)')
   r = await call(admin, 'GET', `/admin/premiacao?month=${month}`)
   let row = rowOf(r)
   check('fotos: vale o nível mais alto de quem avaliou', r.status === 200 && row?.photos.total === 8 && row.photos.approved === 5 && row.photos.unevaluated === 1 && row.photos.evaluated === 7, row?.photos)
+  check('fotos: só as de depois entram (antes e fachada ficam de fora)', row?.photos.total === 8, row?.photos)
+  {
+    const q = `from=2020-03-10&to=2020-03-10&pageSize=200`
+    const ids = (x: { data: any }) => (x.data.items as any[]).map((p) => p.id)
+    const pendRes = await call(admin, 'GET', `/admin/photos?status=pendentes&promotorId=${p2Id}&${q}`)
+    const pend = ids(pendRes)
+    const all = ids(await call(admin, 'GET', `/admin/photos?status=todas&promotorId=${p2Id}&${q}`))
+    check('painel: pendentes só com fotos de depois', pend.length === 7 && (pendRes.data.items as any[]).every((p) => p.type === 'DEPOIS'), pend.length)
+    check('painel: "todas" continua mostrando antes e fachada', all.includes(antesPendente.id) && all.includes(fachada.id) && all.includes(antesAvaliada.id), all.length)
+    const appPend = ids(await call(admin, 'GET', `/audit/photos?status=pendentes&${q}`))
+    const appAll = ids(await call(admin, 'GET', `/audit/photos?status=todas&${q}`))
+    const vendAudit = await prisma.photoAudit.create({ data: { photoId: fachada.id, auditorId: vendUser.id, status: 'REPROVADA', justification: 'Fachada escura' } })
+    const vPend = ids(await call(supervisor, 'GET', `/supervisor/vendor-audits?state=pendentes&vendedorId=${vendUser.id}`))
+    const vAll = ids(await call(supervisor, 'GET', `/supervisor/vendor-audits?state=todas&vendedorId=${vendUser.id}&pageSize=200`))
+    check('conferência do supervisor: auditoria de foto que não é de depois não fica pendente', !vPend.includes(vendAudit.id) && vAll.includes(vendAudit.id), { vPend: vPend.length, vAll: vAll.length })
+    check('app: pendentes sem antes e fachada, "todas" com elas', !appPend.includes(antesPendente.id) && !appPend.includes(fachada.id) && appAll.includes(antesPendente.id) && appAll.includes(fachada.id), { appPend: appPend.length, appAll: appAll.length })
+  }
   check('roteiro: total, recusadas e não feitos', row?.route.total === 4 && row.route.done === 2 && row.route.awaiting === 1 && row.route.notDone === 1 && row.route.refused === 0, row?.route)
   check('justificativa pendente ainda não desconta (aderência 75%)', row?.route.pct === 75, row?.route.pct)
   check('abaixo da menor faixa: R$ 0', row?.photos.prize === 0 && row.route.prize === 0 && row.total === 0, row)
   check('traz as justificativas pendentes do mês', r.data.pendingJustifications === 1 && r.data.status === 'ABERTO', r.data.pendingJustifications)
+  // Justificativa anterior ao início da avaliação não aparece na lista, então não pode bloquear o fechamento do mês
+  await prisma.setting.upsert({ where: { key: 'justificationReviewFrom' }, create: { key: 'justificationReviewFrom', value: '2020-04-01' }, update: { value: '2020-04-01' } })
+  r = await call(admin, 'GET', `/admin/premiacao?month=${month}`)
+  check('justificativa anterior ao corte não bloqueia o fechamento nem conta como aguardando', r.data.pendingJustifications === 0 && rowOf(r)?.route.awaiting === 0, { pending: r.data.pendingJustifications, row: rowOf(r)?.route })
+  await prisma.setting.delete({ where: { key: 'justificationReviewFrom' } })
 
   r = await call(admin, 'PUT', '/admin/premiacao/config', { fotos: [{ min: 50, value: 70 }, { min: 90, value: 100 }], roteiro: [{ min: 60, value: 40 }] })
   check('admin edita as faixas', r.status === 200, r.data)

@@ -5,7 +5,7 @@ import { PhotoType, prisma, Prisma } from '../db'
 import { addDays, fromDbDate, toDbDate, todayIn } from '../lib/dates'
 import { notFound } from '../lib/errors'
 import { parse, zDate, zId, zIdParam, zList, zPage } from '../lib/validate'
-import { auditBodySchema, saveAudit } from '../services/photo-audits'
+import { auditBodySchema, photoToEvaluate, saveAudit } from '../services/photo-audits'
 import { photoScope } from '../services/scope'
 import { serializePhoto } from '../services/serializers'
 
@@ -60,7 +60,7 @@ async function auditWhere(user: AuthUser, q: z.infer<typeof listQuery>): Promise
       q.clientId?.length ? { visit: { clientId: { in: q.clientId } } } : {},
       q.promotorId?.length ? { visit: { promotorId: { in: q.promotorId } } } : {},
       q.type?.length ? { type: { in: q.type } } : {},
-      q.status === 'pendentes' ? { audits: { none: { auditorId: user.sub } } } : {},
+      q.status === 'pendentes' ? { ...photoToEvaluate, audits: { none: { auditorId: user.sub } } } : {},
       q.status === 'auditadas' ? { audits: { some: { auditorId: user.sub } } } : {},
     ],
   }

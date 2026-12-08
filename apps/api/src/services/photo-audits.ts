@@ -1,6 +1,12 @@
 import { z } from 'zod'
-import { AuditStatus, prisma } from '../db'
+import { AuditStatus, prisma, type Prisma } from '../db'
 import { conflict } from '../lib/errors'
+
+/**
+ * Só as fotos de depois precisam ser avaliadas (08/12/2026): são as únicas que entram na premiação e nas filas de
+ * pendentes (app, painel e contadores). As de outros tipos continuam visíveis em "avaliadas" e "todas".
+ */
+export const photoToEvaluate = { type: 'DEPOIS' } satisfies Prisma.PhotoWhereInput
 
 /** Aprovar ou reprovar uma foto: a reprovação exige justificativa (app do vendedor, do supervisor e painel). */
 export const auditBodySchema = z

@@ -11,7 +11,7 @@ import { requestInclude, serializeRequest } from '../../services/permissions'
 import { pendingContestsCount } from '../../services/contests'
 import { pendingJustificationsCount } from '../../services/justification-reviews'
 import { kmDay } from '../../services/km-day'
-import { auditBodySchema, saveAudit } from '../../services/photo-audits'
+import { auditBodySchema, photoToEvaluate, saveAudit } from '../../services/photo-audits'
 import { visitReport } from '../../services/reports'
 import { rangeFromQuery, timeReportRange, timeScopeFor } from '../../services/time-report'
 import { acknowledgeFlag } from '../../services/time-flags'
@@ -141,7 +141,7 @@ export async function adminOperacaoRoutes(app: FastifyInstance) {
       prisma.permissionRequest.count({ where: { status: 'PENDENTE', date: toDbDate(today), promotorId: { in: ids } } }),
       prisma.photo.count({ where: { visit: { date: toDbDate(today), promotorId: { in: ids } } } }),
       // Fotos da semana que quem está no painel ainda não aprovou nem reprovou
-      prisma.photo.count({ where: { audits: { none: { auditorId: req.user.sub } }, visit: { date: { gte: toDbDate(addDays(today, -7)) }, promotorId: { in: ids } } } }),
+      prisma.photo.count({ where: { ...photoToEvaluate, audits: { none: { auditorId: req.user.sub } }, visit: { date: { gte: toDbDate(addDays(today, -7)) }, promotorId: { in: ids } } } }),
       prisma.locationPing.groupBy({ by: ['promotorId'], where: { promotorId: { in: ids }, recordedAt: { gte: new Date(Date.now() - 15 * 60_000) } } }),
       pendingContestsCount(req.user),
       pendingJustificationsCount(req.user),
@@ -293,7 +293,7 @@ export async function adminOperacaoRoutes(app: FastifyInstance) {
     const where: Prisma.PhotoWhereInput = {
       visit: { date: { gte: toDbDate(from), lte: toDbDate(to) }, promotorId: { in: ids }, ...(q.clientId ? { clientId: q.clientId } : {}) },
       ...(q.type ? { type: q.type } : {}),
-      ...(q.status === 'pendentes' ? { audits: { none: { auditorId: me } } } : q.status === 'auditadas' ? { audits: { some: { auditorId: me } } } : {}),
+      ...(q.status === 'pendentes' ? { ...photoToEvaluate, audits: { none: { auditorId: me } } } : q.status === 'auditadas' ? { audits: { some: { auditorId: me } } } : {}),
     }
     const [total, photos] = await Promise.all([
       prisma.photo.count({ where }),

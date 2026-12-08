@@ -19,7 +19,7 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 
 | Assunto | Decisão |
 |---|---|
-| Fotos (regra oficial) | Aprovadas ÷ **fotos avaliadas** do mês. Foto sem avaliação ainda não pesa (mudou em 07/12/2026; meses já fechados ficam como estão). |
+| Fotos (regra oficial) | Só as fotos **de depois**: aprovadas ÷ **avaliadas** do mês. Foto sem avaliação ainda não pesa (mudou em 07/12/2026). Os outros tipos não entram (mudou em 08/12/2026). Meses já fechados ficam como estão. |
 | Roteiro (aderência) | (total − justificativas Recusadas − não feitos) ÷ total |
 | Tempos e desvios | Fora da premiação por enquanto. Talvez entrem no futuro. |
 | Avaliação de justificativa | **Aceita** não desconta; **Recusada** desconta. |
@@ -103,7 +103,7 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 **Regras decididas nesta etapa**
 - **Supervisor fica de fora por enquanto** (fórmula, tabela e "tirar da média"). Entra no futuro.
 - **Faixas editáveis no painel**, valendo "a partir de" (≥). Padrão da imagem da campanha: fotos 80% = R$50, 90% = R$100, 100% = R$150; roteiro 90% = R$50, 95% = R$100, 100% = R$150. Abaixo da menor faixa, R$0. Ficam em `Setting` (`premiacaoConfig`).
-- **Foto aprovada pela hierarquia:** vale a decisão do nível mais alto que avaliou (administrador, depois supervisor, depois vendedor). A auditoria do vendedor que o supervisor conferiu como incorreta conta ao contrário. Dois do mesmo nível: qualquer reprovação reprova. Sem avaliação: ainda não pesa na conta (ver regra de fotos acima). Todos os tipos de foto entram (inclusive atividade extra).
+- **Foto aprovada pela hierarquia:** vale a decisão do nível mais alto que avaliou (administrador, depois supervisor, depois vendedor). A auditoria do vendedor que o supervisor conferiu como incorreta conta ao contrário. Dois do mesmo nível: qualquer reprovação reprova. Sem avaliação: ainda não pesa na conta (ver regra de fotos acima). ~~Todos os tipos de foto entram~~: desde 08/12/2026 só as fotos de depois entram (ver correções de 08/12).
 - **Roteiro:** (visitas − justificativas Recusadas − não feitos) ÷ visitas. Visita "em atendimento" num dia que já passou conta como não feita. Justificativa pendente ainda não desconta.
 - **Mês corrente** é contado só até ontem. Só dá para fechar um mês que já terminou e sem justificativa pendente. Fotos sem avaliação não impedem o fechamento (ainda não pesam na conta).
 - **Fechar** grava uma foto (snapshot) dos números e das faixas e coloca o mês em `premiacaoClosedMonths`. O mês fechado é lido da foto e não muda mais. **Reabrir** é só do admin e registra quem e quando.
@@ -151,6 +151,14 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 - `services/justification-reviews.ts`: a lista, o contador de pendentes e a decisão em lote ignoram visitas anteriores à data. Sem a chave, vale tudo (é o caso do banco local, porque o seed apaga as configurações).
 - O smoke ganhou 4 verificações (somem da lista e do contador, 403 ao decidir, voltam sem a chave). Total: 378 ok.
 - A premiação por mês não mudou: meses anteriores a dezembro continuam calculáveis no painel com o que existir no banco.
+
+### Correções de 08/12/2026 (commitadas, **ainda não publicadas**)
+
+- **Fechar mês bloqueado por justificativa invisível:** novembro tinha 9 justificativas sem avaliação que o corte de 01/12 esconde da lista, e elas bloqueavam o fechamento. Agora justificativa anterior ao corte não bloqueia e não conta como "aguardando" (fica neutra, não desconta). `computeMonth` usa `reviewFromDate()`.
+- **Botão "Avaliar agora"** da aba Premiação abre `/justificativas?month=AAAA-MM`, e a página lê o mês da URL.
+- **Trava desde 01/12:** migração `20261208130000_trava_desde_dezembro` muda `justificationLockFrom` de 2026-12-08 para 2026-12-01 (só se ainda for 08/12). Em produção, 80 clientes não feitos de 1 a 7/12 passam a travar o app dos promotores **na hora da publicação**.
+- **Só as fotos de depois são avaliadas:** são as únicas que contam na premiação (painel, fechamento, planilha e card do promotor) e as únicas que aparecem como pendentes: na aba Avaliar do app (vendedor e supervisor) e no contador dela, na página Fotos do painel com o filtro "pendentes", no contador da tela Hoje e na conferência das auditorias dos vendedores (lista "pendentes" e contador). Nas listas "avaliadas"/"conferidas" e "todas", os outros tipos (fachada, antes, ruptura, vencimento, atividade extra) continuam aparecendo para consulta e ainda podem ser avaliados. A regra fica em `photoToEvaluate` (`services/photo-audits.ts`). Só a API mudou: o app não precisa de versão nova (o filtro "Tipo" do app ainda oferece os outros tipos, que vêm vazios em "pendentes"). Meses fechados não mudam (leem a foto gravada). O smoke ganhou 5 verificações na seção Premiação.
+- **Publicar na manhã de 09/12/2026** (combinado com o usuário), antes do expediente, para os promotores receberem a atualização ao abrir o app: `deploy\publicar.ps1` (API, painel e migração) e depois `deploy\atualizar-app.ps1`. O app não mudou nesta correção, então a atualização do app não é necessária, só a da API e do painel.
 
 ## Teste geral da branch (08/12/2026)
 

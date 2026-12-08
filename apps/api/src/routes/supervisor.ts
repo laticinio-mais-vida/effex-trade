@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { requireRole, type AuthUser } from '../auth'
 import { prisma, Prisma, RequestStatus, ReviewVerdict } from '../db'
+import { photoToEvaluate } from '../services/photo-audits'
 import { addDays, fromDbDate, localDayRange, toDbDate, todayIn } from '../lib/dates'
 import { conflict, forbidden, notFound } from '../lib/errors'
 import { parse, zDate, zId, zIdParam, zPage } from '../lib/validate'
@@ -61,7 +62,7 @@ export async function supervisorRoutes(app: FastifyInstance) {
     await checkLunchAlerts()
     const [pendingRequests, pendingVendorAudits, openAlerts, pendingContests, pendingTimes, pendingJustifications] = await Promise.all([
       prisma.permissionRequest.count({ where: { status: 'PENDENTE', date: toDbDate(todayIn()), promotor: promotorScope(req.user) } }),
-      prisma.photoAudit.count({ where: { review: null, auditor: vendedorScope(req.user) } }),
+      prisma.photoAudit.count({ where: { review: null, photo: photoToEvaluate, auditor: vendedorScope(req.user) } }),
       prisma.alert.count({ where: { acknowledgedAt: null, promotor: promotorScope(req.user) } }),
       pendingContestsCount(req.user),
       pendingTimeFlags(req.user),
@@ -302,7 +303,7 @@ export async function supervisorRoutes(app: FastifyInstance) {
     const where: Prisma.PhotoAuditWhereInput = {
       auditor: { ...vendedorScope(req.user), ...(q.vendedorId ? { id: q.vendedorId } : {}) },
       createdAt: { gte: localDayRange(from).start, lt: localDayRange(to).end },
-      ...(q.state === 'pendentes' ? { review: null } : q.state === 'conferidas' ? { review: { isNot: null } } : {}),
+      ...(q.state === 'pendentes' ? { review: null, photo: photoToEvaluate } : q.state === 'conferidas' ? { review: { isNot: null } } : {}),
     }
     const [total, audits] = await Promise.all([
       prisma.photoAudit.count({ where }),

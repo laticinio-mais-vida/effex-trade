@@ -180,7 +180,7 @@ export function PremiacaoPage() {
       <PageHead
         title="Premiação"
         description="Quanto cada promotor ganhou no mês, por fotos aprovadas e roteiro executado."
-        help="Fotos: aprovadas ÷ todas as fotos do mês; a foto sem avaliação conta como não aprovada, e vale a decisão de quem avaliou no nível mais alto (administrador, depois supervisor, depois vendedor). Roteiro: (visitas − justificativas recusadas − visitas não feitas) ÷ visitas; justificativa aceita não desconta. Cada critério paga pela faixa que o promotor alcançou, e as faixas são editáveis. O mês corrente é contado até ontem. Para fechar o mês é preciso que ele tenha terminado e que todas as justificativas dele estejam avaliadas. Fechar grava os números e trava as decisões do mês; você pode reabrir se precisar corrigir."
+        help="Fotos: aprovadas ÷ fotos avaliadas do mês (a foto sem avaliação ainda não pesa), e vale a decisão de quem avaliou no nível mais alto (administrador, depois supervisor, depois vendedor). Roteiro: (visitas − justificativas recusadas − visitas não feitas) ÷ visitas; justificativa aceita não desconta. Cada critério paga pela faixa que o promotor alcançou, e as faixas são editáveis. O mês corrente é contado até ontem. Para fechar o mês é preciso que ele tenha terminado e que todas as justificativas dele estejam avaliadas. Fechar grava os números e trava as decisões do mês; você pode reabrir se precisar corrigir."
         actions={
           <>
             <button className="btn" onClick={() => setTiers(true)} disabled={!data}>
@@ -224,7 +224,7 @@ export function PremiacaoPage() {
               <div className="kpi-label">Justificativas aguardando</div>
               <div className="kpi-valor num">{closed ? 0 : data.pendingJustifications}</div>
               {!closed && data.pendingJustifications > 0 && (
-                <NavLink to="/justificativas" className="btn primary">
+                <NavLink to={`/justificativas?month=${month}`} className="btn primary">
                   Avaliar agora
                 </NavLink>
               )}

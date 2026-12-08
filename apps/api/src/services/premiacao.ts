@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import { prisma, Prisma } from '../db'
+import { photoToEvaluate } from './photo-audits'
 import { addDays, fromDbDate, toDbDate, todayIn } from '../lib/dates'
 import { badRequest, conflict, notFound } from '../lib/errors'
-import { CLOSED_MONTHS_KEY, closedMonths, monthRange } from './justification-reviews'
+import { CLOSED_MONTHS_KEY, closedMonths, monthRange, reviewFromDate } from './justification-reviews'
 
 /**
  * Premiação mensal dos promotores (substitui a planilha PROMOTORIA.xlsm). Dois critérios, cada um com faixas editáveis:
@@ -153,10 +154,10 @@ export async function computeMonth(month: string, configOverride?: PremiacaoConf
   const [visits, photos] = await Promise.all([
     prisma.visit.findMany({
       where: { date: dateWhere, status: { not: 'CANCELADA' }, promotor: who },
-      select: { promotorId: true, status: true, justificationReview: { select: { decision: true } } },
+      select: { promotorId: true, date: true, status: true, justificationReview: { select: { decision: true } } },
     }),
     prisma.photo.findMany({
-      where: { visit: { date: dateWhere, status: { not: 'CANCELADA' }, promotor: who } },
+      where: { ...photoToEvaluate, visit: { date: dateWhere, status: { not: 'CANCELADA' }, promotor: who } },
       select: { visit: { select: { promotorId: true } }, audits: { select: { status: true, auditor: { select: { role: true } }, review: { select: { verdict: true } } } } },
     }),
   ])
@@ -170,6 +171,9 @@ export async function computeMonth(month: string, configOverride?: PremiacaoConf
     return a
   }
 
+  // Justificativa anterior ao início da avaliação (corte) nem aparece na lista para ser avaliada: não pode bloquear o
+  // fechamento do mês. Sem decisão, ela fica neutra (não desconta), como uma aceita.
+  const evaluableFrom = await reviewFromDate()
   let pendingJustifications = 0
   for (const v of visits) {
     const r = get(v.promotorId).route
@@ -180,7 +184,7 @@ export async function computeMonth(month: string, configOverride?: PremiacaoConf
       const decision = v.justificationReview?.decision
       if (decision === 'ACEITA') r.accepted++
       else if (decision === 'RECUSADA') r.refused++
-      else {
+      else if (!evaluableFrom || fromDbDate(v.date) >= evaluableFrom) {
         r.awaiting++
         pendingJustifications++
       }

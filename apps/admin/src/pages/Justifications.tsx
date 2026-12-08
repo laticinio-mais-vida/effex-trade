@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { fmtDate, fmtDateTime } from '../format'
 import type { JustificationList } from '../types'
@@ -14,7 +15,9 @@ const PAGE_SIZES = [25, 50, 100, 200]
 /** Avaliação das justificativas dos promotores (premiação): todas as equipes, com a decisão de cada uma. */
 export function JustificationsPage() {
   const [state, setState] = useState<State>('pendentes')
-  const [month, setMonth] = useState('')
+  // O link da aba Premiação abre a lista já no mês que está bloqueando o fechamento (?month=AAAA-MM)
+  const [params] = useSearchParams()
+  const [month, setMonth] = useState(() => (/^\d{4}-\d{2}$/.test(params.get('month') ?? '') ? params.get('month')! : ''))
   const [supervisorId, setSupervisorId] = useState('')
   const [promotorId, setPromotorId] = useState('')
   const [reasonId, setReasonId] = useState('')
