@@ -16,6 +16,8 @@ import {
 import { clientSearch, located } from '../services/clients'
 import { justifyFlag, processTimeEvents, promotorTimeView } from '../services/time-flags'
 import { contestBodySchema, createContest, listRejectedForPromotor } from '../services/contests'
+import { assertNoLateJustifications, countLateJustifications, justifyLate, listLateJustifications } from '../services/late-justifications'
+import { promotorPremiacaoView } from '../services/premiacao'
 import { clientScope } from '../services/scope'
 import { serializeClient } from '../services/serializers'
 import {
@@ -65,9 +67,34 @@ async function withTiming<T extends object>(promotorId: string, event: 'checkin'
 export async function promotorRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireRole('PROMOTOR'))
 
+  // Trava da justificativa: com cliente de dia anterior sem justificativa, nenhuma ação do promotor passa, só a
+  // própria justificativa (services/late-justifications.ts). Leituras continuam liberadas.
+  app.addHook('preHandler', async (req) => {
+    if (req.method === 'GET' || req.method === 'HEAD') return
+    if (req.routeOptions.url?.endsWith('/late-justifications')) return
+    await assertNoLateJustifications(req.user.sub)
+  })
+
   app.get('/day', async (req) => {
     const q = parse(z.object({ date: zDate.optional() }), req.query)
-    return getDayForPromotor(req.user.sub, q.date ?? todayIn())
+    const [day, lateJustifications] = await Promise.all([getDayForPromotor(req.user.sub, q.date ?? todayIn()), countLateJustifications(req.user.sub)])
+    /** Clientes de dias anteriores sem justificativa: maior que zero, o app trava até o promotor justificar */
+    return { ...day, lateJustifications }
+  })
+
+  /** Cards de premiação da tela inicial: só os números do próprio promotor, mês corrente até ontem. */
+  app.get('/premiacao', async (req) => promotorPremiacaoView(req.user.sub))
+
+  /** Clientes de dias anteriores que ficaram sem atendimento e sem justificativa, por dia. */
+  app.get('/late-justifications', async (req) => listLateJustifications(req.user.sub))
+
+  /** Justifica os clientes de dias anteriores (um a um, ou o dia inteiro com o mesmo motivo e texto). */
+  app.post('/late-justifications', async (req) => {
+    const body = parse(
+      z.object({ justifications: z.array(z.object({ visitId: zId, reasonId: zId, text: z.string().max(2000).optional() })).min(1).max(500) }),
+      req.body,
+    )
+    return justifyLate(req.user.sub, body.justifications)
   })
 
   // Não existe "iniciar roteiro": o roteiro começa na abertura do primeiro atendimento.

@@ -21,6 +21,8 @@ const between = (a: number, b: number) => a + Math.floor(rand() * (b - a + 1))
 
 async function clear() {
   await prisma.erpSync.deleteMany()
+  await prisma.justificationDiscard.deleteMany()
+  await prisma.premiacaoClosing.deleteMany()
   await prisma.photoContest.deleteMany()
   await prisma.auditReview.deleteMany()
   await prisma.photoAudit.deleteMany()
@@ -435,6 +437,9 @@ async function main() {
   }
 
   const today = todayIn()
+  // Trava da justificativa ligada a partir de hoje, como faz a migração trava_justificativa em produção: o histórico do
+  // seed (dias anteriores) não trava o promotor
+  await prisma.setting.create({ data: { key: 'justificationLockFrom', value: today } })
   const tasks = [
     await prisma.task.create({
       data: {

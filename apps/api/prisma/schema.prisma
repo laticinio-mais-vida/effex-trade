@@ -138,6 +138,9 @@ model User {
   routeSkipsCreated RouteSkip[]         @relation("RouteSkipCreator")
   contests          PhotoContest[]      @relation("ContestPromotor")
   contestsDecided   PhotoContest[]      @relation("ContestDecider")
+  justificationsDecided JustificationReview[] @relation("JustificationDecider")
+  premiacaoClosed       PremiacaoClosing[]    @relation("PremiacaoCloser")
+  premiacaoReopened     PremiacaoClosing[]    @relation("PremiacaoReopener")
   clientsGeofenceExempt Client[]        @relation("ClientGeofenceExempt")
   timeFlags             TimeFlag[]          @relation("TimeFlagPromotor")
   timeFlagsAcked        TimeFlag[]          @relation("TimeFlagAck")
@@ -430,6 +433,7 @@ model Visit {
   sessions        VisitSession[]
   scheduledVisit  ScheduledVisit?
   timeFlags       TimeFlag[]
+  justificationReview JustificationReview?
 
   @@index([date, promotorId])
   @@index([clientId, date])
@@ -836,4 +840,70 @@ model PushDevice {
   lastSeenAt DateTime @default(now())
 
   @@index([userId])
+}
+
+enum JustificationDecision {
+  ACEITA // não desconta da aderência
+  RECUSADA // desconta
+}
+
+/// Avaliação de uma justificativa do promotor (uma por visita justificada): o supervisor da equipe ou o administrador
+/// aceita ou recusa. A visita justificada sem avaliação está pendente. A decisão do administrador vale acima da do
+/// supervisor. Pode ser mudada até o mês ser fechado (premiação).
+model JustificationReview {
+  id          String                @id @default(cuid())
+  visitId     String                @unique
+  visit       Visit                 @relation(fields: [visitId], references: [id], onDelete: Cascade)
+  decision    JustificationDecision
+  note        String?
+  decidedById String
+  decidedBy   User                  @relation("JustificationDecider", fields: [decidedById], references: [id])
+  createdAt   DateTime              @default(now())
+  /// Última decisão (a data em que foi tomada ou mudada)
+  updatedAt   DateTime              @updatedAt
+
+  @@index([decidedById])
+}
+
+/// Registro interno (não aparece em nenhuma tela): justificativa apagada porque o promotor refez o cliente no mesmo dia.
+/// Guarda tudo o que foi apagado da visita e a decisão que ela tinha. Sem relações, para sobreviver à visita.
+model JustificationDiscard {
+  id               String    @id @default(cuid())
+  visitId          String
+  promotorId       String
+  clientId         String
+  /// Dia da visita
+  date             DateTime  @db.Date
+  reasonId         String?
+  reasonLabel      String?
+  text             String?
+  justifiedAt      DateTime?
+  justifyLat       Float?
+  justifyLng       Float?
+  /// Decisão que a justificativa tinha quando foi apagada (vazia se ainda não tinha sido avaliada)
+  decision         JustificationDecision?
+  decisionNote     String?
+  decidedById      String?
+  decidedAt        DateTime?
+  discardedAt      DateTime  @default(now())
+
+  @@index([visitId])
+  @@index([promotorId, date])
+}
+
+/// Fechamento mensal da premiação. Guarda uma foto (snapshot) de todos os números e das faixas do momento: o mês
+/// fechado é lido daqui e não muda mais. Fechado = existe linha do mês sem reopenedAt (reabrir guarda quem e quando).
+model PremiacaoClosing {
+  id           String    @id @default(cuid())
+  /// AAAA-MM
+  month        String
+  closedById   String
+  closedBy     User      @relation("PremiacaoCloser", fields: [closedById], references: [id])
+  closedAt     DateTime  @default(now())
+  snapshot     Json
+  reopenedById String?
+  reopenedBy   User?     @relation("PremiacaoReopener", fields: [reopenedById], references: [id])
+  reopenedAt   DateTime?
+
+  @@index([month])
 }

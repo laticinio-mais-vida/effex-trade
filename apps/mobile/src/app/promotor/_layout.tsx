@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { stackOptions } from '@/components/navigation'
 import { LoadingView } from '@/components/ui'
 import { DayProvider } from '@/features/promotor/DayContext'
+import { LateJustificationGate } from '@/features/promotor/LateJustificationGate'
 import { TimingPrompt } from '@/features/promotor/TimingPrompt'
 import { useAuth } from '@/lib/auth'
 import { ensureNotifications } from '@/lib/timing'
@@ -30,6 +31,8 @@ export default function PromotorLayout() {
         <Stack.Screen name="encerrar" options={{ title: 'Encerrar roteiro' }} />
       </Stack>
       <TimingPrompt />
+      {/* Cliente de dia anterior sem justificativa: tela cheia por cima de tudo, até o promotor justificar */}
+      <LateJustificationGate />
     </DayProvider>
   )
 }

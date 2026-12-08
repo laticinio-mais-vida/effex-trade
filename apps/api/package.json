@@ -18,7 +18,8 @@
     "testar-push": "tsx scripts/testar-push.ts",
     "postinstall": "prisma generate",
     "importar-historico": "tsx scripts/importar-historico.ts",
-    "simular-dia": "tsx scripts/simular-dia.ts"
+    "simular-dia": "tsx scripts/simular-dia.ts",
+    "simular-premiacao": "tsx scripts/simular-premiacao.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.3.1",

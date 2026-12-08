@@ -148,6 +148,8 @@ export type Dashboard = {
   photosUnreviewed: number
   /** Contestações de fotos esperando decisão */
   pendingContests: number
+  /** Justificativas dos promotores esperando avaliação */
+  pendingJustifications: number
   alerts: AlertItem[]
 }
 
@@ -623,4 +625,51 @@ export type TimeReport = {
   baseline: { from: string; to: string; observations: number } | null
   promotores: TimePromotorDay[]
   warnings: string[]
+}
+
+/** Justificativa de um promotor na lista de avaliação (supervisor e administrador). */
+export interface JustificationItem {
+  /** Id da visita justificada */
+  id: string
+  date: string
+  promotor: { id: string; name: string }
+  client: { id: string; name: string; city: string | null }
+  reason: { id: string; label: string } | null
+  text: string | null
+  justifiedAt: string | null
+  /** Justificada depois do dia da visita */
+  late: boolean
+  review: { decision: 'ACEITA' | 'RECUSADA'; note: string | null; decidedBy: { id: string; name: string; role: Role }; decidedAt: string } | null
+  locked: boolean
+}
+
+export interface JustificationList extends Paged<JustificationItem> {
+  reasons: { id: string; label: string }[]
+  promotores: { id: string; name: string; supervisorId: string | null }[]
+  supervisores: { id: string; name: string }[]
+}
+
+// ---------- Premiação (só administrador) ----------
+export type PremiacaoTier = { min: number; value: number }
+export type PremiacaoConfig = { fotos: PremiacaoTier[]; roteiro: PremiacaoTier[] }
+export type PremiacaoRow = {
+  promotor: { id: string; name: string; active: boolean }
+  supervisor: { id: string; name: string } | null
+  /** `evaluated` não existe nos meses fechados antes de 07/12/2026 (regra antiga: ÷ todas) */
+  photos: { total: number; evaluated?: number; approved: number; notApproved: number; unevaluated: number; pct: number | null; tierMin: number | null; prize: number }
+  route: { total: number; done: number; justified: number; accepted: number; refused: number; awaiting: number; notDone: number; pct: number | null; tierMin: number | null; prize: number }
+  total: number
+}
+export type PremiacaoMonth = {
+  month: string
+  status: 'ABERTO' | 'FECHADO'
+  through: string
+  partial: boolean
+  config: PremiacaoConfig
+  pendingJustifications: number
+  unevaluatedPhotos: number
+  rows: PremiacaoRow[]
+  totals: { fotos: number; roteiro: number; total: number; max: number }
+  closing: { closedAt: string; closedBy: { id: string; name: string } } | null
+  reopened?: { reopenedAt: string; reopenedBy: { id: string; name: string } | null } | null
 }

@@ -7,6 +7,7 @@ import type { UploadedImage } from '../lib/multipart'
 import type { LocationInput } from '../lib/validate'
 import { assertClientInArea, clientPoint } from './clients'
 import { requestGeofenceRelease } from './permissions'
+import { discardJustification } from './justification-reviews'
 import { pushToTeamOf } from './push'
 import { productRef, serializePhoto, serializeVisit } from './serializers'
 import { stampPhoto } from './photo-stamp'
@@ -500,6 +501,18 @@ export async function addExtraVisit(promotorId: string, clientId: string) {
       'CLIENTE_NO_ROTEIRO',
       { visitId: existing.id, status: existing.status },
     )
+  }
+  // Cliente justificado hoje e agora refeito (estava fechado, problema com a mercadoria etc.): a visita justificada volta a
+  // ser pendente e o promotor vai até ela. A justificativa e a decisão de quem avaliou saem da visita e ficam só no
+  // registro interno (JustificationDiscard), então o cliente conta uma vez só.
+  const justified = await prisma.visit.findFirst({ where: { workDayId: workDay.id, clientId, status: 'JUSTIFICADA' }, orderBy: { position: 'desc' } })
+  if (justified) {
+    await prisma.$transaction(async (tx) => {
+      await discardJustification(tx, justified.id)
+      if (closed) await reopenDay(tx, workDay, justified.id)
+    })
+    const visit = await prisma.visit.findUniqueOrThrow({ where: { id: justified.id }, include: visitInclude })
+    return { ...serializeFull(visit, settings, await visitTaskContext(promotorId, visit)), reopened: closed }
   }
   const extras = await prisma.visit.count({ where: { workDayId: workDay.id, origin: 'EXTRA', status: { not: 'CANCELADA' } } })
   if (extras >= settings.maxExtraVisitsPerDay) throw ruleViolation(`Limite de ${settings.maxExtraVisitsPerDay} clientes extras por dia atingido.`, 'LIMITE_EXTRAS')

@@ -10,7 +10,7 @@ import { useSupervisorPush } from '@/lib/push'
 import type { SupervisorSummary } from '@/lib/types'
 
 export default function SupervisorTabs() {
-  const [counts, setCounts] = useState({ requests: 0, alerts: 0, vendorAudits: 0, photos: 0, contests: 0, times: 0 })
+  const [counts, setCounts] = useState({ requests: 0, alerts: 0, vendorAudits: 0, photos: 0, contests: 0, justifications: 0, times: 0 })
   // Desvios de tempo sem ciente na última consulta (null: ainda não consultou), para avisar só os novos
   const lastTimes = useRef<number | null>(null)
   // Pedidos de liberação pendentes na última consulta (ex.: check-in fora da cerca), para avisar só os novos
@@ -23,7 +23,7 @@ export default function SupervisorTabs() {
       .then(([s, a]) => {
         const alerts = s.openAlerts ?? 0
         const times = s.pendingTimeFlags ?? 0
-        setCounts({ requests: s.pendingRequests, alerts, vendorAudits: s.pendingVendorAudits, photos: a.pending, contests: s.pendingContests ?? 0, times })
+        setCounts({ requests: s.pendingRequests, alerts, vendorAudits: s.pendingVendorAudits, photos: a.pending, contests: s.pendingContests ?? 0, justifications: s.pendingJustifications ?? 0, times })
         if (lastTimes.current != null && times > lastTimes.current) {
           Vibration.vibrate([0, 300, 150, 300])
           Alert.alert('Tempo fora da média', `${times - lastTimes.current} novo(s) desvio(s) de tempo na sua equipe. Veja na aba Tempos.`)
@@ -34,7 +34,7 @@ export default function SupervisorTabs() {
           Vibration.vibrate([0, 300, 150, 300])
           Alert.alert(
             'Pedido de liberação',
-            `${n === 1 ? 'Chegou 1 pedido novo' : `Chegaram ${n} pedidos novos`} de liberação (ex.: check-in fora da cerca, que trava o check-out até você liberar). Veja na aba Liberações.`,
+            `${n === 1 ? 'Chegou 1 pedido novo' : `Chegaram ${n} pedidos novos`} de liberação (ex.: check-in fora da cerca, que trava o check-out até você liberar). Veja na aba Gestão.`,
           )
         }
         lastRequests.current = s.pendingRequests
@@ -52,20 +52,21 @@ export default function SupervisorTabs() {
 
   return (
     <Tabs screenOptions={tabsOptions}>
+      {/* Gestão reúne Liberações (e alertas), Justificativas e Contestações (seletor no topo): o contador soma as três */}
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Liberações',
-          tabBarBadge: tabBadge(counts.requests + counts.alerts),
-          tabBarIcon: tabIcon('key-outline'),
+          title: 'Gestão',
+          tabBarBadge: tabBadge(counts.requests + counts.alerts + counts.justifications + counts.contests),
+          tabBarIcon: tabIcon('clipboard-outline'),
         }}
       />
-      {/* Fotos reúne Avaliar, Vendedores e Contestações (seletor no topo): o contador soma as três */}
+      {/* Fotos reúne Avaliar e Vendedores (seletor no topo): o contador soma as duas */}
       <Tabs.Screen
         name="fotos"
         options={{
           title: 'Fotos',
-          tabBarBadge: tabBadge(counts.photos + counts.vendorAudits + counts.contests),
+          tabBarBadge: tabBadge(counts.photos + counts.vendorAudits),
           tabBarIcon: tabIcon('images-outline'),
         }}
       />

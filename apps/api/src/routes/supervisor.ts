@@ -16,6 +16,7 @@ import { alertInclude, checkLunchAlerts, serializeAlert } from '../services/aler
 import { cancelScheduled, listScheduled, scheduleVisit, SCHEDULE_DAYS_AHEAD } from '../services/scheduled-visits'
 import { clientSearch, located } from '../services/clients'
 import { contestListQuery, decideBodySchema, decideContest, listContests, pendingContestsCount } from '../services/contests'
+import { decideJustifications, justificationDecideBody, justificationListQuery, listJustifications, pendingJustificationsCount } from '../services/justification-reviews'
 import { areaWhere, clientScope, loadAreas, promotorScope } from '../services/scope'
 import { zModules } from '../services/visit-structure'
 import { serializeClient, serializePhoto, serializeVisit } from '../services/serializers'
@@ -58,14 +59,15 @@ export async function supervisorRoutes(app: FastifyInstance) {
 
   app.get('/summary', async (req) => {
     await checkLunchAlerts()
-    const [pendingRequests, pendingVendorAudits, openAlerts, pendingContests, pendingTimes] = await Promise.all([
+    const [pendingRequests, pendingVendorAudits, openAlerts, pendingContests, pendingTimes, pendingJustifications] = await Promise.all([
       prisma.permissionRequest.count({ where: { status: 'PENDENTE', date: toDbDate(todayIn()), promotor: promotorScope(req.user) } }),
       prisma.photoAudit.count({ where: { review: null, auditor: vendedorScope(req.user) } }),
       prisma.alert.count({ where: { acknowledgedAt: null, promotor: promotorScope(req.user) } }),
       pendingContestsCount(req.user),
       pendingTimeFlags(req.user),
+      pendingJustificationsCount(req.user),
     ])
-    return { pendingRequests, pendingVendorAudits, openAlerts, pendingContests, pendingTimeFlags: pendingTimes }
+    return { pendingRequests, pendingVendorAudits, openAlerts, pendingContests, pendingTimeFlags: pendingTimes, pendingJustifications }
   })
 
   /** Relatório de tempos do dia (tempo em cliente e deslocamento fora da média) dos promotores da equipe. */
@@ -347,4 +349,14 @@ export async function supervisorRoutes(app: FastifyInstance) {
     const { id } = parse(zIdParam, req.params)
     return decideContest(req.user, id, parse(decideBodySchema, req.body))
   })
+
+  // ---------------- Avaliação das justificativas (premiação) ----------------
+  /** Justificativas dos promotores da equipe (administrador: todas) com a decisão de cada uma, filtradas e paginadas. */
+  app.get('/justifications', async (req) => {
+    const q = parse(justificationListQuery.extend(zPage), req.query)
+    return listJustifications(req.user, q, q.page, q.pageSize)
+  })
+
+  /** Aceita ou recusa várias justificativas de uma vez (até 200). A decisão do administrador vale acima da do supervisor. */
+  app.post('/justifications/decide', async (req) => decideJustifications(req.user, parse(justificationDecideBody, req.body)))
 }

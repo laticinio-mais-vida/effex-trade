@@ -1,8 +1,9 @@
 import { useRouter } from 'expo-router'
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Pressable, Switch, Text, View } from 'react-native'
+import { Alert, Switch, Text, View } from 'react-native'
 import { Banner, Button, Card, Field, LoadingView, Muted, Row, Screen, styles } from '@/components/ui'
 import { dayClosed, useDay } from '@/features/promotor/DayContext'
+import { ReasonOptions } from '@/features/promotor/ReasonOptions'
 import { api, ApiError, errorMessage } from '@/lib/api'
 import { getQuickLocation } from '@/lib/location'
 import { borders, colors, elevated, space } from '@/lib/theme'
@@ -10,24 +11,6 @@ import { cancelTimeAlerts } from '@/lib/timing'
 import { flushQueue, stopTracking } from '@/lib/tracking'
 
 type Entry = { reasonId: string | null; text: string }
-
-function ReasonOptions({ reasons, value, onChange }: { reasons: { id: string; label: string }[]; value: string | null; onChange: (id: string) => void }) {
-  return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.xs }}>
-      {reasons.map((r) => (
-        <Pressable
-          key={r.id}
-          accessibilityRole="radio"
-          accessibilityState={{ selected: value === r.id }}
-          onPress={() => onChange(r.id)}
-          style={[styles.option, value === r.id && styles.optionActive]}
-        >
-          <Text style={styles.optionText}>{r.label}</Text>
-        </Pressable>
-      ))}
-    </View>
-  )
-}
 
 /**
  * Encerrar o roteiro do dia. Com a regra de roteiro completo, os clientes sem atendimento

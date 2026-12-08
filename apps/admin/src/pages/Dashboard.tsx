@@ -29,6 +29,7 @@ export function DashboardPage() {
     { to: '/liberacoes', count: d.pendingRequests, text: 'pedidos de liberação aguardando decisão' },
     { to: '/fotos', count: d.photosUnreviewed, text: 'fotos dos últimos 7 dias para você aprovar ou reprovar' },
     { to: '/contestacoes', count: d.pendingContests, text: 'contestações de fotos reprovadas esperando decisão' },
+    { to: '/justificativas', count: d.pendingJustifications, text: 'justificativas dos promotores esperando avaliação' },
     { to: '/relatorios', count: d.visits.pending, text: 'clientes do roteiro de hoje ainda sem atendimento' },
   ].filter((t) => t.count > 0)
 

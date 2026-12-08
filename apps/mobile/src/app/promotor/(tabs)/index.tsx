@@ -3,12 +3,14 @@ import { useCallback, useState } from 'react'
 import { Alert, Text, View } from 'react-native'
 import { Banner, Button, Card, EmptyState, ErrorView, LoadingView, Muted, ProgressBar, Screen, SectionTitle, styles, TextAction } from '@/components/ui'
 import { dayClosed, onLunch, permissionLabels, useDay } from '@/features/promotor/DayContext'
+import { PremiacaoCards, type PremiacaoView } from '@/features/promotor/PremiacaoCards'
 import { VisitCard } from '@/features/VisitCard'
 import { api, ApiError, errorMessage } from '@/lib/api'
 import { formatLongDate, formatMinutes, formatTime, minutesSince, placeOf } from '@/lib/format'
 import { getQuickLocation } from '@/lib/location'
 import { colors, space, type } from '@/lib/theme'
 import { cancelTravelAlert } from '@/lib/timing'
+import { useQuery } from '@/lib/useQuery'
 import type { Visit } from '@/lib/types'
 import { stepLine, stepTitles, visitSteps } from '@/lib/visitSteps'
 
@@ -32,11 +34,18 @@ export default function MeuDia() {
   const router = useRouter()
   const { day, requests, loading, error, refreshing, refresh, reload, tracking } = useDay()
   const [startingLunch, setStartingLunch] = useState(false)
+  // Cards de premiação: se a rota falhar, ficam sem dado e não aparecem (a tela inicial segue normal)
+  const premiacao = useQuery(() => api<PremiacaoView>('/promotor/premiacao'))
+  const reloadPremiacao = premiacao.reload
+  const refreshAll = useCallback(async () => {
+    await Promise.all([refresh(), reloadPremiacao()])
+  }, [refresh, reloadPremiacao])
 
   useFocusEffect(
     useCallback(() => {
       void reload()
-    }, [reload]),
+      void reloadPremiacao()
+    }, [reload, reloadPremiacao]),
   )
 
   if (loading && !day) return <LoadingView text="Carregando seu roteiro..." />
@@ -101,7 +110,7 @@ export default function MeuDia() {
   }
 
   return (
-    <Screen refreshing={refreshing} onRefresh={refresh}>
+    <Screen refreshing={refreshing} onRefresh={refreshAll}>
       <View style={{ gap: space.xs }}>
         <Muted>{formatLongDate(day.date)}</Muted>
         <Text style={[type.textoForte, styles.number]}>{strip}</Text>
@@ -122,6 +131,8 @@ export default function MeuDia() {
         onFinish={() => router.push('/promotor/encerrar')}
         onReopenDay={() => router.push('/promotor/adicionar')}
       />
+
+      <PremiacaoCards data={premiacao.data} />
 
       <SectionTitle>Clientes do dia</SectionTitle>
       {canAct && !lunch && day.rules.enforceRouteOrder && pending.length > 0 && !wd?.routeOrderWaived ? (
