@@ -637,6 +637,8 @@ export interface JustificationItem {
   reason: { id: string; label: string } | null
   text: string | null
   justifiedAt: string | null
+  /** Administrador que justificou no lugar do promotor (null: o próprio promotor) */
+  justifiedBy: { id: string; name: string } | null
   /** Justificada depois do dia da visita */
   late: boolean
   review: { decision: 'ACEITA' | 'RECUSADA'; note: string | null; decidedBy: { id: string; name: string; role: Role }; decidedAt: string } | null
@@ -647,6 +649,20 @@ export interface JustificationList extends Paged<JustificationItem> {
   reasons: { id: string; label: string }[]
   promotores: { id: string; name: string; supervisorId: string | null }[]
   supervisores: { id: string; name: string }[]
+}
+
+/** Promotores com o app travado por clientes de dias anteriores sem justificativa (só administrador). */
+export interface LateJustificationsOverview {
+  promotores: { promotor: { id: string; name: string }; count: number; from: string | null; to: string | null }[]
+}
+
+/** Clientes a justificar de um promotor, por dia (a mesma lista da trava do app). */
+export interface LateJustificationsOf {
+  promotor: { id: string; name: string }
+  count: number
+  days: { date: string; visits: { id: string; position: number; client: { id: string; name: string; city: string | null } }[] }[]
+  reasons: { id: string; label: string }[]
+  justificationMinLength: number
 }
 
 // ---------- Premiação (só administrador) ----------

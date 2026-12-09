@@ -139,6 +139,7 @@ model User {
   contests          PhotoContest[]      @relation("ContestPromotor")
   contestsDecided   PhotoContest[]      @relation("ContestDecider")
   justificationsDecided JustificationReview[] @relation("JustificationDecider")
+  visitsJustifiedFor    Visit[]               @relation("JustifiedBy")
   premiacaoClosed       PremiacaoClosing[]    @relation("PremiacaoCloser")
   premiacaoReopened     PremiacaoClosing[]    @relation("PremiacaoReopener")
   clientsGeofenceExempt Client[]        @relation("ClientGeofenceExempt")
@@ -414,6 +415,9 @@ model Visit {
   justificationReason   JustificationReason? @relation(fields: [justificationReasonId], references: [id])
   justificationText     String?
   justifiedAt           DateTime?
+  /// Quem justificou no lugar do promotor (administrador, pelo painel). Vazio: o próprio promotor justificou.
+  justifiedById         String?
+  justifiedBy           User?                @relation("JustifiedBy", fields: [justifiedById], references: [id])
   justifyLat            Float?
   justifyLng            Float?
 
@@ -878,6 +882,8 @@ model JustificationDiscard {
   reasonLabel      String?
   text             String?
   justifiedAt      DateTime?
+  /// Quem justificou no lugar do promotor (vazio: o próprio promotor)
+  justifiedById    String?
   justifyLat       Float?
   justifyLng       Float?
   /// Decisão que a justificativa tinha quando foi apagada (vazia se ainda não tinha sido avaliada)

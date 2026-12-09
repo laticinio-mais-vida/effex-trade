@@ -1,11 +1,15 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { requireRole } from '../../auth'
-import { parse } from '../../lib/validate'
+import { parse, zId } from '../../lib/validate'
+import { justifyLateForPromotor, lateJustificationsOf, lateJustificationsOverview, MAX_JUSTIFY_FOR_PROMOTOR } from '../../services/late-justifications'
 import { closeMonth, defaultPremiacaoConfig, getPremiacaoConfig, premiacaoConfigSchema, premiacaoOfMonth, reopenMonth, savePremiacaoConfig, zMonthParam } from '../../services/premiacao'
 import { premiacaoWorkbook } from '../../services/premiacao-xlsx'
 
-/** Premiação dos promotores: só o administrador vê, edita as faixas, fecha e reabre o mês. */
+/**
+ * Premiação dos promotores: só o administrador vê, edita as faixas, fecha e reabre o mês. Também aqui (só admin):
+ * justificar pelo promotor os clientes que travam o app dele.
+ */
 export async function adminPremiacaoRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireRole('ADMIN'))
 
@@ -40,5 +44,28 @@ export async function adminPremiacaoRoutes(app: FastifyInstance) {
       .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       .header('Content-Disposition', `attachment; filename="${name}"`)
       .send(buffer)
+  })
+
+  // ---------------- Justificar pelo promotor (página Justificativas) ----------------
+  // Promotor que ficou sem celular, por exemplo: o administrador justifica os clientes que travam o app dele, de uma
+  // vez, e a justificativa já entra como Aceita (services/late-justifications.ts).
+
+  /** Promotores com clientes de dias anteriores sem justificativa (app travado). */
+  app.get('/late-justifications', async () => lateJustificationsOverview())
+
+  /** Clientes a justificar de um promotor, por dia, com os motivos e o tamanho mínimo do texto. */
+  app.get('/late-justifications/:promotorId', async (req) => lateJustificationsOf(parse(z.object({ promotorId: zId }), req.params).promotorId))
+
+  app.post('/late-justifications', async (req) => {
+    const body = parse(
+      z.object({
+        promotorId: zId,
+        visitIds: z.array(zId).min(1).max(MAX_JUSTIFY_FOR_PROMOTOR),
+        reasonId: zId,
+        text: z.string().max(2000),
+      }),
+      req.body,
+    )
+    return justifyLateForPromotor(req.user.sub, body)
   })
 }

@@ -1,6 +1,6 @@
 # Premiação dos promotores: apêndice da feature
 
-Branch: `feature/premiacao`. Atualizado em 08/12/2026.
+Branch: `feature/premiacao`. Atualizado em 09/12/2026.
 
 Este arquivo existe para retomar o trabalho numa sessão nova. Para começar, basta colar:
 
@@ -152,13 +152,46 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 - O smoke ganhou 4 verificações (somem da lista e do contador, 403 ao decidir, voltam sem a chave). Total: 378 ok.
 - A premiação por mês não mudou: meses anteriores a dezembro continuam calculáveis no painel com o que existir no banco.
 
-### Correções de 08/12/2026 (commitadas, **ainda não publicadas**)
+### Correções de 08/12/2026 (✅ publicadas em 09/12/2026, commit 434b7cb)
 
 - **Fechar mês bloqueado por justificativa invisível:** novembro tinha 9 justificativas sem avaliação que o corte de 01/12 esconde da lista, e elas bloqueavam o fechamento. Agora justificativa anterior ao corte não bloqueia e não conta como "aguardando" (fica neutra, não desconta). `computeMonth` usa `reviewFromDate()`.
 - **Botão "Avaliar agora"** da aba Premiação abre `/justificativas?month=AAAA-MM`, e a página lê o mês da URL.
 - **Trava desde 01/12:** migração `20261208130000_trava_desde_dezembro` muda `justificationLockFrom` de 2026-12-08 para 2026-12-01 (só se ainda for 08/12). Em produção, 80 clientes não feitos de 1 a 7/12 passam a travar o app dos promotores **na hora da publicação**.
 - **Só as fotos de depois são avaliadas:** são as únicas que contam na premiação (painel, fechamento, planilha e card do promotor) e as únicas que aparecem como pendentes: na aba Avaliar do app (vendedor e supervisor) e no contador dela, na página Fotos do painel com o filtro "pendentes", no contador da tela Hoje e na conferência das auditorias dos vendedores (lista "pendentes" e contador). Nas listas "avaliadas"/"conferidas" e "todas", os outros tipos (fachada, antes, ruptura, vencimento, atividade extra) continuam aparecendo para consulta e ainda podem ser avaliados. A regra fica em `photoToEvaluate` (`services/photo-audits.ts`). Só a API mudou: o app não precisa de versão nova (o filtro "Tipo" do app ainda oferece os outros tipos, que vêm vazios em "pendentes"). Meses fechados não mudam (leem a foto gravada). O smoke ganhou 5 verificações na seção Premiação.
 - **Publicar na manhã de 09/12/2026** (combinado com o usuário), antes do expediente, para os promotores receberem a atualização ao abrir o app: `deploy\publicar.ps1` (API, painel e migração) e depois `deploy\atualizar-app.ps1`. O app não mudou nesta correção, então a atualização do app não é necessária, só a da API e do painel.
+
+- **Publicado em 09/12/2026 às 08:35**, só a API e o painel. A migração `trava_desde_dezembro` rodou e `justificationLockFrom` ficou em 2026-12-01. A cópia de segurança está em `/opt/backups/effex-trade/effex-2026-12-09.dump`.
+
+### Justificar pelo promotor (09/12/2026, ✅ publicado)
+
+**Motivo:** depois da publicação, a promotora Roze Diana ficou com o app travado por 73 clientes de 01/12 a 08/12, porque ficou sem celular. Mesmo com o "justificar o dia inteiro", seriam 7 dias para preencher, e não havia como o admin destravar.
+
+**Regras (decididas com o usuário)**
+- Só o **administrador** pode justificar pelo promotor, pelo painel (talvez o supervisor no futuro).
+- A justificativa já entra como **Aceita**, decidida pelo admin. Não desconta da aderência, e o supervisor não muda. O admin ainda pode mudar para Recusada até o mês fechar.
+- Fica registrado **quem justificou** (`Visit.justifiedById`). Na lista de avaliação, aparece a etiqueta "Justificada por X (administrador)".
+- Só entram os clientes que travam o app: dias anteriores, a partir de `justificationLockFrom`, ainda pendentes.
+- Um motivo e um texto para todos os clientes escolhidos. Vale o mesmo mínimo de caracteres do app, e o texto vazio é recusado.
+- Ou grava todos, ou nenhum. Se o promotor justificar pelo app no mesmo momento, vem `ROTEIRO_MUDOU` e a lista é recarregada.
+- Mês fechado: recusa com `MES_FECHADO`. Dia anterior ao corte da avaliação (`justificationReviewFrom`): é justificado, mas sem decisão (com as datas atuais, isso não acontece).
+- **O app destrava sozinho:** a lista da trava tem "puxar para atualizar" e, quando fica vazia, libera o app. Ele também recarrega quando o promotor volta ao app. O app não precisa de versão nova.
+
+**Na API**
+- Migração `20261209120000_justificada_pelo_admin`: coluna `justifiedById` em `Visit` (chave para `User`) e em `JustificationDiscard`. Só cria colunas vazias, sem mexer em dado existente.
+- `services/late-justifications.ts`: `lateJustificationsOverview`, `lateJustificationsOf` e `justifyLateForPromotor`.
+- `routes/admin/premiacao.ts` (só admin): `GET /admin/late-justifications` (promotores travados, com total e período), `GET /admin/late-justifications/:promotorId` (clientes por dia) e `POST /admin/late-justifications` (`promotorId`, `visitIds`, `reasonId`, `text`; até 500 de uma vez).
+- `services/justification-reviews.ts`: a lista traz `justifiedBy`. O "cliente refeito" também apaga `justifiedById` e o guarda no registro interno.
+
+**No painel**
+- Página Justificativas: botão **Justificar pelo promotor** (só o admin vê). A janela mostra os promotores travados, o motivo e o texto para todos, e os clientes por dia, já todos marcados (dá para desmarcar um cliente ou o dia). Antes de gravar, pede confirmação com o total.
+
+**Testes**
+- `npm run smoke`: seção nova "Justificar pelo promotor" com 32 verificações. Elas cobrem permissões (supervisor, promotor e vendedor recebem 403), validações, tudo ou nada, mês fechado, parcial (o app continua travado), total (o app destrava), app com a lista antiga, corte da avaliação, etiqueta na lista e o supervisor que não muda a decisão. O "cliente refeito" também passou a conferir o `justifiedById`. Total: 436 ok, já junto com a mudança do app de hoje (commit 4fc8810: o promotor marca vários clientes e justifica de uma vez). As duas convivem: o promotor justifica em lote pelo app, e o admin pelo painel quando o promotor não consegue.
+- Checagem de tipos na API e no painel, e build do painel.
+- **Falha anterior, não relacionada:** "trecho com almoço no meio: o almoço não conta no km percorrido" falha em 09/12 também com o código publicado (commit 434b7cb, conferido). Depende da data do seed e não foi investigada.
+- **Ajuste no teste das fotos de 08/12:** a verificação "pendentes só com fotos de depois" pegava um admin qualquer do banco. Agora conta pelo admin logado.
+
+**Para testar localmente:** `npm run db:seed` e depois ponha `justificationLockFrom` alguns dias para trás. Com 7 dias, o Lucas Oliveira (promotor3) fica com 3 clientes travados.
 
 ## Teste geral da branch (08/12/2026)
 

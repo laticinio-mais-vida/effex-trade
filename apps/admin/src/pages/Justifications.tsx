@@ -2,9 +2,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
+import { useAuth } from '../auth'
 import { fmtDate, fmtDateTime } from '../format'
 import type { JustificationList } from '../types'
 import { Empty, ErrorBox, Field, Loading, PageHead, Pager, Segmented, StatusPill } from '../ui'
+import { JustifyForPromotorModal } from './JustifyForPromotor'
 
 type State = 'pendentes' | 'aceitas' | 'recusadas' | 'todas'
 type Timing = '' | 'true' | 'false'
@@ -28,7 +30,10 @@ export function JustificationsPage() {
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<string[]>([])
   const [note, setNote] = useState('')
+  const [justifyFor, setJustifyFor] = useState(false)
+  const [done, setDone] = useState('')
   const qc = useQueryClient()
+  const isAdmin = useAuth().user?.role === 'ADMIN'
 
   const filters = { state, month, supervisorId, promotorId, reasonId, late, decidedBy: state === 'pendentes' ? '' : decidedBy, q: q.trim(), page, pageSize }
   const query = useQuery({
@@ -68,8 +73,31 @@ export function JustificationsPage() {
       <PageHead
         title="Justificativas"
         description="Avaliação das justificativas dos promotores: aceitar não desconta da aderência; recusar desconta."
-        help="Toda justificativa feita pelo promotor (inclusive as anteriores à trava do app) entra aqui para ser aceita ou recusada. Aceita: não desconta da aderência do promotor. Recusada: desconta. O supervisor avalia a equipe dele pelo app (aba Gestão) e você vê e decide todas. A sua decisão vale acima da do supervisor: depois dela, o supervisor não consegue mudar. Dá para decidir várias de uma vez (marque na lista). A decisão pode ser mudada até o mês ser fechado. O promotor não vê a decisão."
+        help="Toda justificativa feita pelo promotor (inclusive as anteriores à trava do app) entra aqui para ser aceita ou recusada. Aceita: não desconta da aderência do promotor. Recusada: desconta. O supervisor avalia a equipe dele pelo app (aba Gestão) e você vê e decide todas. A sua decisão vale acima da do supervisor: depois dela, o supervisor não consegue mudar. Dá para decidir várias de uma vez (marque na lista). A decisão pode ser mudada até o mês ser fechado. O promotor não vê a decisão. Se o promotor não conseguir justificar pelo app (ficou sem celular, por exemplo), use “Justificar pelo promotor”: você justifica de uma vez os clientes que travam o app dele, e eles já entram como Aceita."
+        actions={
+          isAdmin && (
+            <button
+              className="btn"
+              onClick={() => {
+                setDone('')
+                setJustifyFor(true)
+              }}
+            >
+              Justificar pelo promotor
+            </button>
+          )
+        }
       />
+      {done && <div className="alert ok">{done}</div>}
+      {justifyFor && (
+        <JustifyForPromotorModal
+          onClose={() => setJustifyFor(false)}
+          onDone={(msg) => {
+            setJustifyFor(false)
+            setDone(msg)
+          }}
+        />
+      )}
       <div className="toolbar">
         <Field label="Mês da visita">
           <input className="input" type="month" value={month} onChange={(e) => change(setMonth)(e.target.value)} />
@@ -202,6 +230,7 @@ export function JustificationsPage() {
                   <td>
                     <strong>{i.reason?.label ?? '—'}</strong>
                     {i.text && <div className="small">"{i.text}"</div>}
+                    {i.justifiedBy && <span className="chip">Justificada por {i.justifiedBy.name} (administrador)</span>}
                     {i.late && <span className="chip warn">Depois do dia{i.justifiedAt ? `, ${fmtDateTime(i.justifiedAt)}` : ''}</span>}
                   </td>
                   <td>

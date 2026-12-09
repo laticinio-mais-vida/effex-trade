@@ -1516,19 +1516,141 @@ console.log('Avaliação das justificativas (supervisor e admin)')
   if (todays) {
     const text = 'Mercadoria com problema, volto depois.'
     const supId = (await call(supervisor, 'GET', '/auth/me')).data.id as string
-    await prisma.visit.update({ where: { id: todays.id }, data: { status: 'JUSTIFICADA', justificationReasonId: reasonId, justificationText: text, justifiedAt: new Date(), justifyLat: -12.97, justifyLng: -38.5 } })
+    const adminIdRefeito = (await call(admin, 'GET', '/auth/me')).data.id as string
+    await prisma.visit.update({ where: { id: todays.id }, data: { status: 'JUSTIFICADA', justificationReasonId: reasonId, justificationText: text, justifiedAt: new Date(), justifiedById: adminIdRefeito, justifyLat: -12.97, justifyLng: -38.5 } })
     await prisma.justificationReview.create({ data: { visitId: todays.id, decision: 'RECUSADA', note: 'Sem prova.', decidedById: supId } })
     const r = await call(promotor2, 'POST', '/promotor/visits', { clientId: todays.clientId })
     check('promotor volta ao cliente justificado e recebe a mesma visita', r.status === 200 && r.data.id === todays.id && r.data.status === 'PENDENTE', r.data)
     const after = await prisma.visit.findUniqueOrThrow({ where: { id: todays.id } })
-    check('a justificativa sai da visita', after.status === 'PENDENTE' && !after.justificationReasonId && !after.justificationText && !after.justifiedAt && after.justifyLat === null)
+    check('a justificativa sai da visita', after.status === 'PENDENTE' && !after.justificationReasonId && !after.justificationText && !after.justifiedAt && after.justifyLat === null && after.justifiedById === null)
     check('a decisão de quem avaliou também sai', (await prisma.justificationReview.count({ where: { visitId: todays.id } })) === 0)
     const log = await prisma.justificationDiscard.findMany({ where: { visitId: todays.id } })
-    check('tudo fica no registro interno', log.length === 1 && log[0]!.text === text && log[0]!.reasonId === reasonId && !!log[0]!.reasonLabel && log[0]!.decision === 'RECUSADA' && log[0]!.decisionNote === 'Sem prova.' && log[0]!.decidedById === supId && log[0]!.promotorId === p2Id, log)
+    check('tudo fica no registro interno', log.length === 1 && log[0]!.text === text && log[0]!.reasonId === reasonId && !!log[0]!.reasonLabel && log[0]!.decision === 'RECUSADA' && log[0]!.decisionNote === 'Sem prova.' && log[0]!.decidedById === supId && log[0]!.promotorId === p2Id && log[0]!.justifiedById === adminIdRefeito, log)
     const visitsOfClient = await prisma.visit.count({ where: { promotorId: p2Id, clientId: todays.clientId, date: todays.date, status: { not: 'CANCELADA' } } })
     check('o cliente conta uma vez só no dia', visitsOfClient === 1, visitsOfClient)
     check('o registro interno não aparece na resposta do dia', !/JustificationDiscard|discard/i.test(JSON.stringify((await call(promotor2, 'GET', '/promotor/day')).data)))
   }
+}
+
+console.log('Justificar pelo promotor (administrador, pelo painel)')
+{
+  const lockKey = 'justificationLockFrom'
+  const closedKey = 'premiacaoClosedMonths'
+  const savedLock = await prisma.setting.findUnique({ where: { key: lockKey } })
+  const savedClosed = await prisma.setting.findUnique({ where: { key: closedKey } })
+  const p2Id = (await call(promotor2, 'GET', '/auth/me')).data.id as string
+  const p1Id = (await call(promotor, 'GET', '/auth/me')).data.id as string
+  const adminId = (await call(admin, 'GET', '/auth/me')).data.id as string
+  const today = todayIn()
+  const from = addDays(today, -6)
+  const reset = { status: 'PENDENTE' as const, justificationReasonId: null, justificationText: null, justifiedAt: null, justifiedById: null }
+  const past = await prisma.visit.findMany({
+    where: { promotorId: p2Id, date: { gte: toDbDate(from), lt: toDbDate(today) }, status: { not: 'CANCELADA' } },
+    orderBy: [{ date: 'asc' }, { position: 'asc' }],
+  })
+  check('há 3 visitas passadas do promotor para o teste', past.length >= 3, past.length)
+  const other = await prisma.visit.findFirst({ where: { promotorId: p1Id, date: { gte: toDbDate(from), lt: toDbDate(today) }, status: { not: 'CANCELADA' } } })
+  if (past.length >= 3 && other) {
+    // Todas as visitas passadas do período ficam pendentes (travam o app); as 3 primeiras são as do teste
+    const pastIds = past.map((v) => v.id)
+    await prisma.justificationReview.deleteMany({ where: { visitId: { in: [...pastIds, other.id] } } })
+    await prisma.visit.updateMany({ where: { id: { in: [...pastIds, other.id] } }, data: reset })
+    await prisma.setting.upsert({ where: { key: lockKey }, create: { key: lockKey, value: from }, update: { value: from } })
+    await prisma.setting.delete({ where: { key: closedKey } }).catch(() => undefined)
+    const [v1, v2] = past as [typeof past[0], typeof past[0]]
+    const reasonId = (await prisma.justificationReason.findFirstOrThrow({ where: { active: true }, orderBy: { position: 'asc' } })).id
+    const text = 'Promotora ficou sem celular nestes dias.'
+
+    for (const [who, label] of [[supervisor, 'supervisor'], [promotor2, 'promotor'], [vendedor, 'vendedor']] as const) {
+      r = await call(who, 'GET', '/admin/late-justifications')
+      const r2 = await call(who, 'POST', '/admin/late-justifications', { promotorId: p2Id, visitIds: [v1.id], reasonId, text })
+      check(`${label} não usa o justificar pelo promotor`, r.status === 403 && r2.status === 403, { get: r.status, post: r2.status })
+    }
+
+    r = await call(admin, 'GET', '/admin/late-justifications')
+    const row = (r.data.promotores as any[]).find((p) => p.promotor.id === p2Id)
+    check('admin vê os promotores travados, com total e período', r.status === 200 && row?.count === past.length && row.from >= from && row.to < today, row)
+    r = await call(admin, 'GET', `/admin/late-justifications/${p2Id}`)
+    const listed = (r.data.days as any[]).flatMap((d) => d.visits.map((v: any) => v.id))
+    check('admin vê a lista do promotor por dia (a mesma da trava)', r.status === 200 && r.data.promotor.id === p2Id && r.data.count === past.length && listed.length === past.length && r.data.reasons.length > 0, r.data.count)
+    const minLen = r.data.justificationMinLength as number
+    r = await call(admin, 'GET', `/admin/late-justifications/${adminId}`)
+    check('quem não é promotor: 404', r.status === 404, r.status)
+
+    const post = (body: Record<string, unknown>) => call(admin, 'POST', '/admin/late-justifications', { promotorId: p2Id, visitIds: [v1.id], reasonId, text, ...body })
+    const untouched = async (ids: string[]) => (await prisma.visit.count({ where: { id: { in: ids }, status: 'PENDENTE', justifiedById: null } })) === ids.length
+    if (minLen > 1) {
+      r = await post({ text: 'x' })
+      check('texto curto recusado', r.status === 422 && r.data.code === 'JUSTIFICATIVA_CURTA', r.data)
+    }
+    r = await post({ text: '   ' })
+    check('texto vazio recusado (mesmo com mínimo 0)', r.status === 400 && (await untouched([v1.id])), r.data)
+    r = await post({ reasonId: 'motivo-que-nao-existe' })
+    check('motivo inválido recusado', r.status === 400, r.data)
+    r = await post({ visitIds: [] })
+    check('lista vazia recusada', r.status === 400, r.data)
+    r = await post({ visitIds: [v1.id, other.id] })
+    check('cliente de outro promotor: recusa tudo (nada é gravado)', r.status === 409 && r.data.code === 'ROTEIRO_MUDOU' && (await untouched([v1.id, other.id])), r.data)
+    r = await post({ promotorId: p1Id, visitIds: [v1.id] })
+    check('promotor trocado na requisição: recusa', r.status === 409 && (await untouched([v1.id])), r.data)
+    r = await post({ promotorId: adminId })
+    check('promotor inexistente: 404', r.status === 404, r.data)
+    await prisma.setting.upsert({ where: { key: closedKey }, create: { key: closedKey, value: [today.slice(0, 7), v1.date.toISOString().slice(0, 7)] }, update: { value: [today.slice(0, 7), v1.date.toISOString().slice(0, 7)] } })
+    r = await post({})
+    check('mês fechado: recusa (nada é gravado)', r.status === 409 && r.data.code === 'MES_FECHADO' && (await untouched([v1.id])), r.data)
+    await prisma.setting.delete({ where: { key: closedKey } }).catch(() => undefined)
+
+    // Parte dos clientes: grava, aceita e o app continua travado
+    r = await post({ visitIds: [v1.id, v1.id] })
+    check('justifica parte (ids repetidos contam uma vez) e diz quantos faltam', r.status === 200 && r.data.justified === 1 && r.data.accepted === 1 && r.data.remaining === past.length - 1, r.data)
+    const saved = await prisma.visit.findUniqueOrThrow({ where: { id: v1.id }, include: { justificationReview: true } })
+    check(
+      'a visita fica justificada pelo admin, com motivo, texto e data',
+      saved.status === 'JUSTIFICADA' && saved.justifiedById === adminId && saved.justificationReasonId === reasonId && saved.justificationText === text && !!saved.justifiedAt,
+      saved,
+    )
+    check('já entra como Aceita, decidida pelo admin', saved.justificationReview?.decision === 'ACEITA' && saved.justificationReview.decidedById === adminId, saved.justificationReview)
+    check('com pendência sobrando, o app continua travado', (await call(promotor2, 'GET', '/promotor/day')).data.lateJustifications === past.length - 1)
+    r = await call(promotor2, 'POST', '/promotor/lunch/start', {})
+    check('e a API continua recusando as ações do promotor', r.status === 409 && r.data.code === 'JUSTIFICATIVA_PENDENTE', r.data)
+
+    // O app do promotor com a lista antiga: o cliente que o admin justificou é recusado como "a lista mudou"
+    r = await call(promotor2, 'POST', '/promotor/late-justifications', { justifications: [{ visitId: v1.id, reasonId, text: 'Texto do promotor depois do admin.' }] })
+    check('promotor com a lista antiga recebe "a lista mudou"', r.status === 409 && r.data.code === 'ROTEIRO_MUDOU', r.data)
+    r = await post({})
+    check('justificar de novo o que já foi justificado é recusado', r.status === 409 && r.data.code === 'ROTEIRO_MUDOU', r.data)
+
+    // O restante, com corte da avaliação depois do 2º dia: o que é anterior ao corte é justificado, mas sem avaliação
+    const rest = pastIds.filter((id) => id !== v1.id)
+    const cut = addDays(v2.date.toISOString().slice(0, 10), 1)
+    const beforeCut = past.filter((v) => v.id !== v1.id && v.date.toISOString().slice(0, 10) < cut).length
+    await prisma.setting.upsert({ where: { key: 'justificationReviewFrom' }, create: { key: 'justificationReviewFrom', value: cut }, update: { value: cut } })
+    r = await post({ visitIds: rest })
+    await prisma.setting.delete({ where: { key: 'justificationReviewFrom' } }).catch(() => undefined)
+    check('o restante destrava o promotor', r.status === 200 && r.data.justified === rest.length && r.data.remaining === 0, r.data)
+    check('antes do corte da avaliação: justificada, sem decisão', r.data.accepted === rest.length - beforeCut && (await prisma.justificationReview.count({ where: { visitId: v2.id } })) === 0, { accepted: r.data.accepted, beforeCut })
+    check('sem pendência, o app destrava', (await call(promotor2, 'GET', '/promotor/day')).data.lateJustifications === 0)
+    r = await call(admin, 'GET', '/admin/late-justifications')
+    check('o promotor sai da lista dos travados', !(r.data.promotores as any[]).some((p) => p.promotor.id === p2Id), r.data)
+
+    // Na avaliação: aparece quem justificou; o supervisor não muda a decisão do admin
+    r = await call(supervisor, 'GET', `/supervisor/justifications?state=aceitas&promotorId=${p2Id}&pageSize=200`)
+    const vAfter = past.find((v) => v.date.toISOString().slice(0, 10) >= cut)!
+    check('há visita depois do corte para o teste', !!vAfter && vAfter.id !== v1.id)
+    const item = (r.data.items as any[]).find((i) => i.id === vAfter.id)
+    check('a lista de avaliação mostra quem justificou e a decisão do admin', item?.justifiedBy?.id === adminId && item.review?.decision === 'ACEITA' && item.review.decidedBy.role === 'ADMIN' && item.locked === true, item)
+    r = await call(supervisor, 'GET', `/supervisor/justifications?state=todas&promotorId=${p2Id}&pageSize=200`)
+    const own = (r.data.items as any[]).find((i) => i.id !== v1.id && !pastIds.includes(i.id))
+    check('justificativa feita pelo próprio promotor vem sem "justificada por"', !own || own.justifiedBy === null, own)
+    r = await call(supervisor, 'POST', '/supervisor/justifications/decide', { visitIds: [vAfter.id], decision: 'RECUSADA' })
+    check('supervisor não muda a decisão do admin', r.status === 409 && r.data.code === 'DECISAO_DO_ADMIN', r.data)
+    r = await call(admin, 'POST', '/supervisor/justifications/decide', { visitIds: [vAfter.id], decision: 'RECUSADA', note: 'Revisto.' })
+    check('o admin ainda pode mudar para Recusada', r.status === 200, r.data)
+    check('outro promotor não foi afetado', await untouched([other.id]))
+  }
+  if (savedLock) await prisma.setting.update({ where: { key: lockKey }, data: { value: savedLock.value as never } })
+  else await prisma.setting.delete({ where: { key: lockKey } }).catch(() => undefined)
+  if (savedClosed) await prisma.setting.upsert({ where: { key: closedKey }, create: { key: closedKey, value: savedClosed.value as never }, update: { value: savedClosed.value as never } })
 }
 
 console.log('Premiação (cálculo, faixas editáveis, fechamento e planilha)')
@@ -1616,7 +1738,9 @@ console.log('Premiação (cálculo, faixas editáveis, fechamento e planilha)')
     const pendRes = await call(admin, 'GET', `/admin/photos?status=pendentes&promotorId=${p2Id}&${q}`)
     const pend = ids(pendRes)
     const all = ids(await call(admin, 'GET', `/admin/photos?status=todas&promotorId=${p2Id}&${q}`))
-    check('painel: pendentes só com fotos de depois', pend.length === 7 && (pendRes.data.items as any[]).every((p) => p.type === 'DEPOIS'), pend.length)
+    const meAdmin = (await call(admin, 'GET', '/auth/me')).data.id as string
+    const expected = await prisma.photo.count({ where: { visitId: vDone1.id, type: 'DEPOIS', audits: { none: { auditorId: meAdmin } } } })
+    check('painel: pendentes só com fotos de depois', pend.length === expected && expected > 0 && (pendRes.data.items as any[]).every((p) => p.type === 'DEPOIS'), { pend: pend.length, expected })
     check('painel: "todas" continua mostrando antes e fachada', all.includes(antesPendente.id) && all.includes(fachada.id) && all.includes(antesAvaliada.id), all.length)
     const appPend = ids(await call(admin, 'GET', `/audit/photos?status=pendentes&${q}`))
     const appAll = ids(await call(admin, 'GET', `/audit/photos?status=todas&${q}`))

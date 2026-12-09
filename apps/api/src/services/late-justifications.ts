@@ -1,6 +1,7 @@
 import { prisma, type Prisma } from '../db'
 import { fromDbDate, toDbDate, todayIn } from '../lib/dates'
-import { badRequest, conflict, ruleViolation } from '../lib/errors'
+import { badRequest, conflict, notFound, ruleViolation } from '../lib/errors'
+import { assertMonthsOpen, reviewFromDate } from './justification-reviews'
 import { getSettings } from './settings'
 
 /**
@@ -113,4 +114,95 @@ export async function justifyLate(promotorId: string, items: LateJustification[]
     }
   })
   return { justified: items.length, remaining: await countLateJustifications(promotorId) }
+}
+
+// ---------------- Justificar pelo promotor (só administrador, pelo painel) ----------------
+
+export const MAX_JUSTIFY_FOR_PROMOTOR = 500
+
+/** Promotores com clientes de dias anteriores sem justificativa (que travam o app), com o total e o período. */
+export async function lateJustificationsOverview() {
+  const from = await lockFrom()
+  const today = todayIn()
+  if (!from || from >= today) return { promotores: [] }
+  const rows = await prisma.visit.groupBy({
+    by: ['promotorId'],
+    where: { status: 'PENDENTE', date: { gte: toDbDate(from), lt: toDbDate(today) }, promotor: { role: 'PROMOTOR' } },
+    _count: true,
+    _min: { date: true },
+    _max: { date: true },
+  })
+  const users = await prisma.user.findMany({ where: { id: { in: rows.map((r) => r.promotorId) } }, select: { id: true, name: true } })
+  return {
+    promotores: rows
+      .map((r) => ({
+        promotor: users.find((u) => u.id === r.promotorId) ?? { id: r.promotorId, name: '—' },
+        count: r._count,
+        from: r._min.date ? fromDbDate(r._min.date) : null,
+        to: r._max.date ? fromDbDate(r._max.date) : null,
+      }))
+      .sort((a, b) => a.promotor.name.localeCompare(b.promotor.name, 'pt-BR')),
+  }
+}
+
+/** Clientes a justificar de um promotor (a mesma lista que aparece na trava do app dele). */
+export async function lateJustificationsOf(promotorId: string) {
+  const promotor = await prisma.user.findFirst({ where: { id: promotorId, role: 'PROMOTOR' }, select: { id: true, name: true } })
+  if (!promotor) throw notFound('Promotor')
+  return { promotor, ...(await listLateJustifications(promotorId)) }
+}
+
+/**
+ * O administrador justifica, de uma vez, clientes de dias anteriores de um promotor (o mesmo motivo e texto para
+ * todos) e a justificativa já entra como Aceita, decidida por ele (não desconta da aderência e o supervisor não muda).
+ * Fica registrado quem justificou (justifiedById). Tudo na mesma transação: ou entram todas, ou nenhuma. Só valem
+ * clientes que travam o app (dias anteriores, a partir da data da trava, ainda pendentes). O app do promotor destrava
+ * quando não sobra nenhum.
+ */
+export async function justifyLateForPromotor(
+  adminId: string,
+  body: { promotorId: string; visitIds: string[]; reasonId: string; text: string },
+) {
+  const ids = [...new Set(body.visitIds)]
+  if (ids.length === 0) throw badRequest('Nenhum cliente selecionado.')
+  if (ids.length > MAX_JUSTIFY_FOR_PROMOTOR) throw badRequest(`Selecione no máximo ${MAX_JUSTIFY_FOR_PROMOTOR} clientes de uma vez.`)
+  const promotor = await prisma.user.findFirst({ where: { id: body.promotorId, role: 'PROMOTOR' }, select: { id: true } })
+  if (!promotor) throw notFound('Promotor')
+  const where = await lateWhere(body.promotorId)
+  if (!where) throw conflict('Este promotor não tem clientes de dias anteriores para justificar.', 'ROTEIRO_MUDOU')
+
+  const [visits, reason, settings, reviewFrom] = await Promise.all([
+    prisma.visit.findMany({ where: { ...where, id: { in: ids } }, select: { id: true, date: true } }),
+    prisma.justificationReason.findFirst({ where: { id: body.reasonId, active: true }, select: { id: true } }),
+    getSettings(body.promotorId),
+    reviewFromDate(),
+  ])
+  if (visits.length !== ids.length) {
+    throw conflict('Algum cliente não está mais pendente (o promotor pode ter justificado agora). Atualize a lista.', 'ROTEIRO_MUDOU')
+  }
+  if (!reason) throw badRequest('Motivo de justificativa inválido.')
+  const text = body.text.trim()
+  if (!text) throw badRequest('Escreva a justificativa.')
+  const min = settings.justificationMinLength
+  if (text.length < min) throw ruleViolation(`Descreva a justificativa com pelo menos ${min} caracteres.`, 'JUSTIFICATIVA_CURTA')
+  await assertMonthsOpen(visits.map((v) => v.date))
+
+  const now = new Date()
+  // Sem avaliação para dias anteriores ao início da avaliação (eles não aparecem na lista; não acontece com as datas atuais)
+  const reviewed = visits.filter((v) => !reviewFrom || fromDbDate(v.date) >= reviewFrom).map((v) => v.id)
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.visit.updateMany({
+      where: { id: { in: ids }, promotorId: body.promotorId, status: 'PENDENTE' },
+      data: { status: 'JUSTIFICADA', justificationReasonId: reason.id, justificationText: text, justifiedAt: now, justifiedById: adminId },
+    })
+    if (count !== ids.length) throw conflict('Algum cliente não está mais pendente (o promotor pode ter justificado agora). Atualize a lista.', 'ROTEIRO_MUDOU')
+    for (const visitId of reviewed) {
+      await tx.justificationReview.upsert({
+        where: { visitId },
+        create: { visitId, decision: 'ACEITA', note: null, decidedById: adminId },
+        update: { decision: 'ACEITA', note: null, decidedById: adminId },
+      })
+    }
+  })
+  return { justified: ids.length, accepted: reviewed.length, remaining: await countLateJustifications(body.promotorId) }
 }

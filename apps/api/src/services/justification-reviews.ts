@@ -123,6 +123,7 @@ const itemInclude = {
   promotor: { select: { id: true, name: true } },
   client: { select: { id: true, name: true, city: true } },
   justificationReason: { select: { id: true, label: true } },
+  justifiedBy: { select: { id: true, name: true } },
   justificationReview: { include: { decidedBy: { select: { id: true, name: true, role: true } } } },
 } satisfies Prisma.VisitInclude
 
@@ -139,6 +140,8 @@ function serializeItem(v: Item, user: AuthUser) {
     reason: v.justificationReason,
     text: v.justificationText,
     justifiedAt: v.justifiedAt,
+    /** Administrador que justificou no lugar do promotor (null: o próprio promotor) */
+    justifiedBy: v.justifiedBy,
     /** Justificada depois do dia da visita (trava da justificativa) */
     late: !!v.justifiedAt && todayIn(env.timezone, v.justifiedAt) > date,
     review: r
@@ -222,6 +225,7 @@ export async function discardJustification(tx: Prisma.TransactionClient, visitId
       reasonLabel: v.justificationReason?.label ?? null,
       text: v.justificationText,
       justifiedAt: v.justifiedAt,
+      justifiedById: v.justifiedById,
       justifyLat: v.justifyLat,
       justifyLng: v.justifyLng,
       decision: r?.decision ?? null,
@@ -233,6 +237,6 @@ export async function discardJustification(tx: Prisma.TransactionClient, visitId
   await tx.justificationReview.deleteMany({ where: { visitId } })
   await tx.visit.update({
     where: { id: visitId },
-    data: { status: 'PENDENTE', justificationReasonId: null, justificationText: null, justifiedAt: null, justifyLat: null, justifyLng: null },
+    data: { status: 'PENDENTE', justificationReasonId: null, justificationText: null, justifiedAt: null, justifiedById: null, justifyLat: null, justifyLng: null },
   })
 }
