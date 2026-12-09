@@ -1376,8 +1376,14 @@ console.log('Trava da justificativa (cliente de dia anterior sem justificativa)'
       check('justificativa curta recusada', r.status === 422 && r.data.code === 'JUSTIFICATIVA_CURTA' && r.data.details?.visitId === a.id, r.data)
     }
     const text = 'Fiquei doente e não consegui trabalhar neste dia.'
-    r = await call(p2, 'POST', '/promotor/late-justifications', { justifications: listed.map((visitId) => ({ visitId, reasonId, text })) })
-    check('dia inteiro justificado de uma vez destrava o promotor', r.status === 200 && r.data.remaining === 0 && r.data.justified === listed.length, r.data)
+    // O app manda só os clientes marcados: uma parte agora, o resto depois
+    r = await call(p2, 'POST', '/promotor/late-justifications', { justifications: [{ visitId: a.id, reasonId, text }] })
+    check('justificar só os marcados grava esses e mantém a trava com o resto', r.status === 200 && r.data.justified === 1 && r.data.remaining === listed.length - 1, r.data)
+    r = await call(p2, 'POST', '/promotor/lunch/start', {})
+    check('com parte ainda pendente, a trava continua', r.status === 409 && r.data.code === 'JUSTIFICATIVA_PENDENTE', r.data)
+    const rest = listed.filter((id) => id !== a.id)
+    r = await call(p2, 'POST', '/promotor/late-justifications', { justifications: rest.map((visitId) => ({ visitId, reasonId, text })) })
+    check('os demais marcados de uma vez destravam o promotor', r.status === 200 && r.data.remaining === 0 && r.data.justified === rest.length, r.data)
     const justifiedA = await prisma.visit.findUnique({ where: { id: a.id } })
     check('a visita fica justificada, com a data em que foi justificada', justifiedA?.status === 'JUSTIFICADA' && justifiedA.justificationText === text && !!justifiedA.justifiedAt && todayIn(env.timezone, justifiedA.justifiedAt) === today, justifiedA)
     day2 = await call(p2, 'GET', '/promotor/day')

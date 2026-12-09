@@ -88,7 +88,7 @@ export async function promotorRoutes(app: FastifyInstance) {
   /** Clientes de dias anteriores que ficaram sem atendimento e sem justificativa, por dia. */
   app.get('/late-justifications', async (req) => listLateJustifications(req.user.sub))
 
-  /** Justifica os clientes de dias anteriores (um a um, ou o dia inteiro com o mesmo motivo e texto). */
+  /** Justifica clientes de dias anteriores (só os enviados; o app manda os marcados pelo promotor, com o mesmo motivo e texto). */
   app.post('/late-justifications', async (req) => {
     const body = parse(
       z.object({ justifications: z.array(z.object({ visitId: zId, reasonId: zId, text: z.string().max(2000).optional() })).min(1).max(500) }),

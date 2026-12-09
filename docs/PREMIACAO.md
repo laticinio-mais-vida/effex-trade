@@ -26,7 +26,7 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 | Quem avalia | O supervisor avalia a equipe dele pelo app. O admin avalia pelo painel e pode mudar a decisão do supervisor. Cada um avalia no seu ritmo e pode mudar a decisão até o mês fechar. |
 | Avaliar em lote | É possível selecionar várias justificativas de uma vez, e há um contador de pendentes. |
 | O promotor vê a decisão? | **Não.** Ele só vê o status das fotos, como já acontece hoje. |
-| Trava no app | Se um cliente de dia anterior ficar sem justificativa, o app do promotor trava inteiro até ele justificar. A trava também vale no servidor. Não existe recusa automática. Tem o botão "justificar o dia inteiro". A trava só vale a partir do lançamento. |
+| Trava no app | Se um cliente de dia anterior ficar sem justificativa, o app do promotor trava inteiro até ele justificar. A trava também vale no servidor. Não existe recusa automática. O promotor marca os clientes (um, o dia inteiro ou todos de uma vez) e escreve um motivo e texto para os marcados (mudou em 09/12/2026: antes era um a um ou "justificar o dia inteiro", dia por dia). A trava só vale a partir do lançamento. |
 | Fechar o mês | Só depois de tudo avaliado. O fechamento grava uma foto dos números e exporta uma planilha. A premiação é paga no início do mês seguinte, referente ao mês anterior completo. |
 | Justificativas antigas | **Só entram na avaliação as de 01/12/2026 em diante.** Os meses anteriores já foram fechados fora do sistema: as justificativas deles não aparecem na lista, não entram no contador e não podem ser decididas. Também não travam o app (a trava vale só a partir do lançamento). A data fica na configuração `justificationReviewFrom`, gravada por migração. |
 | Aba Premiação | Só para o admin. Faixas editáveis. Permite tirar um promotor da média do supervisor. |
@@ -56,7 +56,7 @@ Hoje a parte manual é ler as justificativas e separar o que foi culpa do promot
 - `apps/api/scripts/smoke.ts`: nova seção "Trava da justificativa".
 
 **No app**
-- `apps/mobile/src/features/promotor/LateJustificationGate.tsx`: tela cheia por cima de tudo. Os clientes aparecem separados por dia, com a opção "justificar o dia inteiro" e o botão "Sair da conta".
+- `apps/mobile/src/features/promotor/LateJustificationGate.tsx`: tela cheia por cima de tudo. Os clientes aparecem separados por dia; o promotor marca um, o dia ou todos e, na etapa seguinte, escreve o motivo e o texto dos marcados. Cada envio grava só os marcados, e a lista diminui até liberar o app. Tem o botão "Sair da conta".
 - `apps/mobile/src/features/promotor/ReasonOptions.tsx`: a escolha de motivo saiu da tela de encerrar o roteiro e virou um componente próprio, usado nas duas telas.
 - `apps/mobile/src/app/promotor/_layout.tsx`: mostra a tela da trava.
 - `apps/mobile/src/lib/api.ts`, `events.ts`, `types.ts` e `features/promotor/DayContext.tsx`: se a API responder `JUSTIFICATIVA_PENDENTE`, o app recarrega o dia e mostra a trava.

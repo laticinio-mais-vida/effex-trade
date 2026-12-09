@@ -1,108 +1,127 @@
-import { useEffect, useState } from 'react'
-import { Alert, Modal, Switch, Text, View } from 'react-native'
+import { Ionicons } from '@expo/vector-icons'
+import { useEffect, useState, type ReactNode } from 'react'
+import { Alert, Modal, Pressable, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Banner, Button, Card, ErrorView, Field, LoadingView, Muted, Row, Screen, styles, TextAction } from '@/components/ui'
+import { Banner, Button, Card, ErrorView, Field, LoadingView, Muted, Screen, SectionTitle, styles, TextAction } from '@/components/ui'
 import { useDay } from '@/features/promotor/DayContext'
 import { ReasonOptions } from '@/features/promotor/ReasonOptions'
 import { api, ApiError, errorMessage } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { formatLongDate } from '@/lib/format'
-import { borders, colors, elevated, space, type } from '@/lib/theme'
+import { borders, colors, elevated, sizes, space, type } from '@/lib/theme'
 import { useQuery } from '@/lib/useQuery'
+
+type LateVisit = { id: string; position: number; client: { id: string; name: string; city: string | null } }
 
 type LateList = {
   count: number
-  days: { date: string; visits: { id: string; position: number; client: { id: string; name: string; city: string | null } }[] }[]
+  days: { date: string; visits: LateVisit[] }[]
   reasons: { id: string; label: string }[]
   justificationMinLength: number
 }
 
-type Entry = { reasonId: string | null; text: string }
-const EMPTY: Entry = { reasonId: null, text: '' }
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 /**
  * Trava da justificativa: enquanto houver cliente de dia anterior sem atendimento e sem justificativa, o app do promotor
- * mostra só esta tela, por cima de todas as outras (a API também recusa as outras ações). Cada dia pode ser justificado
- * cliente a cliente ou inteiro, com o mesmo motivo e texto (ex.: doença).
+ * mostra só esta tela, por cima de todas as outras (a API também recusa as outras ações).
  */
 export function LateJustificationGate() {
   const { day } = useDay()
   const locked = !!day?.lateJustifications && day.lateJustifications > 0
   if (!locked) return null
-  // Modal em tela cheia: cobre as abas e segura o botão voltar do Android (onRequestClose não fecha)
-  return (
-    <Modal visible animationType="fade" statusBarTranslucent onRequestClose={() => undefined}>
-      <LateJustificationScreen />
-    </Modal>
-  )
+  return <LateJustificationScreen />
 }
 
+/**
+ * Em duas etapas: o promotor marca os clientes que ficaram sem atendimento pelo mesmo motivo (um só, o dia inteiro ou
+ * todos de uma vez, ex.: ficou sem celular a semana toda) e escreve o motivo e o texto, que valem para os marcados. Cada
+ * envio grava só os marcados; a lista diminui até esvaziar e o app ser liberado.
+ */
 function LateJustificationScreen() {
   const insets = useSafeAreaInsets()
   const { reload: reloadDay } = useDay()
   const { logout } = useAuth()
   const query = useQuery(() => api<LateList>('/promotor/late-justifications'))
-  const [entries, setEntries] = useState<Record<string, Entry>>({})
-  const [wholeDay, setWholeDay] = useState<Record<string, boolean>>({})
-  const [errors, setErrors] = useState<Record<string, string>>({})
+  const data = query.data
+  const [selected, setSelected] = useState<string[]>([])
+  const [writing, setWriting] = useState(false)
+  const [reasonId, setReasonId] = useState<string | null>(null)
+  const [text, setText] = useState('')
+  const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [sent, setSent] = useState<{ justified: number; remaining: number } | null>(null)
 
   // A lista esvaziou (justificado em outro aparelho, ou o supervisor tirou o cliente do roteiro): libera o app
-  const emptied = query.data?.count === 0
+  const emptied = data?.count === 0
   useEffect(() => {
     if (emptied) void reloadDay()
   }, [emptied, reloadDay])
 
-  const header = (
-    <View style={{ paddingTop: insets.top + space.md, paddingHorizontal: space.lg, paddingBottom: space.sm, backgroundColor: colors.fundo }}>
-      <Text style={type.titulo}>Justificativas pendentes</Text>
+  // Marcados que saíram da lista ao recarregar deixam de contar
+  useEffect(() => {
+    if (!data) return
+    const ids = new Set(data.days.flatMap((d) => d.visits.map((v) => v.id)))
+    setSelected((prev) => prev.filter((id) => ids.has(id)))
+  }, [data])
+
+  // Modal em tela cheia: cobre as abas e segura o botão voltar do Android, que só volta da etapa do motivo para a lista
+  const frame = (content: ReactNode) => (
+    <Modal visible animationType="fade" statusBarTranslucent onRequestClose={() => setWriting(false)}>
+      <View style={{ flex: 1, backgroundColor: colors.fundo }}>
+        <View style={{ paddingTop: insets.top + space.md, paddingHorizontal: space.lg, paddingBottom: space.sm, backgroundColor: colors.fundo }}>
+          <Text style={type.titulo}>Justificativas pendentes</Text>
+        </View>
+        {content}
+      </View>
+    </Modal>
+  )
+
+  if (query.loading && !data) return frame(<LoadingView text="Carregando os clientes pendentes..." />)
+  if (query.error && !data) return frame(<ErrorView message={query.error} onRetry={query.refresh} />)
+  if (!data || emptied) return frame(<LoadingView />)
+
+  const min = data.justificationMinLength
+  const chosen = new Set(selected)
+  const allIds = data.days.flatMap((d) => d.visits.map((v) => v.id))
+  const allChosen = allIds.every((id) => chosen.has(id))
+  const mark = (ids: string[], on: boolean) => {
+    const set = new Set(ids)
+    setSelected((prev) => (on ? [...prev.filter((id) => !set.has(id)), ...ids] : prev.filter((id) => !set.has(id))))
+  }
+  const footer = (children: ReactNode) => (
+    <View style={{ padding: space.lg, paddingBottom: space.lg + insets.bottom, borderTopWidth: borders.fina, borderColor: colors.divisoria, backgroundColor: colors.superficie, ...elevated }}>
+      {children}
     </View>
   )
 
-  if (query.loading && !query.data) return <LoadingView text="Carregando os clientes pendentes..." />
-  if (query.error && !query.data) {
-    return (
-      <View style={{ flex: 1, backgroundColor: colors.fundo }}>
-        {header}
-        <ErrorView message={query.error} onRetry={query.refresh} />
-      </View>
-    )
-  }
-  const data = query.data
-  if (!data) return null
-  const min = data.justificationMinLength
-
-  if (emptied) return <LoadingView />
-
-  const keyFor = (date: string, visitId: string) => (wholeDay[date] ? `dia:${date}` : visitId)
-  const entryOf = (date: string, visitId: string) => entries[keyFor(date, visitId)] ?? EMPTY
-  const isFilled = (e: Entry) => !!e.reasonId && e.text.trim().length >= min
-  const all = data.days.flatMap((d) => d.visits.map((v) => ({ date: d.date, visit: v })))
-  const missing = all.filter(({ date, visit }) => !isFilled(entryOf(date, visit.id))).length
-  const set = (key: string, patch: Partial<Entry>) => setEntries((prev) => ({ ...prev, [key]: { ...(prev[key] ?? EMPTY), ...patch } }))
-
   async function submit() {
+    if (!reasonId) return
     setBusy(true)
-    setErrors({})
+    setError(null)
     try {
-      await api('/promotor/late-justifications', {
-        body: {
-          justifications: all.map(({ date, visit }) => {
-            const e = entryOf(date, visit.id)
-            return { visitId: visit.id, reasonId: e.reasonId!, text: e.text.trim() }
-          }),
-        },
+      const res = await api<{ justified: number; remaining: number }>('/promotor/late-justifications', {
+        body: { justifications: selected.map((visitId) => ({ visitId, reasonId, text: text.trim() })) },
       })
-      await reloadDay()
-      Alert.alert('Pronto', 'Justificativas enviadas. O app está liberado.')
+      setSelected([])
+      setReasonId(null)
+      setText('')
+      setWriting(false)
+      setSent(res)
+      if (res.remaining === 0) {
+        await reloadDay()
+        Alert.alert('Pronto', 'Justificativas enviadas. O app está liberado.')
+      } else {
+        await query.reload()
+      }
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'JUSTIFICATIVA_CURTA' && e.details?.visitId) {
-        const date = all.find((x) => x.visit.id === e.details.visitId)?.date
-        setErrors({ [date && wholeDay[date] ? `dia:${date}` : e.details.visitId]: e.message })
+      if (e instanceof ApiError && e.code === 'JUSTIFICATIVA_CURTA') {
+        setError(e.message)
       } else if (e instanceof ApiError && e.code === 'ROTEIRO_MUDOU') {
+        setWriting(false)
         await query.reload()
         await reloadDay()
-        Alert.alert('A lista mudou', e.message)
+        Alert.alert('A lista mudou', `${e.message} Confira os clientes marcados e envie de novo.`)
       } else {
         Alert.alert('Não foi possível enviar', errorMessage(e))
       }
@@ -111,90 +130,127 @@ function LateJustificationScreen() {
     }
   }
 
-  const errorStyle = (key: string) => (errors[key] ? { borderColor: colors.naoFeito, borderWidth: borders.campo } : undefined)
-
-  return (
-    <View style={{ flex: 1, backgroundColor: colors.fundo }}>
-      {header}
+  if (writing && selected.length > 0) {
+    const ok = !!reasonId && text.trim().length >= min
+    const byDay = data.days.map((d) => ({ date: d.date, count: d.visits.filter((v) => chosen.has(v.id)).length })).filter((d) => d.count > 0)
+    return frame(
       <Screen
-        refreshing={query.refreshing}
-        onRefresh={query.refresh}
-        footer={
-          <View style={{ padding: space.lg, paddingBottom: space.lg + insets.bottom, borderTopWidth: borders.fina, borderColor: colors.divisoria, backgroundColor: colors.superficie, ...elevated }}>
-            <Button
-              title="Enviar justificativas"
-              onPress={submit}
-              loading={busy}
-              disabled={missing > 0}
-              missing={`Falta justificar ${missing} ${missing === 1 ? 'cliente' : 'clientes'}: escolha o motivo e explique com pelo menos ${min} caracteres`}
-            />
-          </View>
-        }
+        footer={footer(
+          <Button
+            title={`Enviar justificativa (${plural(selected.length, 'cliente', 'clientes')})`}
+            onPress={submit}
+            loading={busy}
+            disabled={!ok}
+            missing={!reasonId ? 'Escolha o motivo' : `Explique com pelo menos ${min} caracteres`}
+          />,
+        )}
       >
-        <Banner
-          tone="danger"
-          text={`${data.count === 1 ? '1 cliente de dia anterior ficou' : `${data.count} clientes de dias anteriores ficaram`} sem atendimento e sem justificativa. Justifique para continuar usando o app.`}
+        <Text style={styles.sectionTitle}>Justificar {plural(selected.length, 'cliente', 'clientes')}</Text>
+        {byDay.map((d) => (
+          <Muted key={d.date}>
+            {formatLongDate(d.date)}: {plural(d.count, 'cliente', 'clientes')}
+          </Muted>
+        ))}
+        <Muted>O motivo e o texto valem para todos os clientes marcados.</Muted>
+        <Card>
+          <Text style={styles.label}>Motivo</Text>
+          <ReasonOptions reasons={data.reasons} value={reasonId} onChange={setReasonId} />
+          <Field
+            label="O que aconteceu"
+            value={text}
+            onChangeText={setText}
+            multiline
+            placeholder="Ex.: fiquei sem celular e não consegui usar o app"
+            error={error}
+            hint={`${text.trim().length}/${min} caracteres no mínimo`}
+          />
+        </Card>
+        <TextAction title="Voltar e mudar os clientes marcados" onPress={() => setWriting(false)} style={{ alignSelf: 'center' }} />
+      </Screen>,
+    )
+  }
+
+  return frame(
+    <Screen
+      refreshing={query.refreshing}
+      onRefresh={query.refresh}
+      footer={footer(
+        <Button
+          title={selected.length > 0 ? `Justificar ${plural(selected.length, 'cliente marcado', 'clientes marcados')}` : 'Justificar os clientes marcados'}
+          onPress={() => {
+            setError(null)
+            setWriting(true)
+          }}
+          disabled={selected.length === 0}
+          missing="Toque nos clientes para marcar os que ficaram sem atendimento pelo mesmo motivo"
+        />,
+      )}
+    >
+      <Banner
+        tone="danger"
+        text={`${data.count === 1 ? '1 cliente de dia anterior ficou' : `${data.count} clientes de dias anteriores ficaram`} sem atendimento e sem justificativa. Justifique para continuar usando o app.`}
+      />
+      {sent ? (
+        <Banner tone="success" text={`${plural(sent.justified, 'justificativa enviada', 'justificativas enviadas')}. Faltam ${plural(sent.remaining, 'cliente', 'clientes')}.`} />
+      ) : null}
+      <Muted>
+        Marque os clientes que ficaram sem atendimento pelo mesmo motivo e toque em Justificar: pode ser um só, o dia inteiro ou todos de uma vez. Os
+        que tiveram outro motivo você justifica em seguida, separado.
+      </Muted>
+      {allIds.length > 1 ? (
+        <TextAction
+          title={allChosen ? 'Desmarcar todos' : `Marcar todos (${allIds.length})`}
+          onPress={() => setSelected(allChosen ? [] : allIds)}
+          style={{ alignSelf: 'flex-start' }}
         />
+      ) : null}
 
-        {data.days.map((d) => {
-          const whole = !!wholeDay[d.date]
-          const dayKey = `dia:${d.date}`
-          return (
-            <View key={d.date} style={{ gap: space.sm }}>
-              <Text style={[styles.sectionTitle, { marginTop: space.sm }]}>
-                {formatLongDate(d.date)} · {d.visits.length} {d.visits.length === 1 ? 'cliente' : 'clientes'}
-              </Text>
-              {d.visits.length > 1 ? (
-                <Card>
-                  <Row style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}>
-                    <Text style={[styles.optionText, { flex: 1 }]}>Justificar o dia inteiro (mesmo motivo e texto para todos)</Text>
-                    <Switch value={whole} onValueChange={(on) => setWholeDay((prev) => ({ ...prev, [d.date]: on }))} trackColor={{ true: colors.marinho }} />
-                  </Row>
-                </Card>
-              ) : null}
+      {data.days.map((d) => {
+        const dayIds = d.visits.map((v) => v.id)
+        const dayChosen = dayIds.every((id) => chosen.has(id))
+        return (
+          <View key={d.date} style={{ gap: space.sm }}>
+            <SectionTitle
+              right={
+                data.days.length > 1 && d.visits.length > 1 ? (
+                  <TextAction title={dayChosen ? 'Desmarcar o dia' : 'Marcar o dia'} onPress={() => mark(dayIds, !dayChosen)} />
+                ) : undefined
+              }
+            >
+              {formatLongDate(d.date)} · {plural(d.visits.length, 'cliente', 'clientes')}
+            </SectionTitle>
+            {d.visits.map((v) => (
+              <LateRow key={v.id} visit={v} checked={chosen.has(v.id)} onPress={() => mark([v.id], !chosen.has(v.id))} />
+            ))}
+          </View>
+        )
+      })}
 
-              {whole ? (
-                <Card style={errorStyle(dayKey)}>
-                  <Text style={styles.label}>Motivo para os {d.visits.length} clientes</Text>
-                  <ReasonOptions reasons={data.reasons} value={entryOf(d.date, '').reasonId} onChange={(reasonId) => set(dayKey, { reasonId })} />
-                  <Field
-                    label="O que aconteceu"
-                    value={entryOf(d.date, '').text}
-                    onChangeText={(text) => set(dayKey, { text })}
-                    multiline
-                    error={errors[dayKey] ?? null}
-                    hint={`${entryOf(d.date, '').text.trim().length}/${min} caracteres no mínimo`}
-                  />
-                  <Muted>Clientes: {d.visits.map((v) => v.client.name).join(', ')}</Muted>
-                </Card>
-              ) : (
-                d.visits.map((v) => {
-                  const e = entries[v.id] ?? EMPTY
-                  return (
-                    <Card key={v.id} style={errorStyle(v.id)}>
-                      <Text style={styles.optionText}>
-                        {v.position}. {v.client.name}
-                      </Text>
-                      {v.client.city ? <Muted>{v.client.city}</Muted> : null}
-                      <ReasonOptions reasons={data.reasons} value={e.reasonId} onChange={(reasonId) => set(v.id, { reasonId })} />
-                      <Field
-                        value={e.text}
-                        onChangeText={(text) => set(v.id, { text })}
-                        multiline
-                        placeholder="Explique por que não atendeu"
-                        error={errors[v.id] ?? null}
-                        hint={`${e.text.trim().length}/${min} caracteres no mínimo`}
-                      />
-                    </Card>
-                  )
-                })
-              )}
-            </View>
-          )
-        })}
+      <TextAction title="Sair da conta" onPress={() => void logout()} style={{ alignSelf: 'center', marginTop: space.lg }} />
+    </Screen>,
+  )
+}
 
-        <TextAction title="Sair da conta" onPress={() => void logout()} style={{ alignSelf: 'center', marginTop: space.lg }} />
-      </Screen>
-    </View>
+function LateRow({ visit, checked, onPress }: { visit: LateVisit; checked: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked }}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.card,
+        { flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md },
+        checked && { borderColor: colors.marinho, borderWidth: borders.campo },
+        pressed && styles.pressed,
+      ]}
+    >
+      <Ionicons name={checked ? 'checkbox' : 'square-outline'} size={sizes.icone} color={colors.marinho} />
+      <View style={{ flex: 1, gap: space.xs / 2 }}>
+        <Text style={styles.optionText}>
+          {visit.position}. {visit.client.name}
+        </Text>
+        {visit.client.city ? <Muted>{visit.client.city}</Muted> : null}
+      </View>
+    </Pressable>
   )
 }
