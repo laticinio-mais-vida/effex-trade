@@ -5,6 +5,7 @@ import { Stack, ThemeProvider } from 'expo-router'
 import * as SplashScreen from 'expo-splash-screen'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect } from 'react'
+import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { navigationTheme } from '@/components/navigation'
 import { ApkUpdatePrompt } from '@/features/ApkUpdate'
@@ -35,15 +36,18 @@ export default function RootLayout() {
   if (!ready) return null
 
   return (
-    <SafeAreaProvider>
-      <ThemeProvider value={navigationTheme}>
-        <AuthProvider>
-          <StatusBar style="dark" />
-          <AutoUpdates />
-          <ApkUpdatePrompt />
-          <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.fundo } }} />
-        </AuthProvider>
-      </ThemeProvider>
-    </SafeAreaProvider>
+    // Gestos (arrastar a folha para fechar) só funcionam dentro desta raiz
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <ThemeProvider value={navigationTheme}>
+          <AuthProvider>
+            <StatusBar style="dark" />
+            <AutoUpdates />
+            <ApkUpdatePrompt />
+            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.fundo } }} />
+          </AuthProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   )
 }
