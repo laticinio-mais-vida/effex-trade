@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tutorial do promotor: composição</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <!-- Um quadro do vídeo (1080 x 1920). engine.js desenha o instante pedido por window.renderAt(segundos). -->
+    <div id="frame">
+      <div id="bg"><i class="blob b1"></i><i class="blob b2"></i><i class="blob b3"></i></div>
+
+      <!-- O celular: a origem do #stage é o canto da tela do aparelho; lá dentro a medida é o ponto do print. -->
+      <div id="stage">
+        <div id="phone">
+          <i class="side s1"></i><i class="side s2"></i>
+          <div id="screen">
+            <div id="layers"></div>
+            <div id="inside"></div>
+            <div id="cameras"></div>
+            <div id="touches"></div>
+            <div id="status">
+              <span class="clock"></span>
+              <span class="icons">
+                <svg viewBox="0 0 18 14" width="16" height="12.5"><path d="M1 13h2.6V9.5H1zM5.3 13h2.6V7H5.3zM9.6 13h2.6V4.2H9.6zM13.9 13h2.6V1h-2.6z" fill="currentColor" /></svg>
+                <svg viewBox="0 0 18 14" width="16" height="12.5"><path d="M9 13.2 0.6 4.4a11.8 11.8 0 0 1 16.8 0z" fill="currentColor" /></svg>
+                <svg viewBox="0 0 26 14" width="24" height="13">
+                  <rect x="0.8" y="1.3" width="21" height="11.4" rx="3" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.55" />
+                  <rect x="2.6" y="3.1" width="14.5" height="7.8" rx="1.6" fill="currentColor" />
+                  <rect x="23" y="4.6" width="2" height="4.8" rx="1" fill="currentColor" opacity="0.55" />
+                </svg>
+              </span>
+            </div>
+            <div id="gesture"></div>
+          </div>
+          <i id="punch"></i>
+        </div>
+        <div id="outside"><svg id="arrows" width="412" height="915"></svg></div>
+      </div>
+
+      <div id="cards"></div>
+
+      <div id="hud">
+        <div class="in">
+          <div class="chapter"><b class="n"></b><span class="title"></span></div>
+          <img class="mark" src="/brand/marca/effex-trade-simbolo.svg" alt="" />
+          <div class="progress"><i class="fill"></i><div class="ticks"></div></div>
+        </div>
+      </div>
+
+      <div id="covers"></div>
+      <div id="captions"><p></p></div>
+    </div>
+    <script src="/out/video/timeline.js"></script>
+    <script src="engine.js"></script>
+  </body>
+</html>

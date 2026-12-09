@@ -1,0 +1,16 @@
+{
+  "name": "tutorial-promotor",
+  "private": true,
+  "description": "Gera o vídeo tutorial do app na visão do promotor (prints reais do app, narração e destaques)",
+  "scripts": {
+    "app": "node capture/build-app.mjs",
+    "fotos": "node photos/make-photos.mjs",
+    "prints": "node capture/capture.mjs",
+    "narracao": "node video/narrate.mjs",
+    "plano": "node video/plan.mjs",
+    "video": "node video/render.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.63.0"
+  }
+}

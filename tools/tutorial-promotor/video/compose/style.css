@@ -1,0 +1,207 @@
+/*
+ * Visual do vídeo. Duas medidas convivem aqui:
+ * - fora do celular (#frame, #hud, #captions, #cards, #covers): pixels do vídeo (1080 x 1920);
+ * - dentro de #stage: pontos do print (a tela do celular tem 412 x 915); o motor aplica a escala.
+ */
+@font-face { font-family: 'Public Sans'; font-weight: 400; src: url(/brand/fonts/PublicSans_400Regular.ttf); }
+@font-face { font-family: 'Public Sans'; font-weight: 600; src: url(/brand/fonts/PublicSans_600SemiBold.ttf); }
+@font-face { font-family: 'Public Sans'; font-weight: 700; src: url(/brand/fonts/PublicSans_700Bold.ttf); }
+@font-face { font-family: 'Public Sans'; font-weight: 700; font-style: italic; src: url(/brand/fonts/PublicSans_700Bold_Italic.ttf); }
+@font-face { font-family: Roboto; font-weight: 400; src: url(/assets/fonts/roboto-400.woff2) format('woff2'); }
+@font-face { font-family: Roboto; font-weight: 500; src: url(/assets/fonts/roboto-500.woff2) format('woff2'); }
+
+:root {
+  --marinho: #061d39;
+  --fundo: #04152b;
+  --verde: #25b827;
+  --creme: #fef7eb;
+  /* cor dos destaques do tutorial: não existe no app, então nunca se confunde com ele */
+  --destaque: #ff6a1f;
+  --veu: rgba(6, 29, 57, 0.5);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #000; }
+img { display: block; }
+
+#frame {
+  position: relative;
+  width: 1080px;
+  height: 1920px;
+  overflow: hidden;
+  background: var(--marinho);
+  color: #fff;
+  font-family: 'Public Sans', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- fundo (camada de ambiente) ---------- */
+#bg { position: absolute; inset: 0; background: radial-gradient(90% 60% at 50% 45%, #0d2f57 0%, #061d39 58%, #04152b 100%); }
+#bg .blob { position: absolute; left: 0; top: 0; width: 1100px; height: 1100px; margin: -550px 0 0 -550px; border-radius: 50%; }
+#bg .b1 { background: radial-gradient(closest-side, rgba(37, 184, 39, 0.2), rgba(37, 184, 39, 0)); }
+#bg .b2 { background: radial-gradient(closest-side, rgba(70, 130, 255, 0.2), rgba(70, 130, 255, 0)); }
+#bg .b3 { background: radial-gradient(closest-side, rgba(255, 106, 31, 0.1), rgba(255, 106, 31, 0)); }
+
+/* ---------- celular ---------- */
+#stage { position: absolute; left: 0; top: 0; width: 412px; height: 915px; transform-origin: 0 0; z-index: 10; }
+#phone {
+  position: absolute;
+  z-index: 0;
+  left: -11px;
+  top: -11px;
+  width: 434px;
+  height: 937px;
+  border-radius: 47px;
+  background: #0a0d12;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.16), 0 0 0 1px #000, 0 36px 80px rgba(0, 0, 0, 0.55), 0 8px 22px rgba(0, 0, 0, 0.35);
+}
+#phone .side { position: absolute; right: -3px; width: 4px; border-radius: 0 2px 2px 0; background: #1a2230; }
+#phone .s1 { top: 168px; height: 54px; }
+#phone .s2 { top: 246px; height: 92px; }
+#screen { position: absolute; z-index: 0; left: 11px; top: 11px; width: 412px; height: 915px; border-radius: 37px; overflow: hidden; background: #000; }
+#layers, #inside, #cameras, #touches { position: absolute; inset: 0; }
+/* cada grupo empilha por conta própria: a ordem dos prints (z-index de cada um) não passa por cima do resto */
+#layers { z-index: 1; }
+#inside { z-index: 2; }
+#cameras { z-index: 3; }
+#touches { z-index: 4; }
+#punch { position: absolute; z-index: 1; left: 50%; top: 20px; width: 13px; height: 13px; margin-left: -6.5px; border-radius: 50%; background: #05070a; box-shadow: 0 0 0 1.5px rgba(20, 26, 36, 0.9); }
+
+#status {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  top: 0;
+  width: 412px;
+  height: 32px;
+  padding: 3px 22px 0 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 500 13.5px/1 Roboto, sans-serif;
+  letter-spacing: 0.2px;
+  color: #1b1f24;
+}
+#status .icons { display: flex; align-items: center; gap: 6px; }
+#status[data-tone='light'] { color: #fff; }
+#gesture { position: absolute; z-index: 5; left: 50%; bottom: 8px; width: 108px; height: 4px; margin-left: -54px; border-radius: 2px; background: #1b1f24; opacity: 0.85; }
+#gesture[data-tone='light'] { background: #fff; }
+
+/* ---------- prints ---------- */
+.shot { position: absolute; left: 0; top: 0; width: 412px; height: 915px; background: #fff; }
+.shot img { position: absolute; left: 0; top: 0; width: 412px; }
+.shot .panel { position: absolute; inset: 0; }
+.shot .mid, .shot .hdr, .shot .ftr, .shot .back { position: absolute; left: 0; top: 0; width: 412px; overflow: hidden; }
+.shot .dimmer { position: absolute; left: 0; right: 0; bottom: 0; background: var(--veu); }
+.shot .shade { position: absolute; inset: 0; background: var(--marinho); opacity: 0; }
+.shot.sheet { background: none; }
+
+/* ---------- destaques ---------- */
+#outside { position: absolute; z-index: 1; left: 0; top: 0; width: 412px; height: 915px; }
+#arrows { position: absolute; left: 0; top: 0; overflow: visible; z-index: 2; }
+.dim { position: absolute; box-shadow: 0 0 0 1400px rgba(6, 29, 57, 0.62); }
+.box {
+  position: absolute;
+  z-index: 1;
+  border: 3.25px solid var(--destaque);
+  box-shadow: 0 0 0 1.25px rgba(255, 255, 255, 0.95), inset 0 0 0 1.25px rgba(255, 255, 255, 0.95), 0 0 0 calc(1.25px + var(--halo, 4px)) rgba(255, 106, 31, var(--brilho, 0.3)), 0 6px 18px rgba(6, 29, 57, 0.22);
+}
+.arrow .halo { fill: none; stroke: #fff; stroke-width: 7.5; stroke-linecap: round; }
+.arrow .line { fill: none; stroke: var(--destaque); stroke-width: 4.25; stroke-linecap: round; }
+.arrow .head { fill: var(--destaque); stroke: #fff; stroke-width: 1.75; stroke-linejoin: round; paint-order: stroke; }
+.label {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: max-content;
+  max-width: 310px;
+  padding: 7px 13px 8px;
+  border: 2.5px solid var(--destaque);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--marinho);
+  font: 600 18px/1.28 'Public Sans', sans-serif;
+  box-shadow: 0 8px 22px rgba(6, 29, 57, 0.3);
+}
+.label .n { flex: none; width: 26px; height: 26px; margin-left: -3px; border-radius: 50%; background: var(--destaque); color: #fff; font: 700 15.5px/26px 'Public Sans', sans-serif; text-align: center; }
+
+/* toque do dedo */
+.tap { position: absolute; width: 0; height: 0; }
+.tap i { position: absolute; left: 0; top: 0; width: 46px; height: 46px; border-radius: 50%; }
+.tap .dot { background: rgba(6, 29, 57, 0.3); border: 2.5px solid #fff; box-shadow: 0 0 0 1.25px rgba(6, 29, 57, 0.55), 0 3px 10px rgba(6, 29, 57, 0.3); }
+.tap .ring { border: 2.5px solid rgba(6, 29, 57, 0.6); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7); }
+.tap.light .dot { background: rgba(255, 255, 255, 0.4); box-shadow: 0 0 0 1.25px rgba(0, 0, 0, 0.4); }
+.tap.light .ring { border-color: rgba(255, 255, 255, 0.8); box-shadow: none; }
+
+/* passagem de tempo */
+.lapse { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(6, 29, 57, 0.66); }
+.lapse .pill { display: flex; align-items: center; gap: 11px; padding: 13px 22px 13px 17px; border-radius: 30px; background: #fff; color: var(--marinho); font: 700 20px/1.2 'Public Sans', sans-serif; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35); }
+.lapse svg { flex: none; }
+
+/* ---------- câmera do celular (simulada) ---------- */
+.camera { position: absolute; inset: 0; background: #000; color: #fff; overflow: hidden; }
+.camera .finder { position: absolute; left: 0; top: 104px; width: 412px; height: 549px; overflow: hidden; background: #111; }
+.camera .finder img { width: 412px; height: 549px; object-fit: cover; }
+.camera .grid { position: absolute; inset: 0; background: linear-gradient(to right, transparent 33.2%, rgba(255, 255, 255, 0.22) 33.2%, rgba(255, 255, 255, 0.22) 33.45%, transparent 33.45%, transparent 66.55%, rgba(255, 255, 255, 0.22) 66.55%, rgba(255, 255, 255, 0.22) 66.8%, transparent 66.8%), linear-gradient(to bottom, transparent 33.2%, rgba(255, 255, 255, 0.22) 33.2%, rgba(255, 255, 255, 0.22) 33.4%, transparent 33.4%, transparent 66.6%, rgba(255, 255, 255, 0.22) 66.6%, rgba(255, 255, 255, 0.22) 66.8%, transparent 66.8%); }
+.camera .top { position: absolute; left: 0; top: 44px; width: 412px; height: 48px; display: flex; align-items: center; justify-content: space-between; padding: 0 26px; }
+.camera .top svg { opacity: 0.92; }
+.camera .note { padding: 6px 13px; border-radius: 14px; background: rgba(255, 255, 255, 0.16); font: 600 12.5px/1 'Public Sans', sans-serif; letter-spacing: 0.2px; }
+.camera .modes { position: absolute; left: 0; top: 678px; width: 412px; display: flex; justify-content: center; gap: 26px; font: 600 12.5px/1 'Public Sans', sans-serif; letter-spacing: 1px; color: rgba(255, 255, 255, 0.55); }
+.camera .modes b { color: #ffd54a; font-weight: 700; }
+.camera .bar { position: absolute; left: 0; top: 748px; width: 412px; height: 88px; }
+.camera .thumb { position: absolute; left: 50px; top: 20px; width: 48px; height: 48px; border-radius: 12px; border: 2px solid rgba(255, 255, 255, 0.75); background: #2a2f36; }
+.camera .shutter { position: absolute; left: 50%; top: 6px; width: 76px; height: 76px; margin-left: -38px; border-radius: 50%; border: 4px solid #fff; }
+.camera .shutter b { position: absolute; inset: 5px; border-radius: 50%; background: #fff; }
+.camera .flip { position: absolute; right: 50px; top: 20px; width: 48px; height: 48px; border-radius: 50%; background: rgba(255, 255, 255, 0.16); display: flex; align-items: center; justify-content: center; }
+.camera .flash { position: absolute; inset: 0; background: #fff; opacity: 0; }
+
+/* ---------- barra de cima: capítulo e andamento ---------- */
+#hud { position: absolute; z-index: 30; left: 0; top: 0; width: 1080px; height: 124px; background: var(--fundo); }
+#hud::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 34px; background: linear-gradient(rgba(4, 21, 43, 0.7), rgba(4, 21, 43, 0)); }
+#hud .in { position: absolute; inset: 0; }
+#hud .chapter { position: absolute; left: 44px; top: 0; height: 118px; display: flex; align-items: center; gap: 20px; }
+#hud .n { width: 58px; height: 58px; border-radius: 17px; background: var(--verde); color: var(--marinho); font: 700 33px/58px 'Public Sans', sans-serif; text-align: center; }
+#hud .title { font: italic 700 37px/1.1 'Public Sans', sans-serif; white-space: nowrap; }
+#hud .mark { position: absolute; right: 44px; top: 35px; height: 48px; }
+#hud .progress { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: rgba(255, 255, 255, 0.13); }
+#hud .fill { position: absolute; inset: 0; transform-origin: 0 50%; background: var(--verde); }
+#hud .ticks i { position: absolute; top: 0; width: 3px; height: 6px; margin-left: -1.5px; background: var(--fundo); }
+
+/* ---------- legenda ---------- */
+#captions { position: absolute; z-index: 50; left: 0; top: 1660px; width: 1080px; height: 260px; display: flex; align-items: center; justify-content: center; background: var(--fundo); }
+#captions::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 34px; background: linear-gradient(rgba(4, 21, 43, 0), rgba(4, 21, 43, 0.7)); }
+#captions p { margin: 0; padding: 0 58px 16px; font: 600 43px/1.32 'Public Sans', sans-serif; text-align: center; text-wrap: balance; }
+
+/* ---------- cartão de capítulo ---------- */
+#cards { position: absolute; z-index: 20; left: 0; top: 124px; width: 1080px; height: 1536px; overflow: hidden; }
+.chapter-card { position: absolute; inset: 0; }
+.chapter-card .sweep, .chapter-card .paper { position: absolute; inset: 0; }
+.chapter-card .sweep { background: var(--verde); }
+.chapter-card .paper { background: var(--creme); color: var(--marinho); display: flex; flex-direction: column; justify-content: center; padding: 0 96px 60px; }
+.chapter-card .kicker { font: 700 34px/1 'Public Sans', sans-serif; letter-spacing: 5px; text-transform: uppercase; color: #1c8f1e; }
+.chapter-card .num { margin: 34px 0 30px; width: 150px; height: 150px; border-radius: 42px; background: var(--marinho); color: #fff; font: 700 96px/150px 'Public Sans', sans-serif; text-align: center; }
+.chapter-card h2 { margin: 0; font: italic 700 92px/1.08 'Public Sans', sans-serif; letter-spacing: -1px; text-wrap: balance; }
+.chapter-card .rule { margin-top: 44px; width: 180px; height: 10px; border-radius: 5px; background: var(--verde); transform-origin: 0 50%; }
+
+/* ---------- abertura e fecho ---------- */
+#covers { position: absolute; z-index: 40; left: 0; top: 0; width: 1080px; height: 1660px; overflow: hidden; }
+.cover { position: absolute; inset: 0; background: radial-gradient(90% 60% at 50% 38%, #0d2f57 0%, #061d39 58%, #04152b 100%); }
+.cover .glow { position: absolute; left: 50%; top: 0; width: 1300px; height: 1300px; margin: -420px 0 0 -650px; border-radius: 50%; background: radial-gradient(closest-side, rgba(37, 184, 39, 0.16), rgba(37, 184, 39, 0)); }
+.cover .logo { position: absolute; left: 96px; top: 150px; width: 560px; }
+.cover h1 { position: absolute; left: 96px; top: 330px; width: 900px; margin: 0; font: italic 700 118px/1.02 'Public Sans', sans-serif; letter-spacing: -2px; color: var(--creme); }
+.cover h1 em { font-style: inherit; color: var(--verde); }
+.cover .sub { position: absolute; left: 96px; top: 604px; width: 860px; font: 400 44px/1.3 'Public Sans', sans-serif; color: rgba(255, 255, 255, 0.82); }
+.cover .list { position: absolute; left: 96px; top: 790px; width: 900px; }
+.cover .list .head { margin-bottom: 26px; font: 700 28px/1 'Public Sans', sans-serif; letter-spacing: 5px; text-transform: uppercase; color: var(--verde); }
+.cover .list .item { display: flex; align-items: center; gap: 24px; height: 82px; font: 600 41px/1 'Public Sans', sans-serif; color: #fff; }
+.cover .list .item b { flex: none; width: 54px; height: 54px; border-radius: 16px; background: rgba(255, 255, 255, 0.12); font: 700 29px/54px 'Public Sans', sans-serif; text-align: center; color: var(--creme); }
+
+.cover.outro h1 { top: 250px; font-size: 104px; }
+.cover.outro .logo { top: 110px; width: 380px; }
+.cover .checks { position: absolute; left: 96px; top: 470px; width: 900px; }
+.cover .check { display: flex; align-items: flex-start; gap: 28px; margin-bottom: 44px; font: 600 47px/1.22 'Public Sans', sans-serif; color: #fff; }
+.cover .check i { flex: none; width: 66px; height: 66px; margin-top: -4px; border-radius: 50%; background: var(--verde); display: flex; align-items: center; justify-content: center; }
+.cover .bye { position: absolute; left: 96px; top: 1330px; width: 900px; font: italic 700 112px/1 'Public Sans', sans-serif; letter-spacing: -2px; color: var(--creme); }
+.cover .bye em { font-style: inherit; color: var(--verde); }
