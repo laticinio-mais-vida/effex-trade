@@ -66,7 +66,10 @@ async function auditWhere(user: AuthUser, q: z.infer<typeof listQuery>): Promise
   }
 }
 
-/** Auditoria de fotos pelo vendedor e pelo supervisor: fotos dos clientes das cidades de cada um. */
+/**
+ * Auditoria de fotos pelo vendedor e pelo supervisor: o vendedor vê as fotos dos clientes da carteira dele no ERP; o
+ * supervisor, as dos clientes das cidades dele (services/scope.ts).
+ */
 export async function auditRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireRole('VENDEDOR', 'SUPERVISOR', 'ADMIN'))
 

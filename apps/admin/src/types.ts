@@ -44,7 +44,24 @@ export type User = {
   areas: Area[]
   /** Só do promotor; null sem endereço preenchido */
   address?: Address | null
+  /** Só do vendedor: qual vendedor do ERP ele é (a carteira de clientes cujas fotos ele avalia) */
+  erpSellerId: number | null
+  /** Nome do vendedor do ERP; null sem vendedor ou com um código que saiu da lista do ERP */
+  erpSeller: { erpId: number; name: string; active: boolean } | null
   createdAt: string
+}
+
+/** Vendedor do ERP (vem na sincronização), para ligar ao usuário vendedor */
+export type ErpSeller = {
+  erpId: number
+  name: string
+  fullName: string | null
+  /** Situação no ERP */
+  active: boolean
+  /** Clientes ativos com este vendedor no ERP (a carteira) */
+  clients: number
+  /** Usuário vendedor ativo já ligado a ele */
+  user: Ref | null
 }
 
 export type Client = {

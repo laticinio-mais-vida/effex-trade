@@ -40,6 +40,7 @@ const userSelect = {
   addressState: true,
   addressLat: true,
   addressLng: true,
+  erpSellerId: true,
 } satisfies Prisma.UserSelect
 
 const zLogin = z
@@ -115,6 +116,8 @@ const userCreate = z.object({
   areas: z.array(zArea).max(200).optional(),
   /** Só do promotor: nos outros perfis é ignorado. Na edição, mandar troca o endereço inteiro; null apaga */
   address: zAddress.nullish(),
+  /** Só do vendedor: qual vendedor do ERP ele é (VENDEDORES.ID_VENDEDOR). Nos outros perfis fica vazio; null desliga */
+  erpSellerId: z.number().int().positive().max(2_147_483_647).nullish(),
 })
 const userUpdate = userCreate.partial().extend({ active: z.boolean().optional() })
 
@@ -198,10 +201,41 @@ async function assertSupervisor(id: string | null | undefined) {
   if (!sup || sup.role !== 'SUPERVISOR') throw badRequest('O supervisor informado não existe ou não tem perfil de supervisor.')
 }
 
-/** Promotor, vendedor e supervisor só veem clientes das suas cidades: sem nenhuma, não veriam nenhum. */
+/** Perfis com cidades: o administrador vê todos os clientes e o vendedor, os da carteira dele no ERP. */
+const hasAreas = (role: Role) => role === 'PROMOTOR' || role === 'SUPERVISOR'
+
+/** Promotor e supervisor só veem clientes das suas cidades: sem nenhuma, não veriam nenhum. */
 function assertAreas(role: Role, areas: unknown[]) {
-  if (role !== 'ADMIN' && areas.length === 0) throw badRequest('Informe ao menos uma cidade (ou a UF inteira) atendida pelo usuário.', 'CIDADE_OBRIGATORIA')
+  if (hasAreas(role) && areas.length === 0) throw badRequest('Informe ao menos uma cidade (ou a UF inteira) atendida pelo usuário.', 'CIDADE_OBRIGATORIA')
 }
+
+/**
+ * Vendedor do ERP escolhido para um usuário vendedor ativo: precisa estar na lista que veio do ERP e não pode estar ligado
+ * a outro vendedor ativo (a carteira de fotos seria a mesma para os dois).
+ */
+async function assertErpSeller(erpSellerId: number, userId: string | null) {
+  const seller = await prisma.erpSeller.findUnique({ where: { id: erpSellerId } })
+  if (!seller) throw badRequest(`O vendedor ${erpSellerId} não está na lista de vendedores do ERP. Rode a sincronização com o ERP e tente de novo.`, 'VENDEDOR_ERP_INVALIDO')
+  const other = await prisma.user.findFirst({
+    where: { erpSellerId, role: 'VENDEDOR', active: true, ...(userId ? { id: { not: userId } } : {}) },
+    select: { name: true },
+  })
+  if (other) throw conflict(`O vendedor ${seller.name} (código ${erpSellerId}) do ERP já está ligado ao usuário ${other.name}.`, 'VENDEDOR_ERP_EM_USO')
+}
+
+/** Nome dos vendedores do ERP ligados aos usuários (o código fica no usuário mesmo se o vendedor sair da lista do ERP). */
+async function erpSellerNames(users: { erpSellerId: number | null }[]) {
+  const ids = [...new Set(users.flatMap((u) => (u.erpSellerId != null ? [u.erpSellerId] : [])))]
+  if (!ids.length) return new Map<number, { erpId: number; name: string; active: boolean }>()
+  const sellers = await prisma.erpSeller.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, active: true } })
+  return new Map(sellers.map((v) => [v.id, { erpId: v.id, name: v.name, active: v.active }]))
+}
+
+/** Usuário com o vendedor do ERP (null: sem vendedor, ou o código não está mais na lista do ERP: só fica o erpSellerId). */
+const withErpSeller = <U extends { erpSellerId: number | null }>(u: U, names: Map<number, { erpId: number; name: string; active: boolean }>) => ({
+  erpSellerId: u.erpSellerId,
+  erpSeller: u.erpSellerId != null ? (names.get(u.erpSellerId) ?? null) : null,
+})
 
 export async function adminCadastrosRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireRole('ADMIN', 'SUPERVISOR'))
@@ -236,26 +270,45 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
     })
     // O endereço do promotor é dado pessoal: só o administrador (quem edita o cadastro) recebe
     const isAdmin = req.user.role === 'ADMIN'
-    return users.map((u) => ({ ...serializeUser(u), supervisor: u.supervisor, ...(isAdmin ? { address: serializeAddress(u) } : {}) }))
+    const names = await erpSellerNames(users)
+    return users.map((u) => ({ ...serializeUser(u), ...withErpSeller(u, names), supervisor: u.supervisor, ...(isAdmin ? { address: serializeAddress(u) } : {}) }))
+  })
+
+  /**
+   * Vendedores do ERP, para escolher qual deles o usuário vendedor é: quantos clientes ativos cada um tem na carteira e o
+   * usuário ativo já ligado a ele.
+   */
+  app.get('/erp-sellers', async () => {
+    const [sellers, counts, users] = await Promise.all([
+      prisma.erpSeller.findMany({ orderBy: { name: 'asc' } }),
+      prisma.client.groupBy({ by: ['erpSellerId'], where: { active: true, erpSellerId: { not: null } }, _count: { _all: true } }),
+      prisma.user.findMany({ where: { role: 'VENDEDOR', active: true, erpSellerId: { not: null } }, select: { id: true, name: true, erpSellerId: true } }),
+    ])
+    const clients = new Map(counts.map((c) => [c.erpSellerId!, c._count._all]))
+    const userOf = new Map(users.map((u) => [u.erpSellerId!, { id: u.id, name: u.name }]))
+    return sellers.map((v) => ({ erpId: v.id, name: v.name, fullName: v.fullName, active: v.active, clients: clients.get(v.id) ?? 0, user: userOf.get(v.id) ?? null }))
   })
 
   app.post('/users', async (req) => {
     assertAdmin(req.user)
-    const { password, areas: input, address, ...body } = parse(userCreate, req.body)
+    const { password, areas: input, address, erpSellerId: sellerInput, ...body } = parse(userCreate, req.body)
     await assertSupervisor(body.supervisorId)
-    const areas = body.role === 'ADMIN' ? [] : normalizeAreas(input ?? [])
+    const areas = hasAreas(body.role) ? normalizeAreas(input ?? []) : []
     assertAreas(body.role, areas)
+    const erpSellerId = body.role === 'VENDEDOR' ? (sellerInput ?? null) : null
+    if (erpSellerId != null) await assertErpSeller(erpSellerId, null)
     try {
       const user = await prisma.user.create({
         data: {
           ...body,
           ...(body.role === 'PROMOTOR' ? addressData(address) : {}),
+          erpSellerId,
           passwordHash: await bcrypt.hash(password, 10),
           areas: { create: areas },
         },
         select: userSelect,
       })
-      return { ...serializeUser(user), address: serializeAddress(user) }
+      return { ...serializeUser(user), ...withErpSeller(user, await erpSellerNames([user])), address: serializeAddress(user) }
     } catch (e) {
       if (isUniqueViolation(e)) throw conflict('Já existe um usuário com este login.')
       throw e
@@ -267,25 +320,36 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
     const { id } = parse(zIdParam, req.params)
     const body = parse(userUpdate, req.body)
     await assertSupervisor(body.supervisorId)
-    const current = await prisma.user.findUnique({ where: { id }, select: { role: true, areas: { select: { state: true, city: true } } } })
+    const current = await prisma.user.findUnique({
+      where: { id },
+      select: { role: true, active: true, erpSellerId: true, areas: { select: { state: true, city: true } } },
+    })
     if (!current) throw notFound('Usuário')
-    const { password, areas: input, address, ...data } = body
+    const { password, areas: input, address, erpSellerId: sellerInput, ...data } = body
     const role = data.role ?? current.role
-    const areas = role === 'ADMIN' ? [] : input ? normalizeAreas(input) : current.areas
+    const areas = !hasAreas(role) ? [] : input ? normalizeAreas(input) : current.areas
     assertAreas(role, areas)
+    // Sem mandar o vendedor do ERP, o vendedor fica com o atual; quem deixa de ser vendedor perde a ligação
+    const erpSellerId = role !== 'VENDEDOR' ? null : sellerInput !== undefined ? sellerInput : current.erpSellerId
+    const active = data.active ?? current.active
+    // Confere ao ligar, trocar, virar vendedor ou reativar (outro vendedor ativo pode ter ficado com o código nesse meio tempo)
+    if (erpSellerId != null && active && (erpSellerId !== current.erpSellerId || current.role !== 'VENDEDOR' || !current.active)) {
+      await assertErpSeller(erpSellerId, id)
+    }
     try {
       const user = await prisma.user.update({
         where: { id },
         data: {
           ...data,
           ...(password ? { passwordHash: await bcrypt.hash(password, 10) } : {}),
-          ...(input || role === 'ADMIN' ? { areas: { deleteMany: {}, create: areas } } : {}),
+          ...(input || !hasAreas(role) ? { areas: { deleteMany: {}, create: areas } } : {}),
           // Sem mandar o endereço, o promotor fica com o atual; quem deixa de ser promotor perde o endereço
           ...(role !== 'PROMOTOR' ? addressData(null) : address !== undefined ? addressData(address) : {}),
+          erpSellerId,
         },
         select: userSelect,
       })
-      return { ...serializeUser(user), address: serializeAddress(user) }
+      return { ...serializeUser(user), ...withErpSeller(user, await erpSellerNames([user])), address: serializeAddress(user) }
     } catch (e) {
       if (isUniqueViolation(e)) throw conflict('Já existe um usuário com este login.')
       throw e

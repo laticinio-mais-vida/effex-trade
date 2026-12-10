@@ -28,18 +28,31 @@ export function inAreas(client: { state: string | null; cityKey: string | null }
 }
 
 /**
- * Clientes que aparecem para o usuário: admin vê todos; promotor, vendedor e supervisor
- * só os das cidades (ou UFs) do seu cadastro.
+ * Clientes que aparecem para o usuário: admin vê todos; promotor e supervisor só os das cidades (ou UFs) do seu
+ * cadastro. O vendedor não tem cidades: vê as fotos dos clientes da carteira dele no ERP (sellerClientScope).
  */
 export async function clientScope(user: { sub: string; role: Role }): Promise<Prisma.ClientWhereInput> {
   if (user.role === 'ADMIN') return {}
   return areaWhere(await loadAreas(user.sub))
 }
 
-/** Fotos que o usuário pode auditar: as dos clientes das cidades dele (admin vê todas). */
+/**
+ * Clientes da carteira do vendedor: os que têm no ERP o vendedor ligado ao cadastro dele (User.erpSellerId). Sem a
+ * ligação, nenhum.
+ */
+export async function sellerClientScope(userId: string): Promise<Prisma.ClientWhereInput> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { erpSellerId: true } })
+  return user?.erpSellerId != null ? { erpSellerId: user.erpSellerId } : { id: { in: [] } }
+}
+
+/**
+ * Fotos que o usuário pode auditar: o vendedor, as dos clientes da carteira dele no ERP; o supervisor, as dos clientes
+ * das cidades dele (admin vê todas).
+ */
 export async function photoScope(user: AuthUser): Promise<Prisma.PhotoWhereInput> {
   if (user.role === 'ADMIN') return {}
-  if (user.role === 'VENDEDOR' || user.role === 'SUPERVISOR') return { visit: { client: await clientScope(user) } }
+  if (user.role === 'VENDEDOR') return { visit: { client: await sellerClientScope(user.sub) } }
+  if (user.role === 'SUPERVISOR') return { visit: { client: await clientScope(user) } }
   throw forbidden()
 }
 

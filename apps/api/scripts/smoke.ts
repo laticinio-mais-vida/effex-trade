@@ -1000,14 +1000,17 @@ check(
 await prisma.client.update({ where: { id: moveVisit.client.id }, data: movePoint })
 
 console.log('Fotos recusadas e contestações')
-const vendedorUserId = (await call(vendedor, 'GET', '/auth/me')).data.id
+// Os clientes do promotor3 são da carteira do vendedor2 no ERP (102): é ele quem audita as fotos deles
+const vendedorP3 = await login('vendedor2')
+const vendedorUserId = (await call(vendedorP3, 'GET', '/auth/me')).data.id
 r = await call(admin, 'GET', `/admin/photos?promotorId=${promotorId}&status=todas&pageSize=200`)
-// Fotos de Salvador (o vendedor1 audita) sem reprovação e sem conferência, para o teste começar do zero
-const clean = (r.data.items as any[]).filter((p) => p.client.city === 'Salvador' && p.audits.every((a: any) => a.status === 'APROVADA' && !a.review))
+// Fotos da carteira do vendedor2 no ERP (102: só elas ele audita) sem reprovação e sem conferência, para o teste começar do zero
+const carteiraVendedor2 = new Set((await prisma.client.findMany({ where: { erpSellerId: 102 }, select: { id: true } })).map((c) => c.id))
+const clean = (r.data.items as any[]).filter((p) => carteiraVendedor2.has(p.client.id) && p.audits.every((a: any) => a.status === 'APROVADA' && !a.review))
 check('fotos para o teste de contestação', clean.length >= 4, clean.length)
 const [photoA, photoB, photoV, photoOk] = clean
 for (const p of [photoA, photoB]) await call(admin, 'POST', `/admin/photos/${p.id}/audit`, { status: 'REPROVADA', justification: 'Gôndola desorganizada' })
-r = await call(vendedor, 'POST', `/audit/photos/${photoV.id}`, { status: 'REPROVADA', justification: 'Foto tirada muito de perto' })
+r = await call(vendedorP3, 'POST', `/audit/photos/${photoV.id}`, { status: 'REPROVADA', justification: 'Foto tirada muito de perto' })
 check('vendedor reprova foto do promotor', r.status === 200 && r.data.myAudit.status === 'REPROVADA', r.data)
 r = await call(promotor, 'GET', '/promotor/rejected')
 const rejectedIds = new Set((r.data.items as any[]).map((p) => p.id))
@@ -1049,7 +1052,7 @@ check('contestação decidida não muda', r.status === 409 && r.data.code === 'C
 r = await call(supervisor, 'POST', `/supervisor/contests/${contestV.id}/decide`, { decision: 'ACEITA' })
 const vendorAuditV = r.data.audits?.find((a: any) => a.auditor.id === vendedorUserId)
 check('supervisor aceita: reprovação do vendedor fica incorreta', r.status === 200 && r.data.status === 'ACEITA' && vendorAuditV?.review?.verdict === 'INCORRETA', r.data)
-r = await call(vendedor, 'POST', `/audit/photos/${photoV.id}`, { status: 'APROVADA' })
+r = await call(vendedorP3, 'POST', `/audit/photos/${photoV.id}`, { status: 'APROVADA' })
 check('vendedor não muda a auditoria depois da contestação aceita', r.status === 409 && r.data.code === 'AUDITORIA_CONFERIDA', r.data)
 r = await call(admin, 'GET', `/admin/audit-errors?vendedorId=${vendedorUserId}`)
 check('contestação aceita entra nas correções do vendedor', r.status === 200 && r.data.items.some((x: any) => x.auditId === vendorAuditV.id && /contestação/.test(x.supervisorComment ?? '')), r.data.stats)
@@ -1074,21 +1077,53 @@ check(
   r.data.audits,
 )
 
-console.log('Usuários de cada perfil e cidades atendidas')
+console.log('Usuários de cada perfil, cidades atendidas e carteira do vendedor no ERP')
+const SALVADOR_AREA = { state: 'BA', city: 'Salvador' }
 for (const role of ['PROMOTOR', 'VENDEDOR', 'SUPERVISOR', 'ADMIN']) {
   const login = `teste.${role.toLowerCase()}`
   const areas = role === 'ADMIN' ? [] : [{ state: 'BA', city: 'Lauro de Freitas' }]
   r = await call(admin, 'POST', '/admin/users', { name: `Teste ${role}`, login, password: '123456', role, areas })
   check(`administrador cria ${role.toLowerCase()}`, r.status === 200 || r.status === 409, r.data)
 }
-r = await call(admin, 'POST', '/admin/users', { name: 'Sem Cidade', login: 'teste.semcidade', password: '123456', role: 'VENDEDOR' })
-check('vendedor sem cidade recusado', r.status === 400 && r.data.code === 'CIDADE_OBRIGATORIA', r.data)
+r = await call(admin, 'POST', '/admin/users', { name: 'Sem Cidade', login: 'teste.semcidade', password: '123456', role: 'PROMOTOR' })
+check('promotor sem cidade recusado', r.status === 400 && r.data.code === 'CIDADE_OBRIGATORIA', r.data)
+r = await call(admin, 'POST', '/admin/users', { name: 'Sem Carteira', login: 'teste.semcarteira', password: '123456', role: 'VENDEDOR', areas: [SALVADOR_AREA] })
+check('vendedor não usa cidades (as enviadas são ignoradas) e pode ficar sem vendedor do ERP', r.status === 200 && r.data.areas.length === 0 && r.data.erpSellerId === null, r.data)
+const semCarteiraId = r.data.id
+r = await call(admin, 'POST', '/admin/users', { name: 'Vendedor X', login: 'teste.vendx', password: '123456', role: 'VENDEDOR', erpSellerId: 999 })
+check('vendedor do ERP fora da lista recusado', r.status === 400 && r.data.code === 'VENDEDOR_ERP_INVALIDO', r.data)
+r = await call(admin, 'PATCH', `/admin/users/${semCarteiraId}`, { erpSellerId: 101 })
+check('vendedor do ERP já ligado a outro usuário recusado', r.status === 409 && r.data.code === 'VENDEDOR_ERP_EM_USO' && /Carlos Menezes/.test(r.data.error), r.data)
+const testePromotorId = (await call(admin, 'GET', '/admin/users?search=teste.promotor')).data[0].id
+r = await call(admin, 'PATCH', `/admin/users/${testePromotorId}`, { erpSellerId: 102 })
+check('vendedor do ERP só fica no cadastro do vendedor', r.status === 200 && r.data.erpSellerId === null && r.data.areas.length === 1, r.data)
+r = await call(admin, 'GET', '/admin/users?role=VENDEDOR')
+const carlos = (r.data as any[]).find((u) => u.login === 'vendedor1')
+check('lista de usuários traz o vendedor do ERP', carlos?.erpSellerId === 101 && carlos.erpSeller?.name === 'CARLOS', carlos)
+r = await call(admin, 'GET', '/admin/erp-sellers')
+const seller101 = (r.data as any[]).find((v) => v.erpId === 101)
+check(
+  'vendedores do ERP com a carteira e o usuário ligado',
+  r.status === 200 && seller101?.clients === 9 && seller101.user?.name === 'Carlos Menezes' && (r.data as any[]).find((v) => v.erpId === 103)?.clients === 0 &&
+    (r.data as any[]).find((v) => v.erpId === 103)?.user === null,
+  r.data,
+)
+r = await call(admin, 'PATCH', `/admin/users/${carlos.id}`, { active: false })
+r = await call(admin, 'PATCH', `/admin/users/${semCarteiraId}`, { erpSellerId: 101 })
+check('vendedor do ERP de usuário inativo pode ir para outro', r.status === 200 && r.data.erpSellerId === 101, r.data)
+r = await call(admin, 'PATCH', `/admin/users/${carlos.id}`, { active: true })
+check('reativar vendedor cujo vendedor do ERP foi para outro recusado', r.status === 409 && r.data.code === 'VENDEDOR_ERP_EM_USO', r.data)
+await call(admin, 'PATCH', `/admin/users/${semCarteiraId}`, { erpSellerId: null })
+r = await call(admin, 'PATCH', `/admin/users/${carlos.id}`, { active: true })
+check('vendedor reativado com a carteira', r.status === 200 && r.data.active === true && r.data.erpSellerId === 101, r.data)
+r = await call(admin, 'PATCH', `/admin/users/${semCarteiraId}`, { role: 'SUPERVISOR', areas: [SALVADOR_AREA], erpSellerId: 102 })
+check('quem deixa de ser vendedor perde o vendedor do ERP', r.status === 200 && r.data.erpSellerId === null, r.data)
+await call(admin, 'PATCH', `/admin/users/${semCarteiraId}`, { role: 'VENDEDOR' })
 r = await call(supervisor, 'POST', '/admin/users', { name: 'X', login: 'teste.x', password: '123456', role: 'ADMIN' })
 check('supervisor não cria usuários', r.status === 403, r.data)
 r = await call(admin, 'GET', '/admin/users?search=promotor1')
 check('usuário vem com as cidades', r.data[0]?.areas?.some((a: any) => a.city === 'Salvador'), r.data[0])
 
-const lauroOnly = await login('teste.vendedor')
 const p1 = promotor1
 const p1Id = (await call(p1, 'GET', '/auth/me')).data.id
 const cityOf = (list: any[]) => new Set(list.map((c) => c.city))
@@ -1111,8 +1146,30 @@ r = await call(supervisor, 'GET', `/supervisor/clients?promotorId=${p1Id}&search
 check('supervisor só vê clientes das cidades do promotor escolhido', r.status === 200 && r.data.length === 0, r.data)
 r = await call(admin, 'GET', `/admin/clients?promotorId=${p1Id}&located=true&pageSize=200`)
 check('busca do roteiro só com clientes das cidades do promotor', r.data.items.length > 0 && r.data.items.every((c: any) => c.city === 'Salvador'), r.data.total)
-check('vendedor de outra cidade não vê as fotos de Salvador', (await call(lauroOnly, 'GET', '/audit/summary')).data.pending === 0)
-check('vendedor de Salvador vê as fotos de Salvador', (await call(vendedor, 'GET', '/audit/summary')).data.pending > 0)
+// A vendedor2 (carteira 102) passa um tempo no 103 do ERP, que não tem clientes, e depois sem vendedor do ERP
+r = await call(admin, 'PATCH', `/admin/users/${vendedorUserId}`, { erpSellerId: 103 })
+check('vendedor com a carteira vazia no ERP não vê fotos', r.status === 200 && (await call(vendedorP3, 'GET', '/audit/summary')).data.pending === 0, r.data)
+r = await call(admin, 'PATCH', `/admin/users/${vendedorUserId}`, { erpSellerId: null })
+check(
+  'vendedor sem vendedor do ERP não vê fotos',
+  r.status === 200 && (await call(vendedorP3, 'GET', '/audit/summary')).data.pending === 0 && (await call(vendedorP3, 'GET', '/audit/filters')).data.clients.length === 0,
+  r.data,
+)
+r = await call(admin, 'PATCH', `/admin/users/${vendedorUserId}`, { erpSellerId: 102 })
+check('vendedor volta a ver a carteira dele', r.status === 200 && (await call(vendedorP3, 'GET', '/audit/filters')).data.clients.length > 0, r.data)
+// Fica no 103 para a sincronização abaixo tirar o 103 da lista do ERP
+const testeVendedorId = (await call(admin, 'GET', '/admin/users?search=teste.vendedor')).data[0].id
+r = await call(admin, 'PATCH', `/admin/users/${testeVendedorId}`, { erpSellerId: 103 })
+check('vendedor ligado a um vendedor do ERP sem clientes', r.status === 200 && r.data.erpSeller?.name === 'MARCOS', r.data)
+check('vendedor vê as fotos pendentes da carteira dele', (await call(vendedor, 'GET', '/audit/summary')).data.pending > 0)
+const carteiraVendedor1 = new Set((await prisma.client.findMany({ where: { erpSellerId: 101 }, select: { id: true } })).map((c) => c.id))
+r = await call(vendedor, 'GET', '/audit/photos?status=todas&pageSize=200')
+check('vendedor vê só as fotos dos clientes da carteira dele no ERP', r.data.items.length > 0 && (r.data.items as any[]).every((p) => carteiraVendedor1.has(p.client.id)), r.data.items.length)
+r = await call(vendedor, 'GET', '/audit/filters')
+check('filtros do vendedor só com os clientes da carteira dele', r.data.clients.length > 0 && (r.data.clients as any[]).every((c) => carteiraVendedor1.has(c.id)), r.data.clients.length)
+const fotoDoCarlos = (await call(vendedor, 'GET', '/audit/photos?status=todas')).data.items[0]
+r = await call(vendedorP3, 'POST', `/audit/photos/${fotoDoCarlos.id}`, { status: 'APROVADA' })
+check('vendedor não audita foto de cliente de outra carteira', r.status === 404, r.data)
 
 console.log('Cadastro e importação de clientes')
 r = await call(admin, 'POST', '/admin/clients', { name: 'Mercado Teste', legalName: 'Teste Ltda', city: 'Salvador', state: 'BA', latitude: -12.97 })
@@ -1360,6 +1417,32 @@ else {
   check('inativação em massa pede confirmação', r.status === 409 && r.data.code === 'MUITOS_INATIVADOS', r.data)
   r = await sync({ clients: base, force: true })
   check('inativação em massa confirmada', r.status === 200 && r.data.inactivated === 60, r.data)
+
+  // Vendedor do cliente (carteira) e lista de vendedores do ERP
+  const seller = async (erpId: number) => (await prisma.client.findFirst({ where: { erpId }, select: { erpSellerId: true } }))?.erpSellerId
+  const vendedoresErp = [
+    { erpId: 101, name: ' CARLOS ', fullName: 'CARLOS MENEZES', active: true },
+    { erpId: 102, name: 'PATRICIA', fullName: null, active: true },
+    { erpId: 105, name: null, fullName: 'VENDEDOR NOVO', active: false },
+  ]
+  const comVendedor = (sellerOf: Record<number, number | null>) => base.map((c) => ({ ...c, sellerErpId: sellerOf[c.erpId] ?? null }))
+  r = await syncDirect({ clients: comVendedor({ 900001: 102, 900002: 101, 900004: 555 }), sellers: vendedoresErp })
+  const listaErp = await prisma.erpSeller.findMany({ orderBy: { id: 'asc' } })
+  check(
+    'vendedor do cliente e lista de vendedores chegam do ERP (a lista é trocada inteira)',
+    r.status === 200 && r.data.sellers?.total === 3 && r.data.sellers.active === 2 && (await seller(900002)) === 101 && (await seller(900001)) === 102 &&
+      listaErp.map((v) => `${v.id}:${v.name}`).join(',') === '101:CARLOS,102:PATRICIA,105:VENDEDOR NOVO',
+    { r: r.data, listaErp },
+  )
+  check('vendedor de cliente fora da lista de vendedores vira aviso', r.data.warnings.some((w: string) => w.includes('555')), r.data.warnings)
+  r = await syncDirect({ clients: base })
+  check('envio sem o vendedor (versão anterior) mantém a carteira e a lista', r.status === 200 && r.data.sellers === null && (await seller(900002)) === 101 && (await prisma.erpSeller.count()) === 3, r.data)
+  r = await syncDirect({ clients: comVendedor({ 900001: 102 }) })
+  check('cliente sem vendedor no ERP sai da carteira', r.status === 200 && (await seller(900002)) === null && (await seller(900001)) === 102, r.data)
+  r = await syncDirect({ clients: base, sellers: [vendedoresErp[0]!, vendedoresErp[0]!] })
+  check('vendedor repetido no envio recusado', r.status === 400 && r.data.code === 'VENDEDOR_REPETIDO', r.data)
+  r = await call(admin, 'GET', '/admin/users?role=VENDEDOR')
+  check('usuário ligado a vendedor que saiu da lista do ERP fica com o código', (r.data as any[]).some((u) => u.erpSellerId === 103 && u.erpSeller === null), r.data)
 }
 
 console.log('Trava da justificativa (cliente de dia anterior sem justificativa)')
