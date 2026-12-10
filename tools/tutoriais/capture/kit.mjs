@@ -190,6 +190,8 @@ export function createKit(phone, outDir, { keep = false } = {}) {
   const { page } = phone
   fs.mkdirSync(outDir, { recursive: true })
   const manifestFile = path.join(outDir, 'captures.json')
+  // gravação nova: saem os prints da anterior, para não sobrar na pasta um print que o roteiro deixou de tirar
+  if (!keep) for (const file of fs.readdirSync(outDir)) if (file.endsWith('.png')) fs.rmSync(path.join(outDir, file))
   // `keep`: continua o registro de uma gravação anterior (prints de etapas que não serão refeitas)
   const manifest = keep && fs.existsSync(manifestFile) ? JSON.parse(fs.readFileSync(manifestFile, 'utf8')) : { screen: SCREEN, shots: {} }
   const round = (n) => Math.round(n * 10) / 10
@@ -211,8 +213,9 @@ export function createKit(phone, outDir, { keep = false } = {}) {
 
   /**
    * Tira o print da tela. Com `tall`, estica a tela até caber todo o conteúdo que rola: a imagem sai com o cabeçalho
-   * em cima, o conteúdo inteiro e o rodapé embaixo, e o vídeo rola o miolo entre os dois. Junto vai a posição de cada
-   * elemento visível (`els`), já na imagem esticada; `rects` são medidas extras, por seletor.
+   * em cima, o conteúdo inteiro e o rodapé embaixo, e o vídeo rola o miolo entre os dois. `tall` também pode ser a
+   * altura máxima da imagem, em pontos (listas compridas, das quais o vídeo só mostra o começo). Junto vai a posição
+   * de cada elemento visível (`els`), já na imagem esticada; `rects` são medidas extras, por seletor.
    */
   async function snap(name, { rects = {}, tall = false, settle = 450 } = {}) {
     await page.waitForTimeout(settle)
@@ -223,7 +226,8 @@ export function createKit(phone, outDir, { keep = false } = {}) {
       geometry.footer = round(SCREEN.height - info.bottom)
       geometry.panelTop = info.panelTop == null ? null : round(info.panelTop)
       if (tall && info.extra > 0) {
-        geometry.height = Math.ceil(SCREEN.height + info.extra)
+        const full = Math.ceil(SCREEN.height + info.extra)
+        geometry.height = typeof tall === 'number' ? Math.min(full, Math.max(tall, SCREEN.height)) : full
         await page.setViewportSize({ width: SCREEN.width, height: geometry.height })
         await page.waitForTimeout(350)
       }

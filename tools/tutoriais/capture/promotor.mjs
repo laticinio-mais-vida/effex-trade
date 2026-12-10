@@ -3,16 +3,18 @@
  * de um dia de trabalho e tira o print de cada tela, com a posição dos elementos que o vídeo destaca.
  *
  * Recria os dados de demonstração num banco só da gravação, sobe a API de teste com o relógio controlado e grava tudo
- * em out/capture. Antes: Postgres local no ar, app compilado em out/mobile-web/dist e fotos em out/photos (veja o README).
- * Uso: node capture/capture.mjs
+ * em out/promotor/capture. Antes: Postgres local no ar, app compilado em out/mobile-web/dist e fotos em out/photos
+ * (veja o README).
+ * Uso: node capture/promotor.mjs
  */
 import path from 'node:path'
+import { folders } from '../tutorials.mjs'
 import { openPhone, startServer, ROOT } from './harness.mjs'
 import { apiAs, createKit, prepareDatabase, reseed, sql, startApi } from './kit.mjs'
 
 const DAY = process.env.TUTORIAL_DAY ?? '2026-12-09'
 const DIST = process.env.TUTORIAL_DIST ?? path.join(ROOT, 'out', 'mobile-web', 'dist')
-const OUT = path.join(ROOT, 'out', 'capture')
+const OUT = folders('promotor').capture
 const photo = (name) => path.join(ROOT, 'out', 'photos', `${name}.jpg`)
 const at = (time) => `${DAY}T${time}:00-03:00`
 
@@ -22,7 +24,7 @@ const api = await startApi(at('07:38'))
 const server = await startServer({ dist: DIST })
 const phone = await openPhone({ startAt: at('07:40') })
 // TUTORIAL_FROM=<etapa>: roda o dia inteiro, mas só tira os prints a partir dessa etapa (para ajustar o fim do roteiro
-// sem esperar os prints do começo). Os prints anteriores que já estão em out/capture são mantidos.
+// sem esperar os prints do começo). Os prints anteriores que já estão em out/promotor/capture são mantidos.
 const FROM = process.env.TUTORIAL_FROM ?? null
 const kit = createKit(phone, OUT, { keep: !!FROM })
 const { page, text, button, alertBox, alertButton, tap, clock } = kit

@@ -1,11 +1,11 @@
 /**
- * Grava o vídeo: abre a página de composição num navegador sem tela, pede quadro por quadro (window.renderAt) e manda
- * as fotos para o ffmpeg. A narração é montada à parte e juntada no fim.
+ * Grava o vídeo de um tutorial: abre a página de composição num navegador sem tela, pede quadro por quadro
+ * (window.renderAt) e manda as fotos para o ffmpeg. A narração é montada à parte e juntada no fim.
  *
- *   node video/render.mjs                       vídeo inteiro -> out/video/tutorial-promotor.mp4
- *   node video/render.mjs --from 30 --to 60     só um trecho, com o som dele -> out/video/trecho.mp4
- *   node video/render.mjs --stills 12.5,48      quadros soltos em out/video/stills (para conferir)
- *   node video/render.mjs --every 3             um quadro a cada 3 s
+ *   node video/render.mjs promotor                       vídeo inteiro -> out/promotor/video/tutorial-promotor.mp4
+ *   node video/render.mjs promotor --from 30 --to 60     só um trecho, com o som dele -> out/promotor/video/trecho.mp4
+ *   node video/render.mjs promotor --stills 12.5,48      quadros soltos em out/promotor/video/stills (para conferir)
+ *   node video/render.mjs promotor --every 3             um quadro a cada 3 s
  *   outras opções: --workers 4 (navegadores em paralelo), --out arquivo.mp4, --crf 18
  *
  * Precisa de ffmpeg e ffprobe no PATH. O navegador não acessa a internet: só o servidor local desta pasta.
@@ -18,7 +18,8 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { OUT, REPO, ROOT, plan } from './plan.mjs'
+import { REPO, ROOT, folders } from '../tutorials.mjs'
+import { plan } from './plan.mjs'
 
 const require = createRequire(import.meta.url)
 const { chromium } = require('playwright')
@@ -43,11 +44,15 @@ function options() {
   }
 }
 
-/** Servidor local só de arquivos: esta pasta, mais as fontes e a marca que já estão no repositório. */
-function startServer() {
+/**
+ * Servidor local só de arquivos: esta pasta, o material do tutorial que está sendo gravado (em /tutorial/) e as fontes
+ * e a marca que já estão no repositório.
+ */
+function startServer(dirs) {
   const mounts = [
     ['/brand/fonts/', path.join(REPO, 'apps/mobile/assets/fonts')],
     ['/brand/marca/', path.join(REPO, 'apps/admin/public/marca')],
+    ['/tutorial/', dirs.base],
     ['/', ROOT],
   ]
   const server = http.createServer((req, res) => {
@@ -123,8 +128,8 @@ const VOICE = { level: -16, ceiling: -2 }
  * As falas são geradas uma a uma e chegam com volumes bem diferentes (mais de 8 dB entre a mais baixa e a mais alta).
  * Por isso cada uma é levada ao mesmo volume antes de juntar, e um limitador segura os picos que passarem do teto.
  */
-async function buildAudio(timeline, file) {
-  const files = timeline.audio.map((item) => path.join(OUT, 'narration', item.file))
+async function buildAudio(timeline, narrationDir, file) {
+  const files = timeline.audio.map((item) => path.join(narrationDir, item.file))
   const levels = []
   for (const voice of files) levels.push(await loudness(voice))
   const voices = timeline.audio.map((item, i) => `[${i}:a]volume=${(VOICE.level - levels[i]).toFixed(2)}dB,atempo=${timeline.tempo},adelay=${Math.round(item.start * 1000)}:all=1[v${i}]`)
@@ -137,11 +142,13 @@ async function buildAudio(timeline, file) {
 
 async function main() {
   const opt = options()
-  const { timeline, warnings } = await plan({ quiet: true })
+  const tutorial = process.argv[2]
+  const dirs = folders(tutorial)
+  const { timeline, warnings } = await plan(tutorial, { quiet: true })
   for (const warning of warnings) console.log(`aviso: ${warning}`)
   const fps = timeline.frame.fps
-  const dir = path.join(OUT, 'video')
-  const { server, origin } = await startServer()
+  const dir = dirs.video
+  const { server, origin } = await startServer(dirs)
   try {
     // ---------- quadros soltos ----------
     if (opt.stills || opt.every) {
@@ -162,7 +169,7 @@ async function main() {
     const first = Math.round((opt.from ?? 0) * fps)
     const last = Math.round(Math.min(opt.to ?? timeline.duration, timeline.duration) * fps)
     const partial = opt.from != null || opt.to != null
-    const output = path.resolve(opt.out ?? path.join(dir, partial ? 'trecho.mp4' : 'tutorial-promotor.mp4'))
+    const output = path.resolve(opt.out ?? path.join(dir, partial ? 'trecho.mp4' : `tutorial-${tutorial}.mp4`))
     const parts = path.join(dir, 'partes')
     fs.rmSync(parts, { recursive: true, force: true })
     fs.mkdirSync(parts, { recursive: true })
@@ -178,7 +185,7 @@ async function main() {
       console.log(`  ${frames}/${last - first} quadros (${rate.toFixed(1)}/s, faltam ~${Math.ceil((last - first - frames) / rate / 60)} min)`)
     }, 20000)
     const audioFile = path.join(dir, 'narracao.wav')
-    const audio = buildAudio(timeline, audioFile)
+    const audio = buildAudio(timeline, dirs.narration, audioFile)
     await Promise.all(
       Array.from({ length: Math.min(opt.workers, segments.length) }, async () => {
         const studio = await openStudio(origin, timeline.frame)

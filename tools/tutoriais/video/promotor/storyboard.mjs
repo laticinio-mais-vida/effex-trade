@@ -1,12 +1,13 @@
 /**
  * Roteiro de cenas: o que aparece na tela enquanto cada fala toca. A ordem deste arquivo é a ordem do vídeo.
- * As falas estão em narration.mjs; os prints (e os textos que servem de alvo para quadros e setas), em out/capture.
+ * As falas estão em narration.mjs; os prints (e os textos que servem de alvo para quadros e setas), em
+ * out/promotor/capture.
  *
  * Os alvos evitam o que muda de uma gravação para outra: minutos e durações (dependem do ritmo da captura) e as
  * avaliações das fotos (o seed do projeto sorteia diferente a cada carga; por isso a aba Recusadas e o percentual de
  * fotos da premiação são apontados pela posição, e não pelo nome do cliente ou pelo valor).
  */
-import { T, btn, card, grow, has, ink, raw, role, union, view } from './director.mjs'
+import { T, btn, card, grow, has, ink, raw, role, union, view } from '../director.mjs'
 
 export default function storyboard(d) {
   // ---------- abertura ----------

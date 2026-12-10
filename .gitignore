@@ -20,5 +20,5 @@ apk/
 *firebase-adminsdk*.json
 firebase-conta-de-servico.json
 
-# Vídeo tutorial do promotor: prints, narração, cópia do app e vídeos gerados (tools/tutorial-promotor/README.md)
-tools/tutorial-promotor/out/
+# Vídeos tutoriais do app: prints, narração, cópia do app e vídeos gerados (tools/tutoriais/README.md)
+tools/tutoriais/out/

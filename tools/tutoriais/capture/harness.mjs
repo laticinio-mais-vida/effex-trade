@@ -83,6 +83,12 @@ export function startServer({ dist, apiPort = 3333, port = 8443 }) {
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)))
 }
 
+/** Muda a hora da API de teste, pela porta de controle de api/fake-clock.mjs. */
+export async function setApiClock(iso, clockPort = 3399) {
+  const res = await fetch(`http://127.0.0.1:${clockPort}/set?iso=${encodeURIComponent(iso)}`)
+  if (!res.ok) throw new Error(`Relógio da API: ${res.status}`)
+}
+
 /** Roda no navegador antes do app: relógio controlado, GPS inicial e fonte do alerta do sistema. */
 function pageSetup({ geo }) {
   const RealDate = Date
@@ -166,12 +172,8 @@ export async function openPhone({ port = 8443, clockPort = 3399, startAt, geo = 
   const cdp = await context.newCDPSession(page)
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: SCREEN.statusBar, bottom: SCREEN.navBar } })
 
-  const setApiClock = async (iso) => {
-    const res = await fetch(`http://127.0.0.1:${clockPort}/set?iso=${encodeURIComponent(iso)}`)
-    if (!res.ok) throw new Error(`Relógio da API: ${res.status}`)
-  }
   let pendingClock = startAt ?? null
-  if (startAt) await setApiClock(startAt)
+  if (startAt) await setApiClock(startAt, clockPort)
 
   return {
     browser,
@@ -190,7 +192,7 @@ export async function openPhone({ port = 8443, clockPort = 3399, startAt, geo = 
       }
     },
     async setClock(iso) {
-      await setApiClock(iso)
+      await setApiClock(iso, clockPort)
       await page.evaluate((value) => globalThis.__clock.set(value), iso)
     },
     async setGeo(position) {

@@ -1,21 +1,21 @@
 /**
- * Gera a narração do tutorial com voz sintética (ElevenLabs), uma fala por arquivo, com o tempo de cada letra — é por
- * esse tempo que o vídeo sincroniza legendas e destaques com a fala.
+ * Gera a narração de um tutorial com voz sintética (ElevenLabs), uma fala por arquivo, com o tempo de cada letra — é
+ * por esse tempo que o vídeo sincroniza legendas e destaques com a fala.
  *
  * Só refaz as falas cujo texto mudou (ou as vizinhas, porque a entonação leva em conta a fala anterior e a seguinte).
- * Uso: ELEVENLABS_API_KEY=... node video/narrate.mjs          (ELEVENLABS_VOICE troca a voz)
- * Saída: out/narration/<capitulo>.<fala>.mp3 e .json
+ * Uso: ELEVENLABS_API_KEY=... node video/narrate.mjs promotor     (ELEVENLABS_VOICE troca a voz)
+ * Saída: out/<tutorial>/narration/<capitulo>.<fala>.mp3 e .json
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { lines } from './narration.mjs'
+import { folders } from '../tutorials.mjs'
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const OUT = path.join(ROOT, 'out', 'narration')
+const TUTORIAL = process.argv[2]
+const OUT = folders(TUTORIAL).narration
+const { lines } = await import(`./${TUTORIAL}/narration.mjs`)
 const VOICE = process.env.ELEVENLABS_VOICE ?? '8EY2gK6oUxZCDZAlvUpZ'
 const MODEL = 'eleven_multilingual_v2'
 const SETTINGS = { stability: 0.55, similarity_boost: 0.75, style: 0, use_speaker_boost: true }

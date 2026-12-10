@@ -1,10 +1,14 @@
 /**
- * Texto da narração do tutorial, fala por fala. Cada fala tem um nome (usado pelo roteiro em storyboard.mjs para saber
- * o que mostrar enquanto ela toca) e pertence a um capítulo.
+ * Texto da narração do tutorial do promotor, fala por fala. Cada fala tem um nome (usado pelo roteiro em storyboard.mjs
+ * para saber o que mostrar enquanto ela toca) e pertence a um capítulo.
  *
  * O texto é enviado a um serviço de voz sintética: não escreva aqui nome de empresa, do aplicativo, de pessoas ou de
  * clientes. Números e siglas vão por extenso, do jeito que devem ser lidos.
  */
+
+/** Título da abertura (só aparece escrito; `accent` é a palavra em destaque). */
+export const cover = { title: 'Tutorial do', accent: 'promotor', sub: 'Como usar o aplicativo no seu dia de trabalho' }
+
 export const chapters = [
   {
     id: 'abertura',

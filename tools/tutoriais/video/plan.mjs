@@ -1,36 +1,33 @@
 /**
- * Planeja o vídeo: junta os prints (out/capture), a narração (out/narration) e o roteiro de cenas (storyboard.mjs) e
- * escreve a linha do tempo que a página de composição desenha (out/video/timeline.js).
+ * Planeja o vídeo de um tutorial: junta os prints (out/<tutorial>/capture), a narração (out/<tutorial>/narration) e o
+ * roteiro de cenas (video/<tutorial>/storyboard.mjs) e escreve a linha do tempo que a página de composição desenha
+ * (out/<tutorial>/video/timeline.js).
  *
- *   node video/plan.mjs                         escreve a linha do tempo e mostra o resumo
- *   node video/plan.mjs --els visita1-aberta    lista os elementos de um print (ajuda a escrever o roteiro)
- *   node video/plan.mjs --els visita1-aberta Passo   idem, só os que têm "Passo" no texto
- *   node video/plan.mjs --beats                 quando cada fala começa e termina (para conferir trechos do vídeo)
+ *   node video/plan.mjs promotor                         escreve a linha do tempo e mostra o resumo
+ *   node video/plan.mjs promotor --els visita1-aberta    lista os elementos de um print (ajuda a escrever o roteiro)
+ *   node video/plan.mjs promotor --els visita1-aberta Passo   idem, só os que têm "Passo" no texto
+ *   node video/plan.mjs promotor --beats                 quando cada fala começa e termina (para conferir trechos)
  */
 import fs from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
+import { REPO, folders } from '../tutorials.mjs'
 import { Director } from './director.mjs'
-import { chapters, lines } from './narration.mjs'
-
-export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-export const REPO = path.resolve(ROOT, '../..')
-export const OUT = path.join(ROOT, 'out')
 
 const read = async (file) => JSON.parse(await fs.readFile(file, 'utf8'))
 
-async function loadManifest() {
-  return read(path.join(OUT, 'capture/captures.json')).catch(() => {
-    throw new Error('Faltam os prints: rode capture/capture.mjs primeiro (veja o README).')
+async function loadManifest(id) {
+  return read(path.join(folders(id).capture, 'captures.json')).catch(() => {
+    throw new Error(`Faltam os prints: rode capture/${id}.mjs primeiro (veja o README).`)
   })
 }
 
-async function loadNarration() {
+async function loadNarration(id, lines) {
   const narration = {}
   for (const line of lines) {
-    const data = await read(path.join(OUT, 'narration', `${line.id}.json`)).catch(() => null)
-    if (!data || data.text !== line.text) throw new Error(`A fala "${line.id}" não tem áudio atualizado: rode video/narrate.mjs.`)
+    const data = await read(path.join(folders(id).narration, `${line.id}.json`)).catch(() => null)
+    if (!data || data.text !== line.text) throw new Error(`A fala "${line.id}" não tem áudio atualizado: rode video/narrate.mjs ${id}.`)
     narration[line.id] = { ...data, file: `${line.id}.mp3` }
   }
   return narration
@@ -40,7 +37,7 @@ async function loadNarration() {
  * Cor dos ícones do celular sobre cada print: clara ou escura, conforme o que o print tem na faixa da barra de status
  * (em cima) e na da barrinha de gestos (embaixo).
  */
-async function tones(manifest, nodes) {
+async function tones(manifest, nodes, captureDir) {
   const sharp = createRequire(path.join(REPO, 'apps/api/package.json'))('sharp')
   const scale = manifest.screen.scale
   const cache = new Map()
@@ -51,7 +48,7 @@ async function tones(manifest, nodes) {
   for (const node of nodes) {
     if (node.type !== 'shot') continue
     if (!cache.has(node.img)) {
-      const file = path.join(OUT, 'capture', node.img)
+      const file = path.join(captureDir, node.img)
       const pixels = Math.round(node.H * scale)
       cache.set(node.img, { top: await tone(file, 0, manifest.screen.statusBar * scale), bottom: await tone(file, pixels - manifest.screen.navBar * scale, manifest.screen.navBar * scale) })
     }
@@ -59,16 +56,18 @@ async function tones(manifest, nodes) {
   }
 }
 
-/** Monta a linha do tempo e grava em out/video. */
-export async function plan({ quiet = false } = {}) {
-  const manifest = await loadManifest()
-  const director = new Director({ manifest, narration: await loadNarration(), chapters })
-  const { default: storyboard } = await import('./storyboard.mjs')
+/** Monta a linha do tempo do tutorial e grava em out/<tutorial>/video. */
+export async function plan(id, { quiet = false } = {}) {
+  const dirs = folders(id)
+  const manifest = await loadManifest(id)
+  const { chapters, cover, lines } = await import(`./${id}/narration.mjs`)
+  const director = new Director({ manifest, narration: await loadNarration(id, lines), chapters, cover })
+  const { default: storyboard } = await import(`./${id}/storyboard.mjs`)
   storyboard(director)
   const timeline = director.compile()
-  await tones(manifest, timeline.nodes)
-  await fs.mkdir(path.join(OUT, 'video'), { recursive: true })
-  await fs.writeFile(path.join(OUT, 'video/timeline.js'), `window.TIMELINE = ${JSON.stringify(timeline)}\n`)
+  await tones(manifest, timeline.nodes, dirs.capture)
+  await fs.mkdir(dirs.video, { recursive: true })
+  await fs.writeFile(path.join(dirs.video, 'timeline.js'), `window.TIMELINE = ${JSON.stringify(timeline)}\n`)
   if (!quiet) {
     const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
     console.log(`Vídeo: ${clock(timeline.duration)} (${timeline.duration.toFixed(1)} s), ${timeline.nodes.length} elementos, ${timeline.captions.length} legendas`)
@@ -82,8 +81,8 @@ export async function plan({ quiet = false } = {}) {
 }
 
 /** Lista os elementos de um print: posição, tamanho, papel e texto. */
-async function listElements(name, filter) {
-  const manifest = await loadManifest()
+async function listElements(id, name, filter) {
+  const manifest = await loadManifest(id)
   const shot = manifest.shots[name]
   if (!shot) throw new Error(`Print não encontrado: ${name}. Existem: ${Object.keys(manifest.shots).join(', ')}`)
   console.log(`${name}: altura ${shot.height}, cabeçalho ${shot.header}, rodapé ${shot.footer}, folha em ${shot.panelTop ?? '-'}, rolagem de trás ${shot.under ?? '-'}`)
@@ -98,13 +97,13 @@ async function listElements(name, filter) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const args = process.argv.slice(2)
+  const [id, ...args] = process.argv.slice(2)
   try {
-    if (args[0] === '--els') await listElements(args[1], args[2])
+    if (args[0] === '--els') await listElements(id, args[1], args[2])
     else if (args[0] === '--beats') {
-      const { beats } = await plan({ quiet: true })
+      const { beats } = await plan(id, { quiet: true })
       for (const beat of beats) console.log(`${beat.start.toFixed(1).padStart(6)}  fala até ${beat.speech.toFixed(1).padStart(6)}  cena até ${beat.end.toFixed(1).padStart(6)}  ${beat.id}`)
-    } else await plan()
+    } else await plan(id)
   } catch (error) {
     console.error(error.message)
     process.exit(1)

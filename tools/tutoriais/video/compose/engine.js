@@ -111,7 +111,7 @@
         const img = make('img', null, parent)
         img.decoding = 'sync'
         img.style.height = `${H}px`
-        img.src = `/out/capture/${node.img}`
+        img.src = `/tutorial/capture/${node.img}`
         return img
       }
       let back = null
@@ -380,10 +380,12 @@
       make('i', 'glow', root)
       const mark = make('div', 'logo', root)
       mark.appendChild(logo.cloneNode(true))
-      const title = make('h1', null, root)
-      title.innerHTML = 'Tutorial do <em>promotor</em>'
-      const sub = make('div', 'sub', root, 'Como usar o aplicativo no seu dia de trabalho')
+      const title = make('h1', null, root, `${node.cover.title} `)
+      make('em', null, title, node.cover.accent)
+      const sub = make('div', 'sub', root, node.cover.sub)
       const list = make('div', 'list', root)
+      // com mais de nove capítulos, as linhas da lista ficam mais juntas (veja .cover .list .item)
+      list.style.setProperty('--n', node.titles.length)
       const head = make('div', 'head', list, 'Neste vídeo')
       const items = node.titles.map((text, i) => {
         const item = make('div', 'item', list)

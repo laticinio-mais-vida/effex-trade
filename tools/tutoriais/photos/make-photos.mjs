@@ -210,9 +210,10 @@ function shelfFrame() {
 
 /**
  * Monta a gôndola. `empty` = grupos sem produto; `messy` = antes do trabalho do promotor (buracos, produtos tombados
- * e misturados, etiquetas tortas). Sem `messy`, tudo cheio e alinhado.
+ * e misturados, etiquetas tortas). Sem `messy`, tudo cheio e alinhado. `view` = enquadramento de quem tirou a foto
+ * (veja `wrap`): é o que faz duas fotos da mesma gôndola não saírem iguais.
  */
-function shelfScene({ seed, messy = false, empty = [] }) {
+function shelfScene({ seed, messy = false, empty = [], view = null }) {
   const rand = mulberry32(seed)
   const between = (a, b) => a + rand() * (b - a)
   const items = []
@@ -260,7 +261,7 @@ function shelfScene({ seed, messy = false, empty = [] }) {
   const box = messy
     ? `<g transform="rotate(-4 960 1500)"><rect x="850" y="1418" width="230" height="140" fill="#b98a52"/><rect x="850" y="1418" width="230" height="26" fill="#a47742"/><rect x="950" y="1418" width="30" height="140" fill="#d9b98a" opacity="0.7"/></g>`
     : ''
-  return wrap(`${shelfFrame()}${items.join('')}${tags.join('')}${box}`, { warm: !messy })
+  return wrap(`${shelfFrame()}${items.join('')}${tags.join('')}${box}`, { warm: view?.warm ?? !messy, view })
 }
 
 // ---------- Cena: fachada ----------
@@ -391,8 +392,16 @@ function endcapScene() {
   )
 }
 
-/** Moldura comum: gradientes, luz e um leve granulado para a imagem não parecer chapada. */
-function wrap(body, { warm = false } = {}) {
+/**
+ * Moldura comum: gradientes, luz e um leve granulado para a imagem não parecer chapada.
+ * `view` muda o enquadramento da cena: `zoom` (mais perto), `dx` e `dy` (para o lado, para cima ou para baixo) e
+ * `tilt` (celular torto, em graus).
+ */
+function wrap(body, { warm = false, view = null } = {}) {
+  if (view) {
+    const { zoom = 1, dx = 0, dy = 0, tilt = 0 } = view
+    body = `<rect width="${W}" height="${H}" fill="#aeb7be"/><g transform="translate(${W / 2 + dx} ${H / 2 + dy}) rotate(${tilt}) scale(${zoom}) translate(${-W / 2} ${-H / 2})">${body}</g>`
+  }
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <defs>
     <linearGradient id="back" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9aa5ae"/><stop offset="0.35" stop-color="#c9d1d7"/><stop offset="1" stop-color="#dde3e7"/></linearGradient>
@@ -435,6 +444,13 @@ async function main() {
     ['depois', shelfScene({ seed: 11, empty: ['manteiga'] })],
     ['antes-2', shelfScene({ seed: 23, messy: true })],
     ['depois-2', shelfScene({ seed: 23 })],
+    // a mesma gôndola fotografada por outras pessoas, em outras lojas: enquadramentos e faltas diferentes
+    ['depois-3', shelfScene({ seed: 23, empty: ['iogurte-natural'], view: { zoom: 1.16, dx: -46, dy: -70, tilt: -1.4 } })],
+    ['depois-4', shelfScene({ seed: 23, view: { zoom: 1.34, dx: 120, dy: 150, tilt: 1.1, warm: false } })],
+    ['depois-5', shelfScene({ seed: 23, empty: ['requeijao'], view: { zoom: 1.08, dx: 30, dy: 44, tilt: 2.2 } })],
+    ['depois-6', shelfScene({ seed: 23, view: { zoom: 1.52, dx: -150, dy: -260, tilt: -0.6, warm: false } })],
+    // foto de depois que não devia ter sido enviada: a gôndola continua desarrumada (exemplo de foto reprovada)
+    ['depois-ruim', shelfScene({ seed: 37, messy: true, view: { zoom: 1.2, dx: 40, dy: -120, tilt: -2.6 } })],
     ['preco', priceScene()],
     ['vencimento', expiryScene()],
     ['ponta', endcapScene()],

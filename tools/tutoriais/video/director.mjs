@@ -105,11 +105,13 @@ export class Director {
    * @param manifest captures.json (prints, com a posição dos elementos)
    * @param narration { 'capitulo.fala': { text, duration, chars, starts, ends, file } }
    * @param chapters capítulos do roteiro ([{ id, title }])
+   * @param cover título da abertura ({ title, accent, sub })
    */
-  constructor({ manifest, narration, chapters }) {
+  constructor({ manifest, narration, chapters, cover }) {
     this.shots = manifest.shots
     this.narration = narration
     this.chapterInfo = chapters
+    this.cover = cover
     this.t = 0
     this.nodes = []
     this.audio = []
@@ -670,7 +672,7 @@ export class Director {
     const end = base + duration + 0.35
     const cue = line.text.toLowerCase().indexOf(listCue.toLowerCase())
     if (cue < 0) throw new Error(`Abertura: a fala não tem o trecho "${listCue}"`)
-    const card = this.node('intro', { titles: this.chapterInfo.filter((c) => c.title).map((c) => c.title), listAt: round(base + line.starts[cue] / TEMPO - t) })
+    const card = this.node('intro', { cover: this.cover, titles: this.chapterInfo.filter((c) => c.title).map((c) => c.title), listAt: round(base + line.starts[cue] / TEMPO - t) })
     card.t1 = round(end + 0.7)
     this.key(card, 'out', t, 0)
     this.tween(card, 'out', end, end + 0.7, 0, 1, 'io')
