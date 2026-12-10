@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { Image } from 'expo-image'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -12,17 +12,122 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
+  type PressableProps,
   type StyleProp,
   type TextInputProps,
+  type TextStyle,
   type TextProps,
   type ViewStyle,
 } from 'react-native'
+import { GestureDetector, GestureHandlerRootView, usePanGesture } from 'react-native-gesture-handler'
+import Animated, {
+  cancelAnimation,
+  type CSSTransitionProperties,
+  Extrapolation,
+  interpolate,
+  LayoutAnimationConfig,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { scheduleOnRN } from 'react-native-worklets'
 import { resolveUrl } from '@/lib/config'
-import { borders, colors, elevated, radius, sizes, space, tabular, tones, type, type Tone } from '@/lib/theme'
+import {
+  curvasCss,
+  elastico,
+  entradaAviso,
+  entradaAvisoRapido,
+  entradaCheck,
+  entradaFade,
+  entradaRotulo,
+  entradaSurgir,
+  projetar,
+  saidaAvisoRapido,
+  saidaFade,
+  saidaRotulo,
+  sentir,
+  tempo,
+  useMovimento,
+} from '@/lib/motion'
+import { borders, colors, elevated, motion, radius, sizes, space, tabular, tones, type, type Tone } from '@/lib/theme'
 
-// Componentes da base comum (briefing, seção 6). As telas montam com eles; cor, fonte e medida vêm de @/lib/theme.
+// Componentes da base comum (briefing, seção 6). As telas montam com eles; cor, fonte, medida e movimento vêm de
+// @/lib/theme (o movimento, também de @/lib/motion).
+
+// Transições de estado (sem gesto): o Reanimated anima a mudança do estilo, como uma transição CSS.
+type Transicao = CSSTransitionProperties<ViewStyle>
+const transicaoToque: Transicao = {
+  transitionProperty: 'transform',
+  transitionDuration: motion.duracao.toque,
+  transitionTimingFunction: curvasCss.saida,
+}
+// Botão: o toque e, ao habilitar ou desabilitar, a cor de fundo e da borda (cor usa "ease")
+const transicaoToqueECor: Transicao = {
+  transitionProperty: ['transform', 'backgroundColor', 'borderColor'],
+  transitionDuration: [motion.duracao.toque, motion.duracao.rapida, motion.duracao.rapida],
+  transitionTimingFunction: [curvasCss.saida, 'ease', 'ease'],
+}
+// Movimento reduzido: só a cor
+const transicaoCor: Transicao = {
+  transitionProperty: ['backgroundColor', 'borderColor'],
+  transitionDuration: motion.duracao.rapida,
+  transitionTimingFunction: 'ease',
+}
+const transicaoCorTexto: CSSTransitionProperties<TextStyle> = { transitionProperty: 'color', transitionDuration: motion.duracao.rapida, transitionTimingFunction: 'ease' }
+const transicaoCaixa: Transicao = { ...transicaoCor, transitionDuration: motion.duracao.toque }
+const transicaoSeletor: Transicao = {
+  transitionProperty: 'transform',
+  transitionDuration: motion.duracao.padrao,
+  transitionTimingFunction: curvasCss.movimento,
+}
+const transicaoProgresso: Transicao = {
+  transitionProperty: 'transform',
+  transitionDuration: motion.duracao.progresso,
+  transitionTimingFunction: curvasCss.saida,
+}
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable)
+
+/**
+ * Tocável com retorno de pressionar: encolhe um pouco já no toque (não no soltar), em 120 ms. Com movimento reduzido
+ * volta a ser a opacidade de antes. `ativo` falso (desabilitado, carregando): sem retorno. `cores`: a cor de fundo e
+ * da borda também mudam com transição.
+ */
+export function Pressavel({
+  escala = motion.escala.toque,
+  ativo = true,
+  cores,
+  style,
+  onPressIn,
+  onPressOut,
+  ...props
+}: Omit<PressableProps, 'style'> & { escala?: number; ativo?: boolean; cores?: boolean; style?: StyleProp<ViewStyle> }) {
+  const { reduzido } = useMovimento()
+  const [pressed, setPressed] = useState(false)
+  const on = pressed && ativo
+  const feedback = reduzido
+    ? [cores && transicaoCor, on && styles.pressed]
+    : [cores ? transicaoToqueECor : transicaoToque, { transform: [{ scale: on ? escala : 1 }] }]
+  return (
+    <AnimatedPressable
+      {...props}
+      onPressIn={(e) => {
+        setPressed(true)
+        onPressIn?.(e)
+      }}
+      onPressOut={(e) => {
+        setPressed(false)
+        onPressOut?.(e)
+      }}
+      style={[style, ...feedback]}
+    />
+  )
+}
 
 export function Screen({
   children,
@@ -45,7 +150,8 @@ export function Screen({
         contentContainerStyle={[padded && { padding: space.lg, gap: space.sm }, { paddingBottom: space.xxl + space.sm }]}
         refreshControl={onRefresh ? <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} colors={[colors.marinho]} /> : undefined}
       >
-        {children}
+        {/* O que já está na tela quando ela abre não anima; só o que surge depois (ex.: um aviso novo) */}
+        <LayoutAnimationConfig skipEntering>{children}</LayoutAnimationConfig>
       </ScrollView>
       {footer}
     </View>
@@ -70,9 +176,9 @@ export function Card({
   const highlight = variant === 'proximo' ? styles.cardProximo : variant === 'emAtendimento' ? styles.cardEmAtendimento : null
   if (onPress) {
     return (
-      <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.card, highlight, pressed && styles.pressed, style]}>
+      <Pressavel accessibilityRole="button" onPress={onPress} escala={motion.escala.cartao} style={[styles.card, highlight, style]}>
         {children}
-      </Pressable>
+      </Pressavel>
     )
   }
   return <View style={[styles.card, highlight, style]}>{children}</View>
@@ -98,6 +204,26 @@ function normalizeVariant(variant: ButtonVariant) {
   if (variant === 'danger') return 'reject'
   if (variant === 'ghost') return 'text'
   return variant
+}
+
+/**
+ * Rótulo do botão. Quando o texto muda (passo seguinte, "Enviando..."), o novo entra em fade por cima do antigo. Ao
+ * abrir a tela e ao sumir o botão não anima.
+ */
+function ButtonLabel({ title, color, hidden }: { title: string; color: string; hidden: boolean }) {
+  return (
+    <LayoutAnimationConfig skipEntering skipExiting>
+      <Animated.Text
+        key={title}
+        entering={entradaRotulo}
+        exiting={saidaRotulo}
+        style={[styles.buttonText, transicaoCorTexto, { color }, hidden && styles.hidden]}
+        numberOfLines={2}
+      >
+        {title}
+      </Animated.Text>
+    </LayoutAnimationConfig>
+  )
 }
 
 export function Button({
@@ -127,27 +253,28 @@ export function Button({
   const blocked = !!disabled && !loading
   const fg = blocked ? colors.desabilitadoTexto : p.fg
   const button = (
-    <Pressable
+    <Pressavel
       accessibilityRole="button"
       accessibilityState={{ disabled: blocked, busy: !!loading }}
       onPress={disabled || loading ? undefined : onPress}
-      style={({ pressed }) => [
+      ativo={!disabled && !loading}
+      cores
+      style={[
         styles.button,
         small && styles.buttonSmall,
         { backgroundColor: p.bg, borderColor: p.border, borderWidth: p.borderWidth },
         blocked && styles.buttonDisabled,
-        pressed && !disabled && !loading && styles.pressed,
         missing && blocked ? null : style,
       ]}
     >
+      {/* Carregando: o texto fica invisível e o spinner por cima, para o botão não mudar de largura */}
+      <ButtonLabel title={title} color={fg} hidden={!!loading} />
       {loading ? (
-        <ActivityIndicator color={fg} />
-      ) : (
-        <Text style={[styles.buttonText, { color: fg }]} numberOfLines={2}>
-          {title}
-        </Text>
-      )}
-    </Pressable>
+        <View style={styles.buttonSpinner} pointerEvents="none">
+          <ActivityIndicator color={fg} />
+        </View>
+      ) : null}
+    </Pressavel>
   )
   if (!(missing && blocked)) return button
   return (
@@ -213,19 +340,32 @@ export function Badge({
   )
 }
 
-/** Andamento do dia: feito, justificado e em atendimento sobre o fundo cinza (o resto é o que falta). */
+/**
+ * Andamento do dia: feito, justificado e em atendimento sobre o fundo cinza (o resto é o que falta). São três camadas
+ * sobrepostas que escalam a partir da esquerda: quando o número muda, a barra cresce até o novo valor (abrir a tela
+ * não anima).
+ */
 export function ProgressBar({ done, justified, inProgress, total }: { done: number; justified: number; inProgress: number; total: number }) {
-  const rest = Math.max(0, total - done - justified - inProgress)
+  const { reduzido } = useMovimento()
+  const fraction = (n: number) => (total > 0 ? Math.min(1, Math.max(0, n / total)) : 0)
+  // De trás para a frente: cada camada vai do início da barra até o fim do seu segmento
+  const layers = [
+    { color: colors.emAtendimento, f: fraction(done + justified + inProgress) },
+    { color: colors.justificado, f: fraction(done + justified) },
+    { color: colors.feito, f: fraction(done) },
+  ]
   return (
     <View
       style={styles.progress}
       accessibilityRole="progressbar"
       accessibilityLabel={`${done} feitos, ${justified} justificados, ${inProgress} em atendimento de ${total}`}
     >
-      <View style={{ flex: done, backgroundColor: colors.feito }} />
-      <View style={{ flex: justified, backgroundColor: colors.justificado }} />
-      <View style={{ flex: inProgress, backgroundColor: colors.emAtendimento }} />
-      <View style={{ flex: rest }} />
+      {layers.map((l) => (
+        <Animated.View
+          key={l.color}
+          style={[styles.progressLayer, { backgroundColor: l.color, transform: [{ scaleX: l.f }] }, !reduzido && transicaoProgresso]}
+        />
+      ))}
     </View>
   )
 }
@@ -240,7 +380,7 @@ export function NumberCircle({ n, tone = 'neutro' }: { n: number; tone?: 'marinh
   )
 }
 
-/** Campo: rótulo acima, ajuda ou erro abaixo. Borda de 2px; em foco, 4px marinho. */
+/** Campo: rótulo acima, ajuda ou erro abaixo. Borda de 2px; em foco, 4px marinho (sem animação: é largura de borda). */
 export function Field({ label, hint, error, ...props }: TextInputProps & { label?: string; hint?: string; error?: string | null }) {
   const [focused, setFocused] = useState(false)
   return (
@@ -272,23 +412,39 @@ export function Field({ label, hint, error, ...props }: TextInputProps & { label
   )
 }
 
-/** Seletor (ex.: Pendentes / Auditadas / Todas). */
+/**
+ * Seletor (ex.: Pendentes / Auditadas / Todas). A pílula branca com borda marinho desliza até a opção escolhida; os
+ * segmentos têm a mesma largura, então só a posição anima.
+ */
 export function Segmented<T extends string>({ options, value, onChange }: { options: { value: T; label: string }[]; value: T; onChange: (v: T) => void }) {
+  const { reduzido } = useMovimento()
+  const [width, setWidth] = useState(0)
+  const gap = space.xs / 2
+  const active = options.findIndex((o) => o.value === value)
+  const segment = width > 0 && options.length > 0 ? (width - gap * 2 - gap * (options.length - 1)) / options.length : 0
+  // Medido uma vez (e de novo só se a largura mudar); até lá, o destaque fica no próprio segmento, sem pílula
+  const pill = segment > 0 && active >= 0
   return (
-    <View style={styles.segmented} accessibilityRole="tablist">
+    <View style={styles.segmented} accessibilityRole="tablist" onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      {pill ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.segmentPill, { width: segment, transform: [{ translateX: active * (segment + gap) }] }, !reduzido && transicaoSeletor]}
+        />
+      ) : null}
       {options.map((o) => {
-        const active = value === o.value
+        const on = value === o.value
         return (
           <Pressable
             key={o.value}
             accessibilityRole="tab"
-            accessibilityState={{ selected: active }}
+            accessibilityState={{ selected: on }}
             onPress={() => onChange(o.value)}
-            style={[styles.segment, active && styles.segmentActive]}
+            style={[styles.segment, on && !pill && styles.segmentActive]}
           >
-            <Text style={[styles.segmentText, active && styles.segmentTextActive]} numberOfLines={1}>
+            <Animated.Text style={[styles.segmentText, transicaoCorTexto, on && styles.segmentTextActive]} numberOfLines={1}>
               {o.label}
-            </Text>
+            </Animated.Text>
           </Pressable>
         )
       })}
@@ -334,9 +490,11 @@ export function ErrorView({ message, onRetry }: { message: string; onRetry?: () 
 
 /**
  * Aviso em faixa. O âmbar é só de Justificado e o azul só de Em atendimento, então: success = verde, danger =
- * vermelho, info = cinza com barra marinho, warning = cinza com barra vermelha.
+ * vermelho, info = cinza com barra marinho, warning = cinza com barra vermelha. Quando surge com a tela já aberta,
+ * desce 8 dp com fade.
  */
 export function Banner({ text, tone = 'info' }: { text: string; tone?: 'info' | 'warning' | 'danger' | 'success' }) {
+  const { reduzido } = useMovimento()
   const map = {
     info: [colors.marinho, colors.neutroSuave],
     warning: [colors.naoFeito, colors.neutroSuave],
@@ -345,18 +503,22 @@ export function Banner({ text, tone = 'info' }: { text: string; tone?: 'info' | 
   } as const
   const [bar, bg] = map[tone]
   return (
-    <View style={[styles.banner, { backgroundColor: bg, borderLeftColor: bar }]}>
+    <Animated.View entering={reduzido ? entradaFade : entradaAviso} style={[styles.banner, { backgroundColor: bg, borderLeftColor: bar }]}>
       <Text style={styles.bannerText}>{text}</Text>
-    </View>
+    </Animated.View>
   )
 }
 
 export function EmptyState({ title, text }: { title: string; text?: string }) {
+  const { reduzido } = useMovimento()
   return (
-    <View style={{ alignItems: 'center', paddingVertical: space.xxl + space.sm, paddingHorizontal: space.lg }}>
+    <Animated.View
+      entering={reduzido ? entradaFade : entradaSurgir}
+      style={{ alignItems: 'center', paddingVertical: space.xxl + space.sm, paddingHorizontal: space.lg }}
+    >
       <Text style={[styles.sectionTitle, { textAlign: 'center' }]}>{title}</Text>
       {text ? <Text style={[styles.muted, { textAlign: 'center', marginTop: space.sm }]}>{text}</Text> : null}
-    </View>
+    </Animated.View>
   )
 }
 
@@ -378,23 +540,159 @@ export function PhotoThumb({ url, size = 96, label, onPress }: { url: string; si
   )
 }
 
-/** Folha que sobe de baixo, com título e "Fechar". */
+/** Mola sem passar do ponto, sem o corte do Reanimated (o movimento reduzido é decidido pelo app) */
+const molaFolha = { ...motion.mola.folha, reduceMotion: ReduceMotion.Never }
+const molaSoltar = { ...motion.mola.soltar, reduceMotion: ReduceMotion.Never }
+
+/**
+ * Folha que sobe de baixo, com título e "Fechar". O véu esmaece e a folha sobe com mola; fecha mais rápido do que abre.
+ * Arrastar o topo (alça e título) para baixo também fecha: um puxão rápido basta, mesmo curto. Solta antes, ela volta
+ * ao lugar. A lista da folha não arrasta, para não brigar com a rolagem. Com movimento reduzido, só o fade.
+ */
 export function Sheet({ visible, title, onClose, children }: { visible: boolean; title: string; onClose: () => void; children: ReactNode }) {
   const insets = useSafeAreaInsets()
+  const { height: screenHeight } = useWindowDimensions()
+  const { reduzido } = useMovimento()
+  const [mounted, setMounted] = useState(visible)
+  // Altura medida da folha (vale com a letra a 130%), posição (0 = aberta) e opacidade
+  const height = useSharedValue(0)
+  const y = useSharedValue(screenHeight)
+  const opacity = useSharedValue(0)
+  const dragStart = useSharedValue(0)
+  const measured = useRef(false)
+  const leaving = useRef(false)
+  const visibleRef = useRef(visible)
+  const onCloseRef = useRef(onClose)
+  useEffect(() => {
+    onCloseRef.current = onClose
+  }, [onClose])
+  const encaixou = sentir.leve
+
+  function enter() {
+    leaving.current = false
+    if (reduzido) {
+      y.set(0)
+      opacity.set(withTiming(1, tempo(motion.duracao.padrao)))
+    } else {
+      opacity.set(1)
+      y.set(withSpring(0, molaFolha))
+    }
+  }
+
+  /** Depois de sair: desmonta, ou volta se quem abriu não fechou (ex.: outro aviso na fila). */
+  function afterLeave() {
+    if (visibleRef.current) return enter()
+    leaving.current = false
+    measured.current = false
+    opacity.set(0)
+    y.set(screenHeight)
+    setMounted(false)
+  }
+
+  function leave() {
+    leaving.current = true
+    const done = (finished?: boolean) => {
+      'worklet'
+      if (finished) scheduleOnRN(afterLeave)
+    }
+    if (reduzido) opacity.set(withTiming(0, tempo(motion.duracao.saida), done))
+    else y.set(withTiming(height.get(), tempo(motion.duracao.padrao, 'folha'), done))
+  }
+
+  /** Arrastou para fechar: avisa quem abriu já no soltar; a folha termina de descer com a velocidade do dedo. */
+  function closedByDrag() {
+    leaving.current = true
+    onCloseRef.current()
+  }
+
+  useEffect(() => {
+    visibleRef.current = visible
+    if (visible) {
+      if (!mounted) setMounted(true) // entra quando a folha for medida (onLayout)
+      else if (leaving.current && measured.current) enter() // reabriu no meio da saída
+    } else if (mounted && !leaving.current) {
+      if (measured.current) leave()
+      else setMounted(false)
+    }
+    // enter/leave leem refs e valores compartilhados; só a abertura e a montagem disparam
+  }, [visible, mounted]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const drag = usePanGesture({
+    enabled: !reduzido,
+    activeOffsetY: [-space.sm, space.sm],
+    failOffsetX: [-space.xl, space.xl],
+    onActivate: () => {
+      'worklet'
+      cancelAnimation(y)
+      dragStart.set(y.get())
+    },
+    onUpdate: (e) => {
+      'worklet'
+      const next = dragStart.get() + e.translationY
+      // Para baixo acompanha o dedo; para cima resiste
+      y.set(next >= 0 ? next : elastico(next, height.get()))
+    },
+    onDeactivate: (e) => {
+      'worklet'
+      const h = height.get()
+      if (y.get() + projetar(e.velocityY) > h * 0.4) {
+        y.set(
+          withSpring(h, { ...molaFolha, velocity: e.velocityY, overshootClamping: true }, (finished) => {
+            if (finished) scheduleOnRN(afterLeave)
+          }),
+        )
+        scheduleOnRN(closedByDrag)
+      } else {
+        const moved = Math.abs(y.get()) > space.xl
+        y.set(withSpring(0, { ...molaSoltar, velocity: e.velocityY }))
+        if (moved) scheduleOnRN(encaixou)
+      }
+    },
+  })
+
+  const veilStyle = useAnimatedStyle(() => {
+    const h = height.get()
+    const byPosition = h > 0 ? interpolate(y.get(), [0, h], [1, 0], Extrapolation.CLAMP) : 0
+    return { opacity: byPosition * opacity.get() }
+  })
+  const sheetStyle = useAnimatedStyle(() => ({ opacity: opacity.get(), transform: [{ translateY: y.get() }] }))
+
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.sheetBackdrop}>
-        <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Fechar" />
-        <View style={[styles.sheet, { paddingBottom: insets.bottom + space.lg }]}>
-          <View style={styles.sectionRow}>
-            <Text style={[styles.sectionTitle, { flex: 1 }]}>{title}</Text>
-            <TextAction title="Fechar" onPress={onClose} />
-          </View>
-          <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 520 }} contentContainerStyle={{ gap: space.sm, paddingTop: space.sm }}>
-            {children}
-          </ScrollView>
-        </View>
-      </KeyboardAvoidingView>
+    <Modal visible={mounted} animationType="none" transparent onRequestClose={onClose}>
+      {/* No Android, o Modal é outra janela: os gestos precisam da raiz deles aqui dentro */}
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <Animated.View style={[StyleSheet.absoluteFill, styles.sheetVeil, veilStyle]} />
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
+          <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Fechar" />
+          <Animated.View
+            style={[styles.sheet, { paddingBottom: insets.bottom + space.lg }, sheetStyle]}
+            onLayout={(e) => {
+              const h = e.nativeEvent.layout.height
+              height.set(h)
+              if (measured.current) return
+              measured.current = true
+              if (!visibleRef.current) return afterLeave()
+              if (!reduzido) y.set(h)
+              enter()
+            }}
+          >
+            {/* Fundo que continua abaixo da folha: puxada para cima, não aparece um vão */}
+            <View style={[styles.sheetBelow, { height: screenHeight }]} />
+            <GestureDetector gesture={drag}>
+              <Animated.View style={styles.sheetTop}>
+                <View style={styles.sheetHandle} />
+                <View style={styles.sectionRow}>
+                  <Text style={[styles.sectionTitle, { flex: 1 }]}>{title}</Text>
+                  <TextAction title="Fechar" onPress={onClose} />
+                </View>
+              </Animated.View>
+            </GestureDetector>
+            <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 520 }} contentContainerStyle={{ gap: space.sm, paddingTop: space.sm }}>
+              <LayoutAnimationConfig skipEntering>{children}</LayoutAnimationConfig>
+            </ScrollView>
+          </Animated.View>
+        </KeyboardAvoidingView>
+      </GestureHandlerRootView>
     </Modal>
   )
 }
@@ -418,10 +716,11 @@ export function PickerSheet<T extends string>({
   return (
     <Sheet visible={visible} title={title} onClose={onClose}>
       {options.map((o) => (
-        <Pressable
+        <Pressavel
           key={o.value}
           accessibilityRole="button"
           accessibilityState={{ selected: value === o.value }}
+          escala={motion.escala.cartao}
           onPress={() => {
             onSelect(o.value)
             onClose()
@@ -430,29 +729,37 @@ export function PickerSheet<T extends string>({
         >
           <Text style={styles.optionText}>{o.label}</Text>
           {o.detail ? <Text style={styles.muted}>{o.detail}</Text> : null}
-        </Pressable>
+        </Pressavel>
       ))}
     </Sheet>
   )
 }
 
-/** Opção com caixa de marcar, para listas de múltipla escolha. */
+/** Opção com caixa de marcar, para listas de múltipla escolha. A caixa muda de cor e o ✓ entra crescendo de leve. */
 export function CheckOption({ label, detail, checked, onPress }: { label: string; detail?: string; checked: boolean; onPress: () => void }) {
+  const { reduzido } = useMovimento()
   return (
-    <Pressable
+    <Pressavel
       accessibilityRole="checkbox"
       accessibilityState={{ checked }}
+      escala={motion.escala.cartao}
       onPress={onPress}
       style={[styles.option, styles.checkOption, checked && styles.optionActive]}
     >
-      <View style={[styles.checkBox, checked && styles.checkBoxOn]}>
-        {checked ? <Ionicons name="checkmark" size={sizes.iconeComTexto - 2} color={colors.branco} /> : null}
-      </View>
+      <Animated.View style={[styles.checkBox, transicaoCaixa, checked && styles.checkBoxOn]}>
+        <LayoutAnimationConfig skipEntering skipExiting>
+          {checked ? (
+            <Animated.View entering={reduzido ? entradaRotulo : entradaCheck} exiting={saidaRotulo}>
+              <Ionicons name="checkmark" size={sizes.iconeComTexto - 2} color={colors.branco} />
+            </Animated.View>
+          ) : null}
+        </LayoutAnimationConfig>
+      </Animated.View>
       <View style={{ flex: 1, gap: space.xs / 2 }}>
         <Text style={styles.optionText}>{label}</Text>
         {detail ? <Text style={styles.muted}>{detail}</Text> : null}
       </View>
-    </Pressable>
+    </Pressavel>
   )
 }
 
@@ -554,8 +861,60 @@ export function Row({ children, style }: { children: ReactNode; style?: StylePro
   return <View style={[{ flexDirection: 'row', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }, style]}>{children}</View>
 }
 
+/** Tempo que o aviso rápido fica na tela, se ninguém tocar nele (ms) */
+const TOAST_VISIBLE = 4000
+
+type ToastMessage = { id: number; title: string; text?: string }
+const toastListeners = new Set<(t: ToastMessage) => void>()
+let toastSeq = 0
+
+/** Aviso rápido de que deu certo (ex.: check-out). Aparece no <ToastHost /> montado na tela. */
+export function showToast(title: string, text?: string) {
+  const toast = { id: ++toastSeq, title, text }
+  for (const l of toastListeners) l(toast)
+}
+
+/**
+ * Aviso rápido (toast): um por vez, acima da barra de abas (`bottom`). Sobe 8 dp com fade e sai pelo mesmo lado, mais
+ * rápido; some sozinho ou com um toque. Não bloqueia nada: o resto da tela continua tocável.
+ */
+export function ToastHost({ bottom }: { bottom: number }) {
+  const { reduzido } = useMovimento()
+  const [toast, setToast] = useState<ToastMessage | null>(null)
+  useEffect(() => {
+    const listener = (t: ToastMessage) => setToast(t)
+    toastListeners.add(listener)
+    return () => {
+      toastListeners.delete(listener)
+    }
+  }, [])
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(null), TOAST_VISIBLE)
+    return () => clearTimeout(timer)
+  }, [toast])
+  return (
+    <View pointerEvents="box-none" style={[styles.toastArea, { bottom }]}>
+      {toast ? (
+        <Animated.View key={toast.id} entering={reduzido ? entradaFade : entradaAvisoRapido} exiting={reduzido ? saidaFade : saidaAvisoRapido}>
+          <Pressable accessibilityRole="alert" accessibilityLiveRegion="polite" onPress={() => setToast(null)} style={styles.toast}>
+            <View style={styles.toastIcon}>
+              <Ionicons name="checkmark" size={sizes.iconeComTexto} color={colors.feito} />
+            </View>
+            <View style={{ flex: 1, gap: space.xs / 2 }}>
+              <Text style={type.textoForte}>{toast.title}</Text>
+              {toast.text ? <Text style={styles.muted}>{toast.text}</Text> : null}
+            </View>
+          </Pressable>
+        </Animated.View>
+      ) : null}
+    </View>
+  )
+}
+
 export const styles = StyleSheet.create({
   pressed: { opacity: 0.85 },
+  hidden: { opacity: 0 },
   card: {
     backgroundColor: colors.superficie,
     borderRadius: radius.md,
@@ -578,12 +937,14 @@ export const styles = StyleSheet.create({
   buttonSmall: { paddingHorizontal: space.md },
   buttonDisabled: { backgroundColor: colors.desabilitadoFundo, borderColor: colors.desabilitadoFundo },
   buttonText: { ...type.botao, textAlign: 'center' },
+  buttonSpinner: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   textAction: { minHeight: sizes.toque, justifyContent: 'center', paddingHorizontal: space.xs },
   pair: { flexDirection: 'row', gap: space.sm },
   badge: { paddingHorizontal: space.sm, paddingVertical: space.xs / 2, borderRadius: radius.sm, alignSelf: 'flex-start' },
   badgeOutline: { borderWidth: borders.fina, borderColor: colors.marinho },
   badgeText: { ...type.selo },
   progress: { flexDirection: 'row', height: space.sm, borderRadius: space.sm / 2, overflow: 'hidden', backgroundColor: colors.neutroSuave },
+  progressLayer: { ...StyleSheet.absoluteFill, transformOrigin: 'left' },
   numberCircle: { width: space.xxl, height: space.xxl, borderRadius: space.xxl / 2, alignItems: 'center', justifyContent: 'center' },
   numberCircleText: { ...type.textoForte, ...tabular },
   label: { ...type.rotulo },
@@ -619,6 +980,17 @@ export const styles = StyleSheet.create({
     paddingHorizontal: space.xs,
   },
   segmentActive: { backgroundColor: colors.superficie, borderColor: colors.marinho },
+  // A pílula ocupa o lugar do segmento ativo (mesma altura, raio e borda)
+  segmentPill: {
+    position: 'absolute',
+    top: space.xs / 2,
+    bottom: space.xs / 2,
+    left: space.xs / 2,
+    borderRadius: radius.md - space.xs / 2,
+    borderWidth: borders.campo,
+    borderColor: colors.marinho,
+    backgroundColor: colors.superficie,
+  },
   segmentText: { ...type.selo, fontSize: type.secundario.fontSize, color: colors.textoSecundario },
   segmentTextActive: { color: colors.marinho },
   sectionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm, marginTop: space.sm },
@@ -630,15 +1002,18 @@ export const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: space.xl, backgroundColor: colors.fundo },
   banner: { borderLeftWidth: borders.destaque, borderRadius: radius.sm, padding: space.md },
   bannerText: { ...type.texto },
-  sheetBackdrop: { flex: 1, backgroundColor: colors.veu },
+  sheetVeil: { backgroundColor: colors.veu },
   sheet: {
     backgroundColor: colors.fundo,
     borderTopLeftRadius: radius.folha,
     borderTopRightRadius: radius.folha,
     paddingHorizontal: space.lg,
-    paddingTop: space.sm,
     ...elevated,
   },
+  sheetBelow: { position: 'absolute', left: 0, right: 0, top: '100%', backgroundColor: colors.fundo },
+  // Área de arrastar: alça e título
+  sheetTop: { paddingTop: space.sm },
+  sheetHandle: { alignSelf: 'center', width: space.xxl, height: space.xs, borderRadius: space.xs / 2, backgroundColor: colors.bordaCampo },
   option: {
     minHeight: sizes.toque,
     justifyContent: 'center',
@@ -662,4 +1037,25 @@ export const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   checkBoxOn: { backgroundColor: colors.marinho, borderColor: colors.marinho },
+  toastArea: { position: 'absolute', left: space.lg, right: space.lg },
+  toast: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    minHeight: sizes.toque,
+    padding: space.md,
+    borderRadius: radius.md,
+    borderLeftWidth: borders.destaque,
+    borderLeftColor: colors.feito,
+    backgroundColor: colors.superficie,
+    ...elevated,
+  },
+  toastIcon: {
+    width: sizes.icone + space.sm,
+    height: sizes.icone + space.sm,
+    borderRadius: (sizes.icone + space.sm) / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.feitoSuave,
+  },
 })

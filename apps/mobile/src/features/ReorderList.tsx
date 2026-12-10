@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { Pressable, Text, View } from 'react-native'
-import { Card, styles } from '@/components/ui'
+import { Text, View } from 'react-native'
+import { Card, Pressavel, styles } from '@/components/ui'
 import { borders, colors, radius, sizes, space, tabular, type } from '@/lib/theme'
 
 type Item = { id: string; title: string; subtitle?: string | null }
@@ -50,24 +50,25 @@ export function ReorderList({ items, order, onChange, original }: { items: Item[
 
 function ArrowButton({ icon, label, onPress, disabled }: { icon: 'chevron-up' | 'chevron-down'; label: string; onPress: () => void; disabled?: boolean }) {
   return (
-    <Pressable
+    <Pressavel
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: !!disabled }}
       onPress={disabled ? undefined : onPress}
-      style={({ pressed }) => ({
+      ativo={!disabled}
+      cores
+      style={{
         width: sizes.toque,
         height: sizes.toque,
         borderRadius: radius.md,
-        borderWidth: disabled ? 0 : borders.campo,
-        borderColor: colors.marinho,
+        borderWidth: borders.campo,
+        borderColor: disabled ? colors.desabilitadoFundo : colors.marinho,
         backgroundColor: disabled ? colors.desabilitadoFundo : colors.superficie,
         alignItems: 'center',
         justifyContent: 'center',
-        opacity: pressed ? 0.85 : 1,
-      })}
+      }}
     >
       <Ionicons name={icon} size={sizes.icone} color={disabled ? colors.desabilitadoTexto : colors.marinho} />
-    </Pressable>
+    </Pressavel>
   )
 }

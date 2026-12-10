@@ -1,6 +1,6 @@
 import { Redirect, Stack } from 'expo-router'
 import { useEffect } from 'react'
-import { stackOptions } from '@/components/navigation'
+import { stackOptions, useStackAnimation } from '@/components/navigation'
 import { LoadingView } from '@/components/ui'
 import { DayProvider } from '@/features/promotor/DayContext'
 import { LateJustificationGate } from '@/features/promotor/LateJustificationGate'
@@ -10,6 +10,7 @@ import { ensureNotifications } from '@/lib/timing'
 
 export default function PromotorLayout() {
   const { status, user } = useAuth()
+  const animation = useStackAnimation()
   // Pede a permissão de notificações logo na entrada, para o aviso de tempo funcionar com o app minimizado
   useEffect(() => {
     if (user?.role === 'PROMOTOR') void ensureNotifications()
@@ -21,7 +22,7 @@ export default function PromotorLayout() {
   return (
     <DayProvider>
       <Stack
-        screenOptions={stackOptions}
+        screenOptions={{ ...stackOptions, animation }}
       >
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="visita/[id]" options={{ title: 'Atendimento' }} />

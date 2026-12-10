@@ -44,6 +44,8 @@ export const colors = {
   pinoJustificado: '#F2B705',
   /** Véu atrás de folhas e janelas */
   veu: 'rgba(6, 29, 57, 0.5)',
+  /** Texto secundário sobre o marinho (subtítulo do login): o creme a 80% */
+  sobreMarinhoTexto: 'rgba(254, 247, 235, 0.8)',
 }
 
 /** Tons de status: cada um com a cor forte (texto, borda) e a suave (fundo). */
@@ -103,6 +105,8 @@ export const radius = {
   md: 10,
   /** Topo das folhas que sobem de baixo */
   folha: 16,
+  /** Topo da folha do login, que ocupa a tela de lado a lado */
+  login: 24,
 }
 
 export const borders = {
@@ -130,6 +134,57 @@ export const sizes = {
   /** Largura máxima da assinatura do EFFEX Trade no login */
   assinatura: 280,
 }
+
+/**
+ * Movimento: sóbrio, rápido e quase sem bounce. Só transform e opacidade, nada em loop e nada que segure o próximo
+ * toque. Com "Remover animações" do Android ou a economia de bateria ligada, sai o movimento e ficam opacidade e cor
+ * (useMovimento, em src/lib/motion.tsx). Durações em ms; curvas em cubic-bezier (x1, y1, x2, y2).
+ */
+export const motion = {
+  curva: {
+    /** Entrar, sair e pressionar: começa rápido, responde na hora */
+    saida: [0.23, 1, 0.32, 1],
+    /** O que muda de lugar na tela: seletor, reordenar, passos */
+    movimento: [0.77, 0, 0.175, 1],
+    /** Folha que sobe de baixo */
+    folha: [0.32, 0.72, 0, 1],
+    /** Caixas da abertura do login chegando nas prateleiras: o "ease" padrão do CSS, mais constante que a saída */
+    empurrao: [0.25, 0.1, 0.25, 1],
+  },
+  duracao: {
+    /** Pressionar */
+    toque: 120,
+    /** Troca de rótulo, ✓ e cor */
+    rapida: 160,
+    /** Rótulo antigo saindo na troca */
+    rapidaSaida: 100,
+    /** Aviso entrando, seletor, reordenar, folha fechando */
+    padrao: 200,
+    /** Sair: sempre mais rápido que entrar */
+    saida: 150,
+    /** Aviso rápido (toast) entrando */
+    aviso: 250,
+    /** Barra de andamento */
+    progresso: 300,
+  },
+  /** Molas (duração percebida e amortecimento; 1 = sem passar do ponto) */
+  mola: {
+    /** Folha abrindo */
+    folha: { duration: 300, dampingRatio: 1 },
+    /** Folha que volta ao lugar depois de arrastar: o único bounce, porque o dedo deu o impulso */
+    soltar: { duration: 300, dampingRatio: 0.8 },
+  },
+  escala: {
+    /** Botão pressionado */
+    toque: 0.97,
+    /** Cartão pressionado (maior, encolhe menos) */
+    cartao: 0.98,
+    /** Elemento que aparece: nunca de 0 */
+    entrada: 0.9,
+  },
+  /** Quanto um aviso desliza ao entrar (dp) */
+  deslocamento: { entrada: 8 },
+} as const
 
 /** Sombra: só em janela, folha e barra fixa. Cartões se separam por borda. */
 export const elevated: ViewStyle = {

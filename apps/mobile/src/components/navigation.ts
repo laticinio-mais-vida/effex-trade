@@ -1,5 +1,6 @@
 import { DefaultTheme, type Theme } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { useMovimento } from '@/lib/motion'
 import { borders, colors, fonts, space, type } from '@/lib/theme'
 
 /** Tema da navegação: cores e Public Sans no cabeçalho e nas abas (o React Navigation lê daqui). */
@@ -36,6 +37,14 @@ export const stackOptions = {
   contentStyle: { backgroundColor: colors.fundo },
   headerBackTitle: 'Voltar',
 } as const
+
+/**
+ * Animação da pilha: a do sistema, sem mexer. Com movimento reduzido ou economia de bateria, só o fade. As abas não
+ * animam (são vizinhas, não uma tela por cima da outra).
+ */
+export function useStackAnimation() {
+  return useMovimento().reduzido ? ('fade' as const) : ('default' as const)
+}
 
 /**
  * Altura da barra de abas sem a área do sistema: ícone (caixa de 28) e rótulo 13 (linha de 18) com 5 de folga em cima
