@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 export const ROOT = path.dirname(fileURLToPath(import.meta.url))
 export const REPO = path.resolve(ROOT, '../..')
 export const OUT = path.join(ROOT, 'out')
-export const TUTORIALS = ['promotor', 'supervisor']
+export const TUTORIALS = ['promotor', 'supervisor', 'vendedor']
 
 /** Pastas de saída de um tutorial: prints, narração e vídeo. */
 export function folders(id) {

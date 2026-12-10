@@ -2,9 +2,10 @@
  * Promotor "de bastidor": faz pela API de teste o que o promotor faria no app dele (abrir atendimento com a foto da
  * fachada, fotos de antes e de depois, ruptura, atividades, check-out, almoço, pedidos e justificativas).
  *
- * O tutorial do supervisor usa isto para o dia da equipe acontecer enquanto o celular gravado é o do supervisor: são as
- * mesmas rotas que o app do promotor chama, com as mesmas regras (cerca eletrônica, ordem do roteiro, passos do
- * atendimento). Cada ação acerta antes o relógio da API, para o dia ter os horários de um dia de trabalho.
+ * Os tutoriais do supervisor e do vendedor usam isto para o dia da equipe acontecer enquanto o celular gravado é o
+ * de outra pessoa: são as mesmas rotas que o app do promotor chama, com as mesmas regras (cerca eletrônica, ordem do
+ * roteiro, passos do atendimento). Cada ação acerta antes o relógio da API, para o dia ter os horários de um dia de
+ * trabalho.
  */
 import fs from 'node:fs'
 import path from 'node:path'

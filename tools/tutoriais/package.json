@@ -1,18 +1,22 @@
 {
   "name": "tutoriais",
   "private": true,
-  "description": "Gera os vídeos tutoriais do app (visão do promotor e visão do supervisor): prints reais do app, narração e destaques",
+  "description": "Gera os vídeos tutoriais do app (visão do promotor, do supervisor e do vendedor): prints reais do app, narração e destaques",
   "scripts": {
     "app": "node capture/build-app.mjs",
     "fotos": "node photos/make-photos.mjs",
     "prints:promotor": "node capture/promotor.mjs",
     "prints:supervisor": "node capture/supervisor.mjs",
+    "prints:vendedor": "node capture/vendedor.mjs",
     "narracao:promotor": "node video/narrate.mjs promotor",
     "narracao:supervisor": "node video/narrate.mjs supervisor",
+    "narracao:vendedor": "node video/narrate.mjs vendedor",
     "plano:promotor": "node video/plan.mjs promotor",
     "plano:supervisor": "node video/plan.mjs supervisor",
+    "plano:vendedor": "node video/plan.mjs vendedor",
     "video:promotor": "node video/render.mjs promotor",
-    "video:supervisor": "node video/render.mjs supervisor"
+    "video:supervisor": "node video/render.mjs supervisor",
+    "video:vendedor": "node video/render.mjs vendedor"
   },
   "devDependencies": {
     "playwright": "^1.63.0"

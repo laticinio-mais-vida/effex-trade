@@ -15,9 +15,7 @@
  */
 import { createBot } from './bot.mjs'
 import { apiAs, sql } from './kit.mjs'
-
-/** Produtos que não aparecem em cada foto de depois (a ruptura que o promotor registra). Veja photos/make-photos.mjs. */
-const MISSING = { depois: ['Manteiga'], 'depois-3': ['Iogurte Natural'], 'depois-5': ['Requeijão'] }
+import { MISSING, createSchedule } from './schedule.mjs'
 
 export const TEXTS = {
   late: 'Passei mal e fui ao médico. Avisei a supervisão por telefone.',
@@ -50,23 +48,7 @@ export async function createTeamDay({ day, at }) {
   // os pedidos do vídeo serem só os que os promotores fazem ao longo deste dia.
   sql(`delete from "PermissionRequest" where status = 'PENDENTE'`)
 
-  const entries = []
-  const plan = (time, run) => entries.push({ time, run, order: entries.length })
-  let done = 0
-
-  /** Atendimento completo, em passos: fachada, antes, depois (produtos e ruptura), atividades e check-out. */
-  function visit(bot, v, { open, antes, depois, checkout, facade, before = 'antes-2', after = 'depois-2', meters, onCheckout }) {
-    plan(open, (t) => bot.checkin(v, t, { facade, meters }))
-    plan(antes, (t) => bot.photo(v, t, 'ANTES', before))
-    plan(depois, async (t) => {
-      await bot.after(v, t, after, { missing: MISSING[after] ?? [] })
-      await bot.required(v, t)
-    })
-    plan(checkout, async (t) => {
-      const result = await bot.checkout(v, t)
-      onCheckout?.(result)
-    })
-  }
+  const { plan, visit, runUntil, pending } = createSchedule()
 
   /** Foto de depois de hoje de um cliente, do jeito que o vendedor a vê na fila dele. */
   async function photoOf(clientName) {
@@ -197,20 +179,5 @@ export async function createTeamDay({ day, at }) {
   plan('14:20', (t) => joao.checkout(J[5], t))
   plan('14:20', (t) => joao.ping(t, J[5].client))
 
-  /** Faz acontecer, em ordem de hora, tudo o que está marcado até `time` e ainda não aconteceu. */
-  async function runUntil(time) {
-    for (;;) {
-      const next = entries.filter((e) => !e.ran && e.time <= time).sort((a, b) => a.time.localeCompare(b.time) || a.order - b.order)[0]
-      if (!next) return done
-      next.ran = true
-      try {
-        await next.run(next.time)
-      } catch (error) {
-        throw new Error(`Dia da equipe, ${next.time}: ${error.message}`)
-      }
-      done++
-    }
-  }
-
-  return { joao, ana, lucas, carlos, supervisor, J, A, L, runUntil, pending: () => entries.filter((e) => !e.ran).map((e) => e.time) }
+  return { joao, ana, lucas, carlos, supervisor, J, A, L, runUntil, pending }
 }

@@ -426,6 +426,7 @@ function wrap(body, { warm = false, view = null } = {}) {
 /** O que a foto de depois mostra: usado pelo roteiro de captura para marcar os produtos certos. */
 export const SHELF_KEYS = ROWS.flatMap((row) => row.groups.map((g) => g.key))
 
+/** Fachadas das lojas que aparecem nos roteiros gravados, com o nome de cada uma no letreiro. */
 const FACADES = [
   { file: 'fachada-1', line1: 'SUPERMERCADO', line2: 'PITUBA CENTER', color: '#c8372d', awning: '#c8372d' },
   { file: 'fachada-2', line1: 'MERCADO', line2: 'BOM SABOR', color: '#1f6fb5', awning: '#f0b429' },
@@ -434,6 +435,12 @@ const FACADES = [
   { file: 'fachada-5', line1: 'SUPERMERCADO', line2: 'IMBUÍ', color: '#d9732b', awning: '#d9732b' },
   { file: 'fachada-6', line1: 'EMPÓRIO', line2: 'PERNAMBUÉS', color: '#6b4fa3', awning: '#6b4fa3' },
   { file: 'fachada-7', line1: 'ATACADO', line2: 'CALÇADA', color: '#b8892b', awning: '#b8892b' },
+  { file: 'fachada-8', line1: 'SUPERMERCADO', line2: 'BARRA SUL', color: '#0f7a7a', awning: '#0f7a7a' },
+  { file: 'fachada-9', line1: 'MERCADO', line2: 'FEDERAÇÃO', color: '#a8324a', awning: '#a8324a' },
+  { file: 'fachada-10', line1: 'HIPER', line2: 'RIO VERMELHO', color: '#c0392b', awning: '#f0b429' },
+  { file: 'fachada-11', line1: 'SUPERMERCADO', line2: 'ITAPUÃ', color: '#2a6f97', awning: '#2a6f97' },
+  { file: 'fachada-12', line1: 'MERCADO', line2: 'STELLA MARIS', color: '#3f7d3a', awning: '#3f7d3a' },
+  { file: 'fachada-13', line1: 'HIPER', line2: 'PARALELA', color: '#5b4b8a', awning: '#e07a1f' },
 ]
 
 async function main() {
@@ -449,6 +456,9 @@ async function main() {
     ['depois-4', shelfScene({ seed: 23, view: { zoom: 1.34, dx: 120, dy: 150, tilt: 1.1, warm: false } })],
     ['depois-5', shelfScene({ seed: 23, empty: ['requeijao'], view: { zoom: 1.08, dx: 30, dy: 44, tilt: 2.2 } })],
     ['depois-6', shelfScene({ seed: 23, view: { zoom: 1.52, dx: -150, dy: -260, tilt: -0.6, warm: false } })],
+    ['depois-7', shelfScene({ seed: 23, view: { zoom: 1.1, dx: 64, dy: -36, tilt: -1.9 } })],
+    ['depois-8', shelfScene({ seed: 23, view: { zoom: 1.24, dx: -96, dy: 84, tilt: 0.8, warm: false } })],
+    ['depois-9', shelfScene({ seed: 23, view: { zoom: 1.05, dx: -24, dy: 22, tilt: 1.6 } })],
     // foto de depois que não devia ter sido enviada: a gôndola continua desarrumada (exemplo de foto reprovada)
     ['depois-ruim', shelfScene({ seed: 37, messy: true, view: { zoom: 1.2, dx: 40, dy: -120, tilt: -2.6 } })],
     ['preco', priceScene()],
