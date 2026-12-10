@@ -203,3 +203,13 @@ export function formatShort(seconds: number) {
 
 /** Diferença curta e com sinal: +1h49, -32min */
 export const formatDiff = (seconds: number) => `${seconds < 0 ? '-' : '+'}${formatShort(Math.abs(seconds))}`
+
+/** Número no formato brasileiro, ex.: 1.234,5 */
+export function formatNumber(n: number, digits = 0) {
+  const [int, dec] = Math.abs(n).toFixed(digits).split('.')
+  const grouped = int!.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+  return `${n < 0 && Number(n.toFixed(digits)) !== 0 ? '-' : ''}${grouped}${dec ? `,${dec}` : ''}`
+}
+
+/** Distância em km com uma casa (quilometragem): "12,3 km"; vazio vira "—". */
+export const formatKm = (km: number | null | undefined) => (km != null ? `${formatNumber(km, 1)} km` : '—')

@@ -15,6 +15,7 @@ export default function SupervisorLayout() {
     >
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="promotor/[id]" options={{ title: 'Dia do promotor' }} />
+      <Stack.Screen name="trajeto/[id]" options={{ title: 'Trajeto do dia' }} />
     </Stack>
   )
 }

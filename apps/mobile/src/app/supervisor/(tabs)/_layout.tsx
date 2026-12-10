@@ -72,6 +72,8 @@ export default function SupervisorTabs() {
       />
       <Tabs.Screen name="equipe" options={{ title: 'Equipe', tabBarIcon: tabIcon('people-outline') }} />
       <Tabs.Screen name="tempos" options={{ title: 'Tempos', tabBarBadge: tabBadge(counts.times), tabBarIcon: tabIcon('timer-outline') }} />
+      {/* Quilometragem da equipe (a mesma tela do painel); "Km" na aba para caber com as outras */}
+      <Tabs.Screen name="km" options={{ title: 'Quilometragem', tabBarLabel: 'Km', tabBarIcon: tabIcon('speedometer-outline') }} />
       <Tabs.Screen name="conta" options={{ title: 'Conta', tabBarIcon: tabIcon('person-circle-outline') }} />
     </Tabs>
   )
