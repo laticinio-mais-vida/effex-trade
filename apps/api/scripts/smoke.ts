@@ -830,6 +830,27 @@ if (gpsRow) {
   r = await call(admin, 'GET', `/admin/km/day?promotorId=${gpsDay.promotorId}&date=2020-01-01`)
   check('quilometragem: dia sem jornada responde 404', r.status === 404, r.data)
 
+  // A mesma quilometragem no app do supervisor: só a equipe dele, os mesmos números do painel, sem os pontos brutos
+  r = await call(supervisor, 'GET', `/supervisor/km/day?promotorId=${gpsDay.promotorId}&date=${gpsRow.date}`)
+  const appLeg = r.data.legs?.find((l: any) => l.id === gpsLeg.to.id)
+  check(
+    'app do supervisor: trajeto do dia com o km de cada trecho, sem os pontos brutos',
+    r.status === 200 && appLeg?.gpsKm === kmLeg?.gpsKm && appLeg?.runs.length === kmLeg?.runs.length && !('pings' in r.data) && r.data.fakePings === 0,
+    { status: r.status, trecho: appLeg && { gpsKm: appLeg.gpsKm }, painel: kmLeg?.gpsKm, fakePings: r.data.fakePings },
+  )
+  check('app do supervisor: trajeto de promotor de outra equipe não abre', (await call(supervisor2, 'GET', `/supervisor/km/day?promotorId=${gpsDay.promotorId}&date=${gpsRow.date}`)).status === 404)
+  const panelDay = (await call(admin, 'GET', `/admin/reports/visits?from=${gpsRow.date}&to=${gpsRow.date}&promotorId=${gpsDay.promotorId}`)).data.days[0]
+  r = await call(supervisor, 'GET', `/supervisor/km?from=${gpsRow.date}&to=${gpsRow.date}`)
+  const appDay = r.data.days?.find((d: any) => d.promotor.id === gpsDay.promotorId)
+  check(
+    'app do supervisor: km do dia igual ao do relatório do painel',
+    r.status === 200 && !!appDay && appDay.totalKm === panelDay.totalKm && appDay.gpsKm === panelDay.gpsKm && appDay.homeKm === panelDay.homeKm && appDay.legs > 0 && appDay.routeKm != null,
+    { app: appDay, painel: panelDay && { totalKm: panelDay.totalKm, gpsKm: panelDay.gpsKm, homeKm: panelDay.homeKm } },
+  )
+  check('app do supervisor: quilometragem sem promotores de outra equipe', (await call(supervisor2, 'GET', `/supervisor/km?from=${gpsRow.date}&to=${gpsRow.date}`)).data.days?.length === 0)
+  check('app do supervisor: quilometragem de até 31 dias', (await call(supervisor, 'GET', `/supervisor/km?from=${addDays(today, -31)}&to=${today}`)).status === 400)
+  check('promotor não abre a quilometragem do supervisor', (await call(promotor, 'GET', '/supervisor/km')).status === 403)
+
   // Almoço aberto logo depois do check-out e terminado por uma justificativa antes de sair: só conta o caminho depois
   const lunchSaved = await prisma.workDay.findUniqueOrThrow({ where: { id: gpsDay.id }, select: { lunchStartedAt: true, lunchEndedAt: true, lunchLat: true, lunchLng: true } })
   await prisma.workDay.update({

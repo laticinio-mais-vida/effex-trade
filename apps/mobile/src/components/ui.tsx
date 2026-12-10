@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { Image } from 'expo-image'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ComponentRef, type ReactNode, type Ref } from 'react'
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -30,16 +30,20 @@ export function Screen({
   onRefresh,
   padded = true,
   footer,
+  scrollRef,
 }: {
   children: ReactNode
   refreshing?: boolean
   onRefresh?: () => void
   padded?: boolean
   footer?: ReactNode
+  /** Para a tela rolar sozinha (ex.: voltar ao mapa ao destacar um trecho) */
+  scrollRef?: Ref<ComponentRef<typeof ScrollView>>
 }) {
   return (
     <View style={{ flex: 1, backgroundColor: colors.fundo }}>
       <ScrollView
+        ref={scrollRef}
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[padded && { padding: space.lg, gap: space.sm }, { paddingBottom: space.xxl + space.sm }]}

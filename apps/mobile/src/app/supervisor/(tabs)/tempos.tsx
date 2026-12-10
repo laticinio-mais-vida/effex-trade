@@ -1,4 +1,3 @@
-import { DateTimePickerAndroid } from '@react-native-community/datetimepicker'
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useState } from 'react'
 import { Alert, Text } from 'react-native'
@@ -8,6 +7,7 @@ import { formatDate, formatDiff, formatHms, formatLongDate, formatShort, formatT
 import { colors, type } from '@/lib/theme'
 import type { TimeOccurrence, TimePromotorDay, TimeReport } from '@/lib/types'
 import { emitBadgesChanged } from '@/lib/events'
+import { pickDate } from '@/lib/pickDate'
 import { useQuery } from '@/lib/useQuery'
 
 const kindLabel = (o: TimeOccurrence) => (o.kind === 'DESLOCAMENTO' ? 'Deslocamento longo' : o.direction === 'ACIMA' ? 'Tempo longo na loja' : 'Tempo curto na loja')
@@ -17,20 +17,6 @@ const ratioText = (r: number) => `${r >= 100 ? '99+' : r.toFixed(1)}x`
  * Tempos de roteiro: tempo em cada cliente e deslocamento da equipe contra a média do histórico. No dia de hoje é o
  * acumulado até o último registro (o relatório "de tarde" do supervisor) e se atualiza a cada minuto.
  */
-/** Abre o seletor de data do Android; devolve AAAA-MM-DD (não deixa passar de hoje). */
-function pickDate(current: string, onPick: (date: string) => void) {
-  DateTimePickerAndroid.open({
-    value: new Date(`${current}T12:00:00`),
-    maximumDate: new Date(),
-    mode: 'date',
-    onChange: (event, picked) => {
-      if (event.type !== 'set' || !picked) return
-      const d = `${picked.getFullYear()}-${String(picked.getMonth() + 1).padStart(2, '0')}-${String(picked.getDate()).padStart(2, '0')}`
-      onPick(d > todayLocal() ? todayLocal() : d)
-    },
-  })
-}
-
 export default function Tempos() {
   const [from, setFrom] = useState(todayLocal())
   const [to, setTo] = useState(todayLocal())

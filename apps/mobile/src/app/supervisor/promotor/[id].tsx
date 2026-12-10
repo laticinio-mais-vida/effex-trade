@@ -1,7 +1,7 @@
-import { useLocalSearchParams } from 'expo-router'
+import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useState } from 'react'
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native'
-import { Banner, Button, Card, CheckOption, EmptyState, ErrorView, Field, LoadingView, Muted, Row, Screen, SectionTitle, Segmented, Sheet, styles } from '@/components/ui'
+import { Banner, Button, Card, CheckOption, EmptyState, ErrorView, Field, LoadingView, Muted, Row, Screen, SectionTitle, Segmented, Sheet, styles, TextAction } from '@/components/ui'
 import { ClientSearch } from '@/features/ClientSearch'
 import { ReorderList } from '@/features/ReorderList'
 import { VisitCard } from '@/features/VisitCard'
@@ -45,6 +45,7 @@ const busyToday = (visits: Visit[], clientId: string) =>
 /** Dia de um promotor da equipe, com liberação direta (sem pedido do promotor) e inclusão de visita pontual. */
 export default function PromotorDia() {
   const { id } = useLocalSearchParams<{ id: string }>()
+  const router = useRouter()
   const query = useQuery(async () => {
     const [day, types] = await Promise.all([api<SupervisorDay>(`/supervisor/promotores/${id}/day`), api<PermissionTypeDef[]>('/supervisor/permission-types')])
     return { day, types }
@@ -196,6 +197,13 @@ export default function PromotorDia() {
           {day.workDay?.startedAt ? `Jornada iniciada às ${formatTime(day.workDay.startedAt)}` : 'Jornada não iniciada'}
           {day.workDay?.endedAt ? ` · encerrada às ${formatTime(day.workDay.endedAt)}` : ''}
         </Muted>
+        {day.workDay?.startedAt ? (
+          <TextAction
+            title="Ver trajeto e km do dia"
+            onPress={() => router.push(`/supervisor/trajeto/${day.promotor.id}?date=${day.date}`)}
+            style={{ alignSelf: 'flex-start' }}
+          />
+        ) : null}
         {day.workDay?.routeOrderWaived ? <Banner tone="success" text="Ordem do roteiro liberada no dia inteiro." /> : null}
         {dayGeofenceWaived ? <Banner tone="success" text="Cerca eletrônica liberada no dia inteiro." /> : null}
         {awaitingGeofence > 0 ? (
