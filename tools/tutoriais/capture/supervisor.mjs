@@ -11,8 +11,8 @@
  */
 import path from 'node:path'
 import { folders } from '../tutorials.mjs'
-import { openPhone, startServer, ROOT } from './harness.mjs'
-import { createKit, prepareDatabase, reseed, startApi } from './kit.mjs'
+import { openPhone, startServer, ROOT, TILE_HOST } from './harness.mjs'
+import { createKit, prepareDatabase, reseed, sql, startApi } from './kit.mjs'
 import { createTeamDay } from './team-day.mjs'
 
 // O dia da equipe (team-day.mjs) conta com o histórico que os dados de demonstração criam para uma quarta-feira
@@ -33,8 +33,16 @@ const WRITES = {
   extraVisit: 'O cliente pediu uma visita para organizar a gôndola de iogurtes.',
 }
 
+/**
+ * Casa de cada promotor (pontos inventados): os dados de demonstração não trazem, e sem ela a quilometragem fica sem a
+ * ida e a volta de casa. O supervisor só vê o km; onde a casa fica não aparece no app.
+ */
+const HOMES = { promotor1: [-12.962, -38.448], promotor2: [-12.979, -38.477], promotor3: [-12.93, -38.43] }
+
 prepareDatabase()
 reseed(DAY)
+// antes de a API subir: é na subida que ela calcula o km dos dias anteriores, já com a ida e a volta de casa
+for (const [login, [lat, lng]] of Object.entries(HOMES)) sql(`update "User" set "addressLat" = ${lat}, "addressLng" = ${lng} where login = '${login}'`)
 const api = await startApi(at('07:30'))
 const server = await startServer({ dist: DIST })
 const phone = await openPhone({ startAt: at('11:10') })
@@ -106,6 +114,22 @@ async function dialog(title, timeout = 80_000) {
   await page.waitForTimeout(400)
 }
 
+/**
+ * Espera o mapa do trajeto receber todos os azulejos que pediu. Sem fundo o print não serve: quase sempre é a rede
+ * desta máquina que não deixa chegar ao OpenStreetMap (os azulejos já baixados ficam em out/tiles e não dependem disso).
+ */
+async function mapReady() {
+  let quiet = 0
+  for (let attempt = 0; attempt < 200 && !phone.tiles.failed; attempt++) {
+    await page.waitForTimeout(250)
+    quiet = phone.tiles.pending === 0 && phone.tiles.loaded > 0 ? quiet + 1 : 0
+    // um segundo sem pedido a caminho: os azulejos chegaram; mais um instante para o app desenhar
+    if (quiet >= 4) return page.waitForTimeout(400)
+  }
+  const missing = server.tiles.failed.slice(0, 3).join(', ')
+  throw new Error(`O mapa ficou sem fundo: não consegui os azulejos de ${TILE_HOST}${missing ? ` (${missing}...)` : ''}. A rede desta máquina alcança esse endereço?`)
+}
+
 /** Nenhum aviso pode ter sobrado na tela (o roteiro espera cada aviso no lugar dele). */
 async function noAlerts() {
   if (await alertBox().count()) throw new Error(`Aviso inesperado na tela: ${(await alertBox().first().innerText()).replace(/\s+/g, ' ').slice(0, 160)}`)
@@ -145,6 +169,9 @@ try {
   await tabTo('Tempos')
   await shown('visitas feitas', false).waitFor()
   await snap('tempos-visao', { tall: true })
+  await tabTo('Km')
+  await shown('Por dia').waitFor()
+  await snap('km-visao', { tall: 1800 })
   await tabTo('Conta')
   await shown('Sair').waitFor()
   await hideServer()
@@ -457,6 +484,42 @@ try {
   await tap(row('Lucas Oliveira'), 900)
   await snap('tempos-todos', { tall: true })
 
+  // ---------- Km: a quilometragem da equipe e o trajeto de um dia ----------
+  stage('km')
+  await clock(at('14:24'))
+  await tabTo('Km')
+  await shown('Por dia').waitFor()
+  await page.waitForTimeout(700)
+  await snap('km', { tall: true })
+  // tocar no cartão de um promotor filtra os dias dele
+  await tap(visible(page.getByRole('button').filter({ hasText: /^João Santos/ }).filter({ hasText: 'média de' })).first(), 900)
+  await shown('Promotor: João Santos').waitFor()
+  await snap('km-joao', { tall: true })
+  // o dia calculado mais recente (ontem): os de hoje ainda estão a calcular
+  await clock(at('14:25'))
+  await tap(visible(page.getByRole('button').filter({ hasText: /Pela rota .* trechos/ })).first(), 1500)
+  await shown('Trechos').waitFor()
+  await mapReady()
+  await snap('trajeto', { tall: true })
+  // tocar num trecho destaca e enquadra ele no mapa
+  await tap(visible(page.getByRole('button').filter({ hasText: /^3\. / })).first(), 1200)
+  await shown('Mostrar o dia inteiro').waitFor()
+  await mapReady()
+  await snap('trajeto-trecho', { tall: true })
+  await tap(button('Mostrar o dia inteiro'), 900)
+  await back()
+  await shown('Promotor: João Santos').waitFor()
+  // o trajeto também abre pela tela do dia do promotor, na aba Equipe
+  await tabTo('Equipe')
+  await shown('Promotores · hoje').waitFor()
+  await page.waitForTimeout(500)
+  await snap('equipe-km', { tall: true })
+  await tap(row('João Santos'), 1500)
+  await shown('Ver trajeto e km do dia').waitFor()
+  await snap('dia-joao', { tall: true })
+  await back()
+  await shown('Promotores · hoje').waitFor()
+
   // ---------- Conta ----------
   stage('conta')
   await clock(at('14:26'))
@@ -468,6 +531,7 @@ try {
 
   const left = team.pending()
   if (left.length) console.log(`Ficou sem acontecer no dia da equipe: ${left.join(', ')}`)
+  console.log(`Mapa: ${server.tiles.served} azulejos entregues, ${server.tiles.downloaded} baixados agora`)
   console.log(`Captura concluída: ${Object.keys(kit.manifest.shots).length} prints em ${OUT}`)
 } catch (error) {
   failed = true

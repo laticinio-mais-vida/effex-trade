@@ -39,6 +39,33 @@ export default function storyboard(d) {
   const chip = { pad: 5, radius: 9 } // etiqueta
   const seg = { pad: 3, radius: 10 } // opção de seletor
   const dialog = { pad: 3, radius: 8 } // aviso do sistema
+  /** Linha "rótulo ... valor" de um cartão de totais da quilometragem, de ponta a ponta do cartão. */
+  const line = (label) => {
+    const r = d.find(T(label))
+    return raw(r.x, r.y, 346, r.h)
+  }
+  /** Texto de dentro de um cartão, pelo começo dele ("Rota ", "GPS "). */
+  const within = (cardSel, prefix) => {
+    const c = d.find(cardSel)
+    return rect(d.top.shot.els.find((e) => !e.r && e.t?.startsWith(prefix) && e.x >= c.x && e.y >= c.y && e.y + e.h <= c.y + c.h), `o texto "${prefix}..." do cartão`)
+  }
+  /** Cartões de dia da aba Km (cada um é um dia de um promotor), de cima para baixo. */
+  const dayCard = (n) => rect(d.top.shot.els.filter((e) => e.r === 'button' && e.w > 370 && /trecho/.test(e.t ?? ''))[n], `o ${n + 1}º dia da lista`)
+  /** O mapa do trajeto do dia. */
+  const map = () => labeled('Mapa do trajeto do dia')
+  /** Cartão de um trecho do trajeto, pelo número do cliente de onde ele sai (o de casa também cita "1.", mas não começa por ele). */
+  const leg = (n) => rect(d.top.shot.els.find((e) => e.r === 'button' && e.t?.startsWith(`${n}. `)), `o trecho que sai do cliente ${n}`)
+  /**
+   * Pinos numerados do mapa (o número é a posição do cliente no roteiro): os círculos de 24 pontos de dentro dele.
+   * Pelo círculo, e não pelo número, porque um "1" é estreito demais para entrar na lista de elementos do print.
+   */
+  const pins = () => {
+    const m = d.find(map())
+    const is24 = (n) => Math.abs(n - 24) < 0.5
+    return d.top.shot.els
+      .filter((e) => !e.r && !e.t && is24(e.w) && is24(e.h) && e.x > m.x && e.x + e.w < m.x + m.w && e.y > m.y && e.y + e.h < m.y + m.h)
+      .map((e) => raw(e.x, e.y, e.w, e.h))
+  }
   /** A foto aberta: fica no meio da área dela, de pé (3 por 4), com faixas pretas dos lados. */
   const photo = () => {
     const r = d.find(role('img'))
@@ -68,8 +95,8 @@ export default function storyboard(d) {
     d.screen('gestao', 'fade')
   })
   d.beat('entrar.abas', (s) => {
-    s.at('cinco abas')
-    d.box(bar(), { label: 'As cinco abas', pos: 'top', pad: 0, radius: 10 })
+    s.at('seis abas')
+    d.box(bar(), { label: 'As seis abas', pos: 'top', pad: 0, radius: 10 })
     s.at('Em Gestão')
     d.clear()
     d.box(tab('Gestão'), { label: 'Responder aos promotores', pos: 'top', pad: 0, radius: 10 })
@@ -77,6 +104,7 @@ export default function storyboard(d) {
       ['Em Fotos', 'Fotos', 'fotos-visao', 'Avaliar as fotos'],
       ['Em Equipe', 'Equipe', 'equipe-visao', 'Acompanhar a equipe'],
       ['Em Tempos', 'Tempos', 'tempos-visao', 'O que fugiu da média'],
+      ['Em Quilometragem', 'Km', 'km-visao', 'Quanto cada um rodou'],
       ['em Conta', 'Conta', 'conta-visao', 'Os seus dados'],
     ]
     for (const [cue, name, shot, label] of tour) {
@@ -715,7 +743,7 @@ export default function storyboard(d) {
     d.box(btn('Remover'), { pad: 4 })
   })
 
-  // ---------- 10. Tempos e Conta ----------
+  // ---------- 10. Tempos ----------
   d.chapter('tempos', () => d.screen('equipe-depois'))
   d.beat('tempos.aviso', (s) => {
     s.at('foge muito')
@@ -793,7 +821,127 @@ export default function storyboard(d) {
     d.scrollTo(0)
     d.box(union(btn('De '), btn('Até ')), { pad: 4 })
   })
-  d.beat('tempos.conta', (s) => {
+
+  // ---------- 11. Quilometragem e Conta ----------
+  d.chapter('km', () => d.screen('tempos-todos', 'cut', { clock: '14:24' }))
+  d.beat('km.aba', (s) => {
+    d.box(tab('Km'), { pad: 0, radius: 10 })
+    d.wait(0.7)
+    d.clear()
+    d.tap(tab('Km'))
+    d.screen('km', 'tab')
+    s.at('Ela abre nos últimos sete dias')
+    d.box(ink(has('/2026 a '), 9.4), { pad: 6 })
+    s.at('Com os botões de data')
+    d.clear()
+    d.box(union(btn('De '), btn('Até ')), { pad: 4 })
+  })
+  d.beat('km.total', (s) => {
+    d.box(card(T('Km total')), frame)
+    s.at('o caminho que o celular')
+    d.clear()
+    d.box(line('Entre clientes (GPS)'), { pad: 5 })
+    s.at('mais a ida e a volta')
+    d.clear()
+    d.box(line('Ida e volta de casa'), { pad: 5 })
+  })
+  d.beat('km.rota', (s) => {
+    s.at('a rota mais curta')
+    d.box(union(line('Pela rota entre clientes'), has('Caminho mais curto')), { pad: 5 })
+    s.at('A diferença')
+    d.clear()
+    d.box(line('Diferença do GPS para a rota'), { pad: 5 })
+  })
+  d.beat('km.promotor', (s) => {
+    d.scrollTo(T('Por promotor'), { top: 112 })
+    d.box(union(btn('Lucas Oliveira'), btn('Ana Ribeiro'), btn('João Santos')), frame)
+    s.at('Toque num deles')
+    d.clear()
+    d.box(btn('João Santos'), frame)
+    s.end()
+    d.clear()
+    // tocado o cartão, a tela passa a mostrar só os dias desse promotor (e o botão do alto diz quem é)
+    d.tap(btn('João Santos'))
+    d.screen('km-joao', 'fade')
+    d.box(btn('Promotor: João Santos'), { pad: 4 })
+    d.wait(1.2)
+  })
+  d.beat('km.dias', (s) => {
+    d.scrollTo(T('Por dia'), { top: 112 })
+    d.box(ink(T('Por dia'), 9.6), { pad: 6 })
+    s.at('cada cartão')
+    d.clear()
+    d.box(union(dayCard(0), dayCard(1)), frame)
+    s.at('O de hoje')
+    d.clear()
+    d.box(T('A calcular'), chip)
+    s.at('o número é gravado')
+    d.box(has('o km é gravado alguns minutos'), { pad: 5 })
+  })
+  let kmScroll = 0 // onde a lista da aba Km estava quando o dia foi aberto (a volta cai no mesmo lugar)
+  d.beat('km.trajeto', (s) => {
+    // o segundo cartão é o dia calculado mais recente (o primeiro é hoje, ainda a calcular)
+    d.box(dayCard(1), frame)
+    d.wait(0.7)
+    d.clear()
+    kmScroll = d.top.scroll
+    d.tap(dayCard(1))
+    d.screen('trajeto', 'push')
+    s.at('O mapa mostra')
+    d.box(map(), { pad: 2, radius: 12 })
+    s.at('e os números dos pinos')
+    d.clear()
+    for (const pin of pins()) d.box(pin, { pad: 3, radius: 15 })
+  })
+  d.beat('km.trechos', (s) => {
+    d.scrollTo(T('Trechos'), { top: 112 })
+    d.box(leg(1), frame)
+    s.at('a distância pela rota')
+    d.clear()
+    d.box(within(leg(1), 'Rota '), { pad: 5 })
+    s.at('e a distância percorrida')
+    d.box(within(leg(1), 'GPS '), { pad: 5 })
+    s.at('O tempo de almoço')
+    d.clear()
+    d.box(T('Almoço não conta'), chip)
+  })
+  d.beat('km.destacar', (s) => {
+    d.box(leg(3), frame)
+    d.wait(0.7)
+    d.clear()
+    d.tap(leg(3))
+    // o app volta a tela até o mapa (ele fica logo abaixo do título), que passa a enquadrar só o trecho tocado
+    d.screen('trajeto-trecho', 'fade', { scroll: d.shot('trajeto-trecho').els.find((e) => e.l === 'Mapa do trajeto do dia').y - 114 })
+    d.box(map(), { pad: 2, radius: 12 })
+    s.at('Para voltar')
+    d.clear()
+    d.box(btn('Mostrar o dia inteiro'), { pad: 4 })
+    s.end()
+    d.clear()
+    d.tap(btn('Mostrar o dia inteiro'))
+    d.screen('trajeto', 'fade', { scroll: d.top.scroll })
+    d.wait(0.6)
+  })
+  d.beat('km.atalho', (s) => {
+    // de volta à aba Km e, de lá, à tela do promotor na aba Equipe, que tem o atalho para o mesmo trajeto;
+    // cada tela fica um instante parada, para dar tempo de ver por onde se passou
+    d.tap(labeled('Voltar, back'))
+    d.screen('km-joao', 'pop', { scroll: kmScroll, clock: '14:25' })
+    d.wait(0.45)
+    d.tap(tab('Equipe'))
+    d.screen('equipe-km', 'tab')
+    d.wait(0.45)
+    d.tap(btn('João Santos'))
+    d.screen('dia-joao', 'push')
+    d.wait(0.3)
+    d.box(T('Ver trajeto e km do dia'), { label: 'Trajeto de hoje', pos: 'right', pad: 6 })
+    s.end()
+    d.wait(1)
+  })
+  d.beat('km.conta', (s) => {
+    d.tap(labeled('Voltar, back'))
+    d.screen('equipe-km', 'pop')
+    d.wait(0.25)
     d.tap(tab('Conta'))
     d.screen('conta', 'tab')
     s.at('troca a senha')
@@ -813,5 +961,6 @@ export default function storyboard(d) {
     { cue: 'avalie as fotos', text: 'Avalie as fotos e confira os vendedores' },
     { cue: 'acompanhe a equipe', text: 'Acompanhe a equipe durante o dia' },
     { cue: 'marque Ciente', text: 'Marque Ciente nos alertas e nos desvios de tempo' },
+    { cue: 'confira a quilometragem', text: 'Confira a quilometragem da equipe' },
   ])
 }

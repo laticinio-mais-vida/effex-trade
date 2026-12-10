@@ -7,7 +7,7 @@ segundo), prontos para assistir no celular.
 | Tutorial     | O que mostra                                                              | Duração |
 | ------------ | ------------------------------------------------------------------------- | ------- |
 | `promotor`   | Um dia de trabalho do promotor, do login ao encerramento do roteiro.      | 7:17    |
-| `supervisor` | O trabalho do supervisor nas cinco abas dele, ao longo de um dia.         | 9:10    |
+| `supervisor` | O trabalho do supervisor nas seis abas dele, ao longo de um dia.          | 10:57   |
 | `vendedor`   | A avaliação das fotos pelo vendedor, da fila à conferência do supervisor. | 4:08    |
 
 Os capítulos de cada vídeo aparecem no resumo de `node video/plan.mjs <tutorial>`.
@@ -28,7 +28,8 @@ alterá-los. Tudo o que ela gera fica em `out/`, que não vai para o git.
    - `capture/supervisor.mjs` usa o app como o supervisor. Enquanto isso, a equipe dele (três promotores e um
      vendedor) trabalha pela API de teste: `capture/team-day.mjs` diz o que cada um faz, hora a hora, e
      `capture/bot.mjs` faz cada ação pelas mesmas rotas que o app do promotor chama. Tudo o que o supervisor decide
-     (aprovar, negar, aceitar, dar ciente) é feito na tela, toque por toque.
+     (aprovar, negar, aceitar, dar ciente) é feito na tela, toque por toque. No fim do dia, ele abre a aba Km e o
+     trajeto de um dia no mapa.
    - `capture/vendedor.mjs` usa o app como o vendedor. Os promotores mandam as fotos pela API de teste, e o
      supervisor confere as avaliações por ela também (`capture/vendor-day.mjs`). As avaliações que o vídeo mostra
      (aprovar, reprovar, corrigir) são feitas na tela.
@@ -53,6 +54,9 @@ os prints, a narração e o vídeo de cada um ficam em `out/<tutorial>/`. A list
   não são usados.
 - Nesta pasta, uma vez: `npm install` e `npx playwright install chromium` (o navegador que tira os prints e desenha o
   vídeo).
+- Para o tutorial do supervisor, na primeira gravação: acesso de rede a `tile.openstreetmap.org`. É de lá que vem o
+  fundo do mapa do trajeto, o mesmo que o app usa. Os azulejos baixados ficam em `out/tiles` e servem às gravações
+  seguintes; se faltar algum, a gravação para com `O mapa ficou sem fundo`.
 - Para gerar a narração: uma chave da ElevenLabs em `ELEVENLABS_API_KEY`. As falas já geradas ficam em
   `out/<tutorial>/narration` e são reaproveitadas: enquanto essa pasta existir e o texto não mudar, não precisa da
   chave.
@@ -90,7 +94,7 @@ node video/plan.mjs supervisor --beats                 # quando cada fala começ
 node video/plan.mjs supervisor --els gestao            # textos e botões de um print (para escrever o roteiro)
 ```
 
-Os arquivos finais têm de 40 a 100 MB, conforme a duração. Para mandar por mensagem, uma versão menor (de 11 a 27 MB):
+Os arquivos finais têm de 40 a 120 MB, conforme a duração. Para mandar por mensagem, uma versão menor (de 11 a 32 MB):
 
 ```bash
 ffmpeg -i out/supervisor/video/tutorial-supervisor.mp4 -vf scale=720:1280:flags=lanczos -c:v libx264 -preset slow \
@@ -136,6 +140,16 @@ existe como modelo.
   (`capture/team-day.mjs`): apaga o pedido de liberação que já nasce pendente, decide as contestações antigas e, só
   enquanto um promotor envia as justificativas de dias anteriores, recua a data a partir da qual a trava de
   justificativas vale.
+- O mapa do trajeto do dia tem o fundo de verdade do OpenStreetMap. O navegador que tira os prints não fala com a
+  internet: quem baixa os azulejos é o servidor local da gravação (`capture/harness.mjs`), uma vez, e os guarda em
+  `out/tiles`.
+- Os dados de demonstração não têm o endereço de casa dos promotores. Para a ida e a volta de casa entrarem na conta
+  do km, a gravação põe um ponto inventado para cada um (`HOMES`, em `capture/supervisor.mjs`).
+- A API de teste roda sem servidor de rotas (`OSRM_URL`): a distância "pela rota" sai em linha reta entre os
+  clientes, e o caminho do GPS não é encaixado nas ruas. Num servidor com as rotas ligadas (`infra/osrm`), os números
+  do km e a diferença para a rota são outros.
+- O km de um dia só é gravado alguns minutos depois que o promotor encerra o dia. Por isso os dias com km, no vídeo,
+  são os anteriores ao dia gravado (eles vêm dos dados de demonstração), e o dia gravado aparece como "A calcular".
 - No tutorial do vendedor, o celular gravado é o do vendedor, e as avaliações que o vídeo mostra são feitas na tela.
   Pela API de teste ficam os atendimentos dos promotores, a contestação de um deles, a conferência do supervisor e as
   três avaliações que o vendedor já tinha feito antes de a gravação começar (`capture/vendor-day.mjs`).

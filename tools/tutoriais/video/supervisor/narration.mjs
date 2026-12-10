@@ -22,7 +22,7 @@ export const chapters = [
     title: 'Entrar e conhecer as abas',
     lines: {
       login: 'Para entrar, digite o seu login e a sua senha e toque em Entrar.',
-      abas: 'O aplicativo do supervisor tem cinco abas. Em Gestão, você responde aos promotores. Em Fotos, avalia as fotos das gôndolas. Em Equipe, acompanha o dia de cada promotor. Em Tempos, vê o que fugiu da média. E, em Conta, ficam os seus dados.',
+      abas: 'O aplicativo do supervisor tem seis abas. Em Gestão, você responde aos promotores. Em Fotos, avalia as fotos das gôndolas. Em Equipe, acompanha o dia de cada promotor. Em Tempos, vê o que fugiu da média. Em Quilometragem, confere quanto cada um rodou. E, em Conta, ficam os seus dados.',
       contadores: 'O número sobre cada aba mostra quantos itens esperam por você.',
     },
   },
@@ -112,13 +112,28 @@ export const chapters = [
   },
   {
     id: 'tempos',
-    title: 'Tempos e Conta',
+    title: 'Tempos',
     lines: {
       aviso: 'Quando um deslocamento ou o tempo numa loja foge muito da média, o aplicativo avisa.',
       resumo: 'A aba Tempos reúne esses desvios. No alto, fica o resumo do dia. Abaixo, cada promotor, com a quantidade de pontos fora da média.',
       detalhe: 'Toque no promotor para ver cada desvio: o cliente, o horário, o tempo gasto, a média e a justificativa do promotor, quando ele escreveu uma.',
       ciente: 'Depois de analisar o desvio, toque em Ciente. Ele deixa de contar como pendência.',
       outros: 'A tela mostra também quando o promotor ficou tempo demais ou tempo de menos numa loja, e os clientes que ficaram sem visita. Com os botões de data, você consulta outros períodos.',
+    },
+  },
+  {
+    id: 'km',
+    title: 'Quilometragem e Conta',
+    lines: {
+      aba: 'A aba Quilometragem mostra quanto a equipe rodou. Ela abre nos últimos sete dias. Com os botões de data, você consulta outro período, de até trinta e um dias.',
+      total: 'No alto, fica o total do período: o caminho que o celular registrou entre os clientes, mais a ida e a volta de casa, quando a casa do promotor está no cadastro.',
+      rota: 'Logo abaixo, o aplicativo compara esse caminho com a rota mais curta entre os mesmos clientes. A diferença mostra desvios, voltas e trânsito.',
+      promotor: 'Depois vem o total de cada promotor. Toque num deles para ver só os dias dele.',
+      dias: 'Em Por dia, cada cartão é um dia de trabalho. O de hoje aparece como A calcular: o número é gravado alguns minutos depois que o promotor encerra o dia.',
+      trajeto: 'Toque num dia para abrir o trajeto. O mapa mostra o caminho que entrou na conta, e os números dos pinos seguem a ordem do roteiro.',
+      trechos: 'Abaixo do mapa, cada trecho traz a distância pela rota e a distância percorrida. O tempo de almoço não conta.',
+      destacar: 'Toque num trecho, na lista ou no mapa, para destacar esse pedaço do caminho. Para voltar, toque em Mostrar o dia inteiro.',
+      atalho: 'O mesmo trajeto abre pela tela Dia do promotor.',
       conta: 'Por fim, na aba Conta, você troca a senha, confere a versão do aplicativo e sai da conta.',
     },
   },
@@ -126,7 +141,7 @@ export const chapters = [
     id: 'resumo',
     title: null,
     lines: {
-      resumo: 'Para resumir: responda logo aos pedidos de liberação; analise as justificativas e as contestações; avalie as fotos e confira os vendedores; acompanhe a equipe durante o dia; e marque Ciente nos alertas e nos desvios de tempo. Bom trabalho!',
+      resumo: 'Para resumir: responda logo aos pedidos de liberação; analise as justificativas e as contestações; avalie as fotos e confira os vendedores; acompanhe a equipe durante o dia; marque Ciente nos alertas e nos desvios de tempo; e confira a quilometragem. Bom trabalho!',
     },
   },
 ]
