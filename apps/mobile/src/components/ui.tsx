@@ -31,8 +31,10 @@ import Animated, {
   ReduceMotion,
   useAnimatedStyle,
   useSharedValue,
+  withDelay,
   withSpring,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { scheduleOnRN } from 'react-native-worklets'
@@ -84,11 +86,6 @@ const transicaoSeletor: Transicao = {
   transitionProperty: 'transform',
   transitionDuration: motion.duracao.padrao,
   transitionTimingFunction: curvasCss.movimento,
-}
-const transicaoProgresso: Transicao = {
-  transitionProperty: 'transform',
-  transitionDuration: motion.duracao.progresso,
-  transitionTimingFunction: curvasCss.saida,
 }
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable)
@@ -322,6 +319,7 @@ export function Badge({
   outline,
   color,
   bg,
+  ponto,
 }: {
   label: string
   tone?: Tone
@@ -329,45 +327,77 @@ export function Badge({
   outline?: boolean
   color?: string
   bg?: string
+  /** Ponto na cor do texto antes do rótulo (ex.: "Em atendimento" no cartão "Agora") */
+  ponto?: boolean
 }) {
   const t = tone ? tones[tone] : null
   const fg = marinho ? colors.branco : outline ? colors.marinho : (t?.forte ?? color ?? colors.neutro)
   const background = marinho ? colors.marinho : outline ? 'transparent' : (t?.suave ?? bg ?? colors.neutroSuave)
   return (
-    <View style={[styles.badge, { backgroundColor: background }, outline && styles.badgeOutline]}>
+    <View style={[styles.badge, { backgroundColor: background }, outline && styles.badgeOutline, ponto && styles.badgeComPonto]}>
+      {ponto ? <View style={[styles.badgePonto, { backgroundColor: fg }]} /> : null}
       <Text style={[styles.badgeText, { color: fg }]}>{label}</Text>
     </View>
   )
 }
 
 /**
- * Andamento do dia: feito, justificado e em atendimento sobre o fundo cinza (o resto é o que falta). São três camadas
- * sobrepostas que escalam a partir da esquerda: quando o número muda, a barra cresce até o novo valor (abrir a tela
- * não anima).
+ * Andamento do dia: feito, justificado e em atendimento sobre o trilho (o resto é o que falta). São três camadas
+ * sobrepostas que escalam a partir da esquerda: quando o número muda, a barra avança até o novo valor (300 ms).
+ * `sobreMarinho`: a do topo do Meu dia, mais grossa e com as cores claras. `crescer`: na primeira abertura do Meu dia,
+ * cresce do zero (700 ms, depois de 120 ms). Fora isso, abrir a tela não anima.
  */
-export function ProgressBar({ done, justified, inProgress, total }: { done: number; justified: number; inProgress: number; total: number }) {
+export function ProgressBar({
+  done,
+  justified,
+  inProgress,
+  total,
+  sobreMarinho,
+  crescer,
+}: {
+  done: number
+  justified: number
+  inProgress: number
+  total: number
+  sobreMarinho?: boolean
+  crescer?: boolean
+}) {
   const { reduzido } = useMovimento()
   const fraction = (n: number) => (total > 0 ? Math.min(1, Math.max(0, n / total)) : 0)
+  const cores = sobreMarinho ? colors.sobreMarinho : colors
   // De trás para a frente: cada camada vai do início da barra até o fim do seu segmento
   const layers = [
-    { color: colors.emAtendimento, f: fraction(done + justified + inProgress) },
-    { color: colors.justificado, f: fraction(done + justified) },
-    { color: colors.feito, f: fraction(done) },
+    { key: 'emAtendimento', color: cores.emAtendimento, f: fraction(done + justified + inProgress) },
+    { key: 'justificado', color: cores.justificado, f: fraction(done + justified) },
+    { key: 'feito', color: cores.feito, f: fraction(done) },
   ]
+  // Multiplica as três camadas: de 0 a 1 só na primeira abertura; depois fica em 1
+  const entrada = useSharedValue(crescer && !reduzido ? 0 : 1)
+  useEffect(() => {
+    if (entrada.get() < 1) {
+      entrada.set(withDelay(motion.cascata.atraso, withTiming(1, tempo(motion.cascata.barra)), ReduceMotion.Never))
+    }
+  }, [entrada])
   return (
     <View
-      style={styles.progress}
+      style={[styles.progress, sobreMarinho && styles.progressTopo]}
       accessibilityRole="progressbar"
       accessibilityLabel={`${done} feitos, ${justified} justificados, ${inProgress} em atendimento de ${total}`}
     >
       {layers.map((l) => (
-        <Animated.View
-          key={l.color}
-          style={[styles.progressLayer, { backgroundColor: l.color, transform: [{ scaleX: l.f }] }, !reduzido && transicaoProgresso]}
-        />
+        <CamadaProgresso key={l.key} cor={l.color} fracao={l.f} entrada={entrada} reduzido={reduzido} />
       ))}
     </View>
   )
+}
+
+function CamadaProgresso({ cor, fracao, entrada, reduzido }: { cor: string; fracao: number; entrada: SharedValue<number>; reduzido: boolean }) {
+  const valor = useSharedValue(fracao)
+  useEffect(() => {
+    valor.set(reduzido ? fracao : withTiming(fracao, tempo(motion.duracao.progresso)))
+  }, [fracao, reduzido, valor])
+  const estilo = useAnimatedStyle(() => ({ transform: [{ scaleX: valor.get() * entrada.get() }] }))
+  return <Animated.View style={[styles.progressLayer, { backgroundColor: cor }, estilo]} />
 }
 
 /** Número em círculo (ordem no roteiro): marinho no próximo cliente, azul suave no atendimento aberto. */
@@ -942,8 +972,11 @@ export const styles = StyleSheet.create({
   pair: { flexDirection: 'row', gap: space.sm },
   badge: { paddingHorizontal: space.sm, paddingVertical: space.xs / 2, borderRadius: radius.sm, alignSelf: 'flex-start' },
   badgeOutline: { borderWidth: borders.fina, borderColor: colors.marinho },
+  badgeComPonto: { flexDirection: 'row', alignItems: 'center', gap: space.xs + 1 },
+  badgePonto: { width: 6, height: 6, borderRadius: 3 },
   badgeText: { ...type.selo },
   progress: { flexDirection: 'row', height: space.sm, borderRadius: space.sm / 2, overflow: 'hidden', backgroundColor: colors.neutroSuave },
+  progressTopo: { height: sizes.barraTopo, borderRadius: sizes.barraTopo / 2, backgroundColor: colors.sobreMarinho.trilho },
   progressLayer: { ...StyleSheet.absoluteFill, transformOrigin: 'left' },
   numberCircle: { width: space.xxl, height: space.xxl, borderRadius: space.xxl / 2, alignItems: 'center', justifyContent: 'center' },
   numberCircleText: { ...type.textoForte, ...tabular },

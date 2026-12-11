@@ -11,7 +11,8 @@ export default function PromotorTabs() {
     <Tabs
       screenOptions={tabsOptions}
     >
-      <Tabs.Screen name="index" options={{ title: 'Meu dia', tabBarIcon: tabIcon('today-outline') }} />
+      {/* Meu dia: sem cabeçalho, o título fica no topo marinho da própria tela */}
+      <Tabs.Screen name="index" options={{ title: 'Meu dia', headerShown: false, tabBarIcon: tabIcon('today-outline') }} />
       <Tabs.Screen
         name="liberacoes"
         options={{

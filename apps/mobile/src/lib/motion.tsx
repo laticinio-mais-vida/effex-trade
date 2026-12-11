@@ -5,9 +5,13 @@ import { Platform } from 'react-native'
 import {
   cubicBezier,
   Easing,
+  LinearTransition,
   ReduceMotion,
   useReducedMotion,
+  withDelay,
   withTiming,
+  type CSSAnimationKeyframes,
+  type CSSAnimationProperties,
   type EntryExitAnimationFunction,
   type WithTimingConfig,
 } from 'react-native-reanimated'
@@ -149,6 +153,102 @@ export const entradaCheck: EntryExitAnimationFunction = () => {
   return {
     initialValues: { opacity: 0, transform: [{ scale: motion.escala.entrada }] },
     animations: { opacity: withTiming(1, cfg), transform: [{ scale: withTiming(1, cfg) }] },
+  }
+}
+
+// Troca no lugar (check-out no Meu dia): o conteúdo antigo sai em 120 ms e só então o novo entra (o atraso de entrada
+// é a duração da saída). Com movimento reduzido, as mesmas trocas sem deslocamento.
+
+const tr = motion.troca
+
+/** Conteúdo antigo saindo: só fade. */
+export const saidaTroca: EntryExitAnimationFunction = () => {
+  'worklet'
+  return { initialValues: { opacity: 1 }, animations: { opacity: withTiming(0, tempo(tr.sai)) } }
+}
+
+/** Conteúdo novo entrando no lugar do antigo: fade, depois que o antigo saiu. */
+export const entradaTroca: EntryExitAnimationFunction = () => {
+  'worklet'
+  return { initialValues: { opacity: 0 }, animations: { opacity: withDelay(tr.sai, withTiming(1, tempo(tr.entra)), ReduceMotion.Never) } }
+}
+
+/** Conteúdo novo do "Agora": entra subindo 8 dp. */
+export const entradaTrocaSubindo: EntryExitAnimationFunction = () => {
+  'worklet'
+  const cfg = tempo(tr.entra)
+  return {
+    initialValues: { opacity: 0, transform: [{ translateY: tr.subidaAgora }] },
+    animations: {
+      opacity: withDelay(tr.sai, withTiming(1, cfg), ReduceMotion.Never),
+      transform: [{ translateY: withDelay(tr.sai, withTiming(0, cfg), ReduceMotion.Never) }],
+    },
+  }
+}
+
+/** Número do topo: o antigo sai para cima... */
+export const saidaNumero: EntryExitAnimationFunction = () => {
+  'worklet'
+  const cfg = tempo(tr.sai)
+  return {
+    initialValues: { opacity: 1, transform: [{ translateY: 0 }] },
+    animations: { opacity: withTiming(0, cfg), transform: [{ translateY: withTiming(-tr.subidaNumero, cfg) }] },
+  }
+}
+
+/** ...e o novo entra de baixo. */
+export const entradaNumero: EntryExitAnimationFunction = () => {
+  'worklet'
+  const cfg = tempo(tr.numeroEntra)
+  return {
+    initialValues: { opacity: 0, transform: [{ translateY: tr.subidaNumero }] },
+    animations: {
+      opacity: withDelay(tr.sai, withTiming(1, cfg), ReduceMotion.Never),
+      transform: [{ translateY: withDelay(tr.sai, withTiming(0, cfg), ReduceMotion.Never) }],
+    },
+  }
+}
+
+/** ✓ do cliente que acabou de virar "Feito": cresce de 0,9 enquanto a linha nova aparece. */
+export const entradaCheckFeito: EntryExitAnimationFunction = () => {
+  'worklet'
+  return {
+    initialValues: { transform: [{ scale: motion.escala.entrada }] },
+    animations: { transform: [{ scale: withDelay(tr.sai, withTiming(1, tempo(tr.check)), ReduceMotion.Never) }] },
+  }
+}
+
+/**
+ * Quem está em volta de uma troca (as linhas de baixo, quando uma linha muda de altura) acompanha em vez de pular.
+ * Com movimento reduzido, nada de transição de lugar: as telas passam `undefined`.
+ */
+export const transicaoLugar = LinearTransition.duration(tr.entra).easing(curvas.saida).reduceMotion(ReduceMotion.Never)
+
+// Cascata da primeira abertura (CSS animation do Reanimated: toca uma vez quando a peça monta). Os quadros-chave
+// ficam prontos aqui, um objeto por subida, para a animação não recomeçar quando a tela redesenha.
+const quadrosFade: CSSAnimationKeyframes = { from: { opacity: 0 }, to: { opacity: 1 } }
+const quadrosSubir = new Map<number, CSSAnimationKeyframes>()
+function quadros(subida: number) {
+  if (subida === 0) return quadrosFade
+  let q = quadrosSubir.get(subida)
+  if (!q) {
+    q = { from: { opacity: 0, transform: [{ translateY: subida }] }, to: { opacity: 1, transform: [{ translateY: 0 }] } }
+    quadrosSubir.set(subida, q)
+  }
+  return q
+}
+
+/**
+ * Peça que entra na cascata: sobe `subida` dp com fade, depois de `atraso` ms (antes disso fica invisível). Com
+ * movimento reduzido, só o fade.
+ */
+export function cascata(atraso: number, duracao: number, subida: number, reduzido: boolean): CSSAnimationProperties {
+  return {
+    animationName: quadros(reduzido ? 0 : subida),
+    animationDuration: duracao,
+    animationDelay: atraso,
+    animationTimingFunction: curvasCss.saida,
+    animationFillMode: 'backwards',
   }
 }
 

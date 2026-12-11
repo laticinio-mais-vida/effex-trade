@@ -46,6 +46,27 @@ export const colors = {
   veu: 'rgba(6, 29, 57, 0.5)',
   /** Texto secundário sobre o marinho (subtítulo do login): o creme a 80% */
   sobreMarinhoTexto: 'rgba(254, 247, 235, 0.8)',
+  /**
+   * Sobre o marinho (topo do Meu dia): as cores de status de sempre não têm contraste lá, então ficam mais claras.
+   * Cada uma quer dizer o mesmo que a sua versão escura.
+   */
+  sobreMarinho: {
+    feito: '#5BD68A',
+    justificado: '#F2B705',
+    emAtendimento: '#7FA7FF',
+    /** Fundo da barra de andamento */
+    trilho: 'rgba(255, 255, 255, 0.16)',
+    /** Ponto do "a fazer" na legenda */
+    aFazer: 'rgba(255, 255, 255, 0.35)',
+    /** Botão redondo (atualizar) */
+    botao: 'rgba(255, 255, 255, 0.12)',
+  },
+  /** Pílula atrás do ícone da aba ativa */
+  abaAtiva: '#E8EDF5',
+  /** Faixa à esquerda do cliente que ainda falta (dia aberto) */
+  faixaPendente: '#D5CFC2',
+  /** Fundo do ícone das ações neutras da caixa de ferramentas (o mesmo azul claro da aba ativa) */
+  acaoNeutra: '#E8EDF5',
 }
 
 /** Tons de status: cada um com a cor forte (texto, borda) e a suave (fundo). */
@@ -79,6 +100,12 @@ export const type = {
   titulo: { fontFamily: fonts.boldItalic, fontSize: 22, lineHeight: 28, color: colors.texto },
   /** Número de destaque */
   destaque: { fontFamily: fonts.bold, fontSize: 28, lineHeight: 34, color: colors.texto, ...tabular },
+  /** Porcentagem de cada critério da premiação */
+  indicador: { fontFamily: fonts.bold, fontSize: 18, lineHeight: 24, color: colors.texto, ...tabular },
+  /** Número grande do topo marinho do Meu dia ("4 de 12") */
+  numeroTopo: { fontFamily: fonts.bold, fontSize: 34, lineHeight: 40, color: colors.branco, ...tabular },
+  /** Nome do cliente no cartão "Agora" */
+  nomeAgora: { fontFamily: fonts.bold, fontSize: 18, lineHeight: 24, color: colors.texto },
   /** Nome do cliente ou título de seção */
   secao: { fontFamily: fonts.semibold, fontSize: 17, lineHeight: 23, color: colors.texto },
   /** Texto principal */
@@ -89,6 +116,8 @@ export const type = {
   secundario: { fontFamily: fonts.regular, fontSize: 14, lineHeight: 20, color: colors.textoSecundario },
   /** Selo */
   selo: { fontFamily: fonts.semibold, fontSize: 13, lineHeight: 18 },
+  /** Segunda linha de um selo (valor de cada faixa da premiação) */
+  seloLeve: { fontFamily: fonts.regular, fontSize: 13, lineHeight: 18 },
   /** Rótulo de campo */
   rotulo: { fontFamily: fonts.semibold, fontSize: 14, lineHeight: 20, color: colors.texto },
   botao: { fontFamily: fonts.semibold, fontSize: 16, lineHeight: 20 },
@@ -107,6 +136,11 @@ export const radius = {
   folha: 16,
   /** Topo da folha do login, que ocupa a tela de lado a lado */
   login: 24,
+  /** Cantos de baixo do topo marinho do Meu dia */
+  topo: 22,
+  /** Botão da caixa de ferramentas (fechada) e o painel que ele vira (aberta) */
+  caixa: 14,
+  caixaAberta: 16,
 }
 
 export const borders = {
@@ -133,6 +167,26 @@ export const sizes = {
   miniatura: 84,
   /** Largura máxima da assinatura do EFFEX Trade no login */
   assinatura: 280,
+  /** Altura da barra de andamento no topo marinho (a da lista é 8) */
+  barraTopo: 10,
+  /** Pílula da aba ativa */
+  pilulaAba: { largura: 48, altura: 26 },
+  /** Ícone em círculo das linhas de cliente feito ou justificado */
+  iconeLinha: 24,
+  /** Quanto o cartão "Agora" sobe por cima do topo marinho do Meu dia */
+  agoraSobreTopo: 28,
+  /** Botão redondo do topo marinho (o toque continua com 48) */
+  botaoTopo: 36,
+  /** Botão da caixa de ferramentas no canto do Meu dia; é também a altura da barra "Outras ações" do painel */
+  botaoCaixa: 48,
+  /** Largura máxima do painel da caixa de ferramentas (tablets) */
+  larguraCaixa: 440,
+  /** Quadrado do ícone de cada ação da caixa e de cada critério da premiação */
+  iconeAcao: 36,
+  /** Altura mínima de cada ação da caixa */
+  linhaAcao: 56,
+  /** Largura mínima de cada faixa de prêmio */
+  faixaPremio: 64,
 }
 
 /**
@@ -184,13 +238,75 @@ export const motion = {
   },
   /** Quanto um aviso desliza ao entrar (dp) */
   deslocamento: { entrada: 8 },
+  /**
+   * Primeira abertura do Meu dia na sessão do app (uma vez só; voltar para a aba não repete, e nada segura o toque).
+   * Durações e atrasos em ms; subidas em dp.
+   */
+  cascata: {
+    /** Topo marinho: só fade */
+    topo: 300,
+    /** Barra crescendo do zero, depois do atraso */
+    barra: 700,
+    /** "Agora" subindo */
+    agora: 420,
+    subidaAgora: 20,
+    /** Cada linha da lista subindo */
+    linha: 380,
+    subidaLinha: 12,
+    /** Atraso da barra e do "Agora"; as linhas começam no dobro */
+    atraso: 120,
+    /** Uma linha depois da outra, até o teto */
+    intervalo: 40,
+    tetoIntervalo: 240,
+    /** Só as primeiras linhas: as de baixo já estão lá quando alguém rola */
+    linhas: 8,
+  },
+  /** Troca de conteúdo no lugar (check-out): o antigo sai e só então o novo entra (ms; subidas em dp) */
+  troca: {
+    sai: 120,
+    entra: 260,
+    /** Número grande do topo */
+    numeroEntra: 220,
+    subidaNumero: 10,
+    /** Conteúdo novo do "Agora" */
+    subidaAgora: 8,
+    /** ✓ do cliente que acabou de virar "Feito": cresce de 0,9 */
+    check: 180,
+  },
+  /**
+   * Caixa de ferramentas do Meu dia: o botão do canto cresce e vira o painel "Outras ações" (curva de saída) e volta a
+   * ser botão ao fechar, mais rápido. As ações aparecem depois que o painel começou a crescer e somem primeiro.
+   */
+  caixa: {
+    abre: 260,
+    fecha: 200,
+    /** Ações e título aparecendo, depois do atraso */
+    conteudo: 180,
+    atrasoConteudo: 60,
+    /** Ações e título sumindo ao fechar */
+    conteudoSai: 100,
+    /** Movimento reduzido: o painel só aparece e some em fade */
+    fadeEntra: 200,
+    fadeSai: 150,
+    /** Grade e ✕ do botão girando um para o outro (graus) */
+    giro: 90,
+  },
 } as const
 
-/** Sombra: só em janela, folha e barra fixa. Cartões se separam por borda. */
+/** Sombra: só em janela, folha, barra fixa e botão flutuante. Cartões se separam por borda. */
 export const elevated: ViewStyle = {
   shadowColor: colors.marinho,
   shadowOpacity: 0.16,
   shadowRadius: 12,
   shadowOffset: { width: 0, height: -2 },
   elevation: 8,
+}
+
+/** Sombra do botão flutuante (caixa de ferramentas): para baixo, porque ele flutua sobre a lista */
+export const elevatedBotao: ViewStyle = {
+  shadowColor: colors.marinho,
+  shadowOpacity: 0.28,
+  shadowRadius: 12,
+  shadowOffset: { width: 0, height: 6 },
+  elevation: 6,
 }

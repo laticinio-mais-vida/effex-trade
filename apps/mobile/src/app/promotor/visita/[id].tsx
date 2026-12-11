@@ -7,6 +7,7 @@ import { ActivityIndicator, Alert, Keyboard, Linking, Pressable, StyleSheet, Tex
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Badge, Banner, Button, Card, ErrorView, Field, LoadingView, Muted, NumberCircle, PhotoThumb, Row, Screen, SectionTitle, Sheet, styles, TextAction } from '@/components/ui'
 import { dayClosed, onLunch, permissionLabels, useDay } from '@/features/promotor/DayContext'
+import { avisarCheckout } from '@/features/promotor/momentoCheckout'
 import { PhotoInfoSheet, type PhotoExtra } from '@/features/promotor/PhotoInfoSheet'
 import { ProductPicker } from '@/features/promotor/ProductPicker'
 import { RuptureSheet } from '@/features/promotor/RuptureSheet'
@@ -455,9 +456,10 @@ export default function VisitaScreen() {
       // GPS falhando não trava o check-out; a API recusa se a regra exigir a cerca no check-out
       const loc = await getPreciseLocation().catch(() => getQuickLocation())
       const out = await api<{ timing?: Timing }>(`/promotor/visits/${visit!.id}/checkout`, { body: { ...(loc ?? {}), notes: notes.trim() || undefined } })
-      await refreshAll()
       void applyTiming(out.timing, 'checkout')
-      Alert.alert('Atendimento finalizado', 'Bom trabalho! Siga para o próximo cliente.', [{ text: 'OK', onPress: () => router.back() }])
+      // Volta na hora: o Meu dia recarrega ao aparecer e mostra o momento do check-out (aviso, ✓ e o próximo cliente)
+      avisarCheckout(visit!.id)
+      router.back()
     } catch (e) {
       handleError(e, 'Check-out não realizado')
     } finally {
