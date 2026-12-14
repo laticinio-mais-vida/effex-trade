@@ -166,6 +166,13 @@ export interface CheckinResult extends Visit {
   timing?: Timing
 }
 
+/** Resposta do check-out. */
+export interface CheckoutResult extends Visit {
+  /** Preenchido quando o check-out abriu o almoço sozinho (depois do horário das regras, sem almoço no dia). */
+  lunchStartedAt?: string | null
+  timing?: Timing
+}
+
 export interface DayRules {
   geofenceRadiusMeters: number
   enforceRouteOrder: boolean
@@ -176,6 +183,8 @@ export interface DayRules {
   lunchBreakEnabled: boolean
   /** Almoço acima deste tempo (min) gera alerta ao supervisor (0 = desligado). Não há tempo mínimo. */
   lunchAlertMinutes?: number
+  /** A partir desta hora, o check-out de quem não abriu o almoço abre o almoço sozinho (0 = desligado). */
+  autoLunchHour?: number
   requireCompleteRouteToEnd: boolean
   autoCloseForgottenVisit: boolean
   requireGeofenceOnCheckout: boolean

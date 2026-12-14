@@ -33,7 +33,7 @@ import { distanceMeters, getPreciseLocation, getQuickLocation, LocationError, ty
 import { shrinkPhoto } from '@/lib/photo'
 import { borders, colors, elevated, sizes, space, type } from '@/lib/theme'
 import { applyTiming } from '@/lib/timing'
-import type { CheckinResult, Photo, PhotoType, Timing, Visit, VisitStep, VisitTask } from '@/lib/types'
+import type { CheckinResult, CheckoutResult, Photo, PhotoType, Visit, VisitStep, VisitTask } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
 import { stepLine, visitSteps, type StepKey } from '@/lib/visitSteps'
 
@@ -242,6 +242,15 @@ export default function VisitaScreen() {
   const geofenceRequest = pendingRequests.find((r) => r.type === 'CHECKIN_FORA_CERCA')
   // Entrou fora da cerca: o atendimento segue, mas o check-out espera a liberação
   const awaitingGeofence = visit.status === 'EM_ATENDIMENTO' && !!visit.checkinOutsideGeofence && !geofenceOpen
+  // Depois do horário das regras, sem almoço no dia e com cliente pendente, o check-out abre o almoço sozinho
+  const autoLunchHour = rules.autoLunchHour ?? 0
+  const lunchOnCheckout =
+    visit.status === 'EM_ATENDIMENTO' &&
+    rules.lunchBreakEnabled &&
+    autoLunchHour > 0 &&
+    !day.workDay?.lunchStartedAt &&
+    new Date().getHours() >= autoLunchHour &&
+    day.visits.some((v) => v.status === 'PENDENTE')
   // Pedido de cerca feito pelo promotor antes do check-in: avisa que o check-out depende da liberação
   const requestedGeofence = visit.status === 'PENDENTE' && !!geofenceRequest && !geofenceOpen
   const needsFacade = rules.requireFacadePhotoOnCheckin && !visit.photosWaived
@@ -454,10 +463,14 @@ export default function VisitaScreen() {
     try {
       // GPS falhando não trava o check-out; a API recusa se a regra exigir a cerca no check-out
       const loc = await getPreciseLocation().catch(() => getQuickLocation())
-      const out = await api<{ timing?: Timing }>(`/promotor/visits/${visit!.id}/checkout`, { body: { ...(loc ?? {}), notes: notes.trim() || undefined } })
+      const out = await api<CheckoutResult>(`/promotor/visits/${visit!.id}/checkout`, { body: { ...(loc ?? {}), notes: notes.trim() || undefined } })
       await refreshAll()
       void applyTiming(out.timing, 'checkout')
-      Alert.alert('Atendimento finalizado', 'Bom trabalho! Siga para o próximo cliente.', [{ text: 'OK', onPress: () => router.back() }])
+      // Depois do horário das regras, sem almoço no dia, o check-out abre o almoço sozinho
+      const text = out.lunchStartedAt
+        ? `Seu almoço começou às ${formatTime(out.lunchStartedAt)}. Durante o almoço nenhuma atividade pode ser feita; a volta do almoço é a abertura do próximo cliente.`
+        : 'Bom trabalho! Siga para o próximo cliente.'
+      Alert.alert(out.lunchStartedAt ? 'Atendimento finalizado: hora do almoço' : 'Atendimento finalizado', text, [{ text: 'OK', onPress: () => router.back() }])
     } catch (e) {
       handleError(e, 'Check-out não realizado')
     } finally {
@@ -972,6 +985,7 @@ export default function VisitaScreen() {
             }
           >
             <Field label="Observações do atendimento" value={notes} onChangeText={setNotes} multiline placeholder="Opcional" />
+            {lunchOnCheckout ? <Muted>Já passou das {autoLunchHour}h e você ainda não saiu para o almoço: o check-out abre o almoço sozinho.</Muted> : null}
             {ownButton('CHECKOUT') ? (
               <Button
                 title="Fazer check-out"

@@ -11,7 +11,7 @@ import { pausedMinutesWithin, travelLegs } from '../src/services/reports'
 import { ensureWorkDay } from '../src/services/workdays'
 import { prisma } from '../src/db'
 import { env } from '../src/env'
-import { addDays, todayIn, toDbDate } from '../src/lib/dates'
+import { addDays, hourIn, todayIn, toDbDate } from '../src/lib/dates'
 import { HttpError } from '../src/lib/errors'
 import { distanceMeters } from '../src/lib/geo'
 import { signSync } from '../src/routes/sync'
@@ -73,6 +73,9 @@ await call(admin, 'POST', '/admin/users', { name: 'Supervisor Dois', login: 'tes
 const supervisor2 = await login('teste.supervisor2')
 const promotorId = (await call(promotor, 'GET', '/auth/me')).data.id
 check('promotor não acessa painel', (await call(promotor, 'GET', '/admin/dashboard')).status === 403)
+// O almoço automático no check-out depende do relógio: fica desligado no teste e é testado com a hora controlada
+// (promotor de teste, na seção do almoço)
+check('almoço automático desligado para o teste', (await call(admin, 'PUT', '/admin/settings', { values: { autoLunchHour: 0 } })).status === 200)
 
 console.log('Roteiro do dia')
 const day = await call(promotor, 'GET', '/promotor/day')
@@ -396,10 +399,38 @@ const [t1, t2, t3] = tDay.visits
 r = await call(tester, 'POST', `/promotor/visits/${t1.id}/checkin`, checkinForm(near(t1.client)))
 check('teste: primeiro atendimento aberto', r.status === 200, r.data)
 await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: testId, type: 'DISPENSA_FOTOS', visitId: t1.id, note: 'teste' })
-r = await call(tester, 'POST', `/promotor/visits/${t1.id}/checkout`, near(t1.client))
-check('teste: primeiro atendimento encerrado', r.status === 200, r.data)
-r = await call(tester, 'POST', '/promotor/lunch/start', near(t1.client))
-check('teste: almoço aberto', r.status === 200, r.data)
+// Almoço automático: depois do horário da regra, o check-out de quem ainda não abriu o almoço abre o almoço (t2 e t3
+// pendentes). A hora da regra é escolhida em volta da hora atual
+const hourNow = hourIn(env.timezone)
+const setAutoLunch = (hour: number) => call(admin, 'PUT', '/admin/settings', { values: { autoLunchHour: hour }, promotorIds: [testId] })
+if (hourNow < 23) {
+  await setAutoLunch(hourNow + 1)
+  r = await call(tester, 'POST', `/promotor/visits/${t1.id}/checkout`, near(t1.client))
+  const wdBefore = (await call(tester, 'GET', '/promotor/day')).data.workDay
+  check('antes do horário da regra, o check-out não abre o almoço', r.status === 200 && !r.data.lunchStartedAt && !wdBefore.lunchStartedAt, { r: r.data, wdBefore })
+  r = await call(tester, 'POST', `/promotor/visits/${t1.id}/reopen`, checkinForm(near(t1.client)))
+  check('teste: atendimento reaberto', r.status === 200 && r.data.status === 'EM_ATENDIMENTO', r.data)
+}
+if (hourNow >= 1) {
+  await setAutoLunch(hourNow)
+  r = await call(tester, 'POST', `/promotor/visits/${t1.id}/checkout`, near(t1.client))
+  const wdAuto = (await call(tester, 'GET', '/promotor/day')).data.workDay
+  check(
+    'depois do horário da regra, o check-out abre o almoço no horário do check-out',
+    r.status === 200 && !!r.data.lunchStartedAt && r.data.lunchStartedAt === r.data.checkoutAt && wdAuto.lunchStartedAt === r.data.lunchStartedAt && !wdAuto.lunchEndedAt,
+    { r: r.data, wdAuto },
+  )
+  const lunchPlace = await prisma.workDay.findUniqueOrThrow({ where: { id: wdAuto.id }, select: { lunchLat: true } })
+  check('almoço automático guarda o local do check-out', lunchPlace.lunchLat === near(t1.client).latitude, lunchPlace)
+  r = await call(tester, 'POST', '/promotor/lunch/start', near(t1.client))
+  check('almoço automático é o almoço do dia', r.status === 409 && r.data.code === 'ALMOCO_JA_FEITO', r.data)
+} else {
+  r = await call(tester, 'POST', `/promotor/visits/${t1.id}/checkout`, near(t1.client))
+  check('teste: primeiro atendimento encerrado', r.status === 200, r.data)
+  r = await call(tester, 'POST', '/promotor/lunch/start', near(t1.client))
+  check('teste: almoço aberto', r.status === 200, r.data)
+}
+await call(admin, 'POST', '/admin/settings/overrides/clear', { promotorIds: [testId] })
 
 // Almoço passando de 2h: o servidor confere a cada minuto; aqui simula o relógio 2h01 depois
 await checkLunchAlerts(new Date(Date.now() + 119 * 60_000))

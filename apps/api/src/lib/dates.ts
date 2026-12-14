@@ -5,6 +5,12 @@ export function todayIn(timezone = env.timezone, now = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
 }
 
+/** Hora local (0 a 23) no fuso da operação. */
+export function hourIn(timezone = env.timezone, at = new Date()) {
+  const hour = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', hourCycle: 'h23' }).formatToParts(at).find((p) => p.type === 'hour')?.value
+  return Number(hour ?? 0)
+}
+
 /** Converte AAAA-MM-DD para o Date usado nas colunas @db.Date (meia-noite UTC). */
 export function toDbDate(date: string) {
   return new Date(`${date}T00:00:00.000Z`)
