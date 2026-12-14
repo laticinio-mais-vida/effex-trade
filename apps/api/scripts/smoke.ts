@@ -602,6 +602,10 @@ check('semanal tirado só numa data não entra nela', clientIds(await generatedD
 check('e continua na semana seguinte', clientIds(await generatedDay(addDays(d1, 7))) === [fa.id, fb.id].join())
 check('de X em X dias tirado no dia em que cai fora do dia da semana', clientIds(await generatedDay('2027-01-13')) === '')
 await prisma.routeSkip.deleteMany({ where: { promotorId: testId, date: { in: skipDates } } })
+// Inativo no ERP (loja que compra pelo CNPJ de outra da mesma rede) continua nos dias do promotor
+await prisma.client.update({ where: { id: fd.id }, data: { active: false } })
+check('cliente inativo no ERP continua entrando no dia do roteiro', clientIds(await generatedDay(d1)) === [fa.id, fc.id, fd.id].join())
+await prisma.client.update({ where: { id: fd.id }, data: { active: true } })
 
 console.log('Visita pontual incluída pelo supervisor')
 const [pontualClient, pontualClient2] = allClients.filter((c) => !tDay.visits.some((v: any) => v.client.id === c.id) && ![fa.id, fb.id, fc.id, fd.id].includes(c.id))
@@ -650,6 +654,14 @@ check('supervisor vê as pontuais de hoje e as agendadas', [todayPontual.id, fut
 check('no dia agendado a pontual entra no roteiro', (await generatedDay(d2)).some((v) => v.clientId === pontualClient.id && v.origin === 'PONTUAL'))
 r = await call(supervisor, 'DELETE', `/supervisor/scheduled-visits/${futurePontual.id}`)
 check('agendamento futuro removido', r.status === 200, r.data)
+await prisma.client.update({ where: { id: pontualClient.id }, data: { active: false } })
+r = await call(supervisor, 'GET', `/supervisor/clients?promotorId=${testId}&search=${encodeURIComponent(pontualClient.name)}`)
+check('busca da visita pontual mostra o cliente inativo no ERP', r.status === 200 && r.data.some((c: any) => c.id === pontualClient.id && c.active === false), r.data)
+r = await call(supervisor, 'POST', `/supervisor/promotores/${testId}/scheduled-visits`, { clientId: pontualClient.id, date: d2 })
+check('visita pontual de cliente inativo no ERP aceita', r.status === 200, r.data)
+check('e entra no dia agendado', (await generatedDay(d2)).some((v) => v.clientId === pontualClient.id && v.origin === 'PONTUAL'))
+if (r.status === 200) await call(supervisor, 'DELETE', `/supervisor/scheduled-visits/${r.data.id}`)
+await prisma.client.update({ where: { id: pontualClient.id }, data: { active: true } })
 
 console.log('Visita pontual incluída pelo admin (painel, Roteiros > Só em uma data)')
 const d3 = addDays(today, 3)

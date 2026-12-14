@@ -269,7 +269,10 @@ export async function supervisorRoutes(app: FastifyInstance) {
     return { ok: true }
   })
 
-  /** Clientes das cidades do supervisor (e, com promotorId, também das cidades do promotor), com localização. */
+  /**
+   * Clientes das cidades do supervisor (e, com promotorId, também das cidades do promotor), com localização, para a
+   * visita pontual. Inclui os inativos no ERP, que também entram no roteiro.
+   */
   app.get('/clients', async (req) => {
     const q = parse(z.object({ search: z.string().trim().optional(), promotorId: zId.optional() }), req.query)
     let promotorArea: Prisma.ClientWhereInput = {}
@@ -279,7 +282,7 @@ export async function supervisorRoutes(app: FastifyInstance) {
       promotorArea = areaWhere(await loadAreas(promotor.id))
     }
     const clients = await prisma.client.findMany({
-      where: { AND: [await clientScope(req.user), promotorArea, located, { active: true }, q.search ? clientSearch(q.search) : {}] },
+      where: { AND: [await clientScope(req.user), promotorArea, located, q.search ? clientSearch(q.search) : {}] },
       orderBy: { name: 'asc' },
       take: 50,
     })
