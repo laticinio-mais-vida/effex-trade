@@ -19,35 +19,48 @@ type DayKm = {
   promotor: Ref
   /** Trechos de deslocamento (da saída de um cliente até a chegada no seguinte) */
   legs: number
-  /** Km percorrido (GPS); vazio enquanto o dia não foi calculado */
-  gpsKm: number | null
-  estimatedKm: number | null
-  coverage: GpsCoverage | null
-  pending: boolean
-  /** Km pela rota só dos trechos sem almoço (o almoço não conta no km percorrido, então fica fora da comparação) */
+  /** Km do dia: rota entre clientes + ida e volta de casa; vazio enquanto o dia não foi calculado */
+  totalKm: number | null
+  /** Km pela rota entre clientes: o caminho mais curto de um cliente ao seguinte, em todos os trechos (é o que conta) */
   routeKm: number | null
   /** Ida da casa até o primeiro cliente e volta do último até a casa (pela rota); vazias sem casa marcada */
   homeToFirstKm: number | null
   lastToHomeKm: number | null
   homeKm: number | null
-  /** GPS entre clientes + ida e volta de casa */
-  totalKm: number | null
+  /** Km percorrido (GPS), para comparar com a rota; vazio enquanto o dia não foi calculado */
+  gpsKm: number | null
+  estimatedKm: number | null
+  coverage: GpsCoverage | null
+  pending: boolean
+  /** GPS e rota só dos trechos sem almoço (o almoço não conta no GPS), para a diferença entre os dois */
+  compareGpsKm: number | null
+  compareRouteKm: number | null
 }
 
-type Totals = { days: number; totalKm: number; gpsKm: number; homeKm: number | null; routeKm: number | null; estimatedKm: number; pendingDays: number }
+type Totals = {
+  days: number
+  totalKm: number
+  routeKm: number
+  homeKm: number | null
+  gpsKm: number
+  estimatedKm: number
+  compareGpsKm: number | null
+  compareRouteKm: number | null
+  pendingDays: number
+}
 
 const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
 const round1 = (n: number) => Math.round(n * 10) / 10
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
-/** Diferença do km percorrido para o km pela rota, em %. Sem rota para comparar: null. */
+/** Diferença do km percorrido (GPS) para o km pela rota, em %. Sem rota para comparar: null. */
 function diffPct(gps: number | null, route: number | null) {
   return gps != null && route ? ((gps - route) / route) * 100 : null
 }
 
 const fmtDiff = (pct: number | null) => (pct == null ? '—' : Math.round(pct) === 0 ? '0%' : `${pct > 0 ? '+' : '−'}${fmtNumber(Math.abs(pct), 0)}%`)
 
-/** Dias com deslocamento no relatório de execução, com o km pela rota só dos trechos que contam. */
+/** Dias com deslocamento no relatório de execução, com o GPS e a rota dos trechos sem almoço para comparar. */
 function daysOf(report: Report): DayKm[] {
   const rowsByDay = new Map<string, ReportRow[]>()
   for (const r of report.rows) {
@@ -58,21 +71,23 @@ function daysOf(report: Report): DayKm[] {
     .map((d): DayKm => {
       const key = `${d.promotor.id}|${d.date}`
       const legs = (rowsByDay.get(key) ?? []).filter((r) => r.travelMin != null)
-      const route = legs.filter((r) => !r.afterLunch && r.travelKm != null)
+      const compared = legs.filter((r) => !r.afterLunch && r.travelKm != null && r.gpsKm != null)
       return {
         key,
         date: d.date,
         promotor: d.promotor,
         legs: legs.length,
+        totalKm: d.totalKm,
+        routeKm: d.travelKm,
+        homeToFirstKm: d.homeToFirstKm,
+        lastToHomeKm: d.lastToHomeKm,
+        homeKm: d.homeKm,
         gpsKm: d.gpsKm,
         estimatedKm: d.gpsEstimatedKm,
         coverage: d.gpsCoverage,
         pending: d.gpsPending,
-        routeKm: route.length ? round1(sum(route.map((r) => r.travelKm!))) : null,
-        homeToFirstKm: d.homeToFirstKm,
-        lastToHomeKm: d.lastToHomeKm,
-        homeKm: d.homeKm,
-        totalKm: d.totalKm,
+        compareGpsKm: compared.length ? round1(sum(compared.map((r) => r.gpsKm!))) : null,
+        compareRouteKm: compared.length ? round1(sum(compared.map((r) => r.travelKm!))) : null,
       }
     })
     // Dia com um cliente só não tem trecho entre clientes, mas tem a ida e a volta de casa
@@ -80,18 +95,20 @@ function daysOf(report: Report): DayKm[] {
     .sort((a, b) => b.date.localeCompare(a.date) || a.promotor.name.localeCompare(b.promotor.name))
 }
 
-/** Totais dos dias já calculados (os que ainda estão a calcular ficam fora, para a comparação com a rota não distorcer). */
+/** Totais dos dias já calculados (os que ainda estão a calcular ficam fora: falta a ida e a volta de casa). */
 function totalsOf(days: DayKm[]): Totals {
   const done = days.filter((d) => !d.pending && d.totalKm != null)
-  const withRoute = done.filter((d) => d.routeKm != null)
   const withHome = done.filter((d) => d.homeKm != null)
+  const compared = done.filter((d) => d.compareGpsKm != null && d.compareRouteKm != null)
   return {
     days: done.length,
     totalKm: round1(sum(done.map((d) => d.totalKm!))),
-    gpsKm: round1(sum(done.map((d) => d.gpsKm ?? 0))),
+    routeKm: round1(sum(done.map((d) => d.routeKm ?? 0))),
     homeKm: withHome.length ? round1(sum(withHome.map((d) => d.homeKm!))) : null,
-    routeKm: withRoute.length ? round1(sum(withRoute.map((d) => d.routeKm!))) : null,
+    gpsKm: round1(sum(done.map((d) => d.gpsKm ?? 0))),
     estimatedKm: round1(sum(done.map((d) => d.estimatedKm ?? 0))),
+    compareGpsKm: compared.length ? round1(sum(compared.map((d) => d.compareGpsKm!))) : null,
+    compareRouteKm: compared.length ? round1(sum(compared.map((d) => d.compareRouteKm!))) : null,
     pendingDays: days.filter((d) => d.pending).length,
   }
 }
@@ -126,26 +143,26 @@ export function KmPage() {
         'Data',
         'Promotor',
         'Trechos',
-        'Km total (GPS + casa)',
-        'Km percorrido entre clientes (GPS)',
-        'Km GPS estimado (sem sinal)',
+        'Km total (rota entre clientes + casa)',
+        'Km entre clientes (rota)',
         'Km casa até o 1º cliente (rota)',
         'Km último cliente até a casa (rota)',
-        'Km pela rota (trechos sem almoço)',
-        'Diferença GPS x rota (%)',
+        'Km percorrido entre clientes (GPS)',
+        'Km GPS estimado (sem sinal)',
+        'Diferença GPS x rota, trechos sem almoço (%)',
       ],
       days.map((d) => {
-        const pct = d.pending ? null : diffPct(d.gpsKm, d.routeKm)
+        const pct = d.pending ? null : diffPct(d.compareGpsKm, d.compareRouteKm)
         return [
           fmtDate(d.date),
           d.promotor.name,
           d.legs,
           d.pending ? 'a calcular' : d.totalKm,
-          d.pending ? '' : d.gpsKm,
-          d.pending ? '' : d.estimatedKm,
+          d.routeKm,
           d.homeToFirstKm,
           d.lastToHomeKm,
-          d.routeKm,
+          d.pending ? '' : d.gpsKm,
+          d.pending ? '' : d.estimatedKm,
           pct == null ? '' : Math.round(pct),
         ]
       }),
@@ -153,13 +170,13 @@ export function KmPage() {
 
   const openDay = (d: DayKm) => setOpen({ promotorId: d.promotor.id, date: d.date })
   const isOpen = (d: DayKm) => open?.promotorId === d.promotor.id && open.date === d.date
-  const pct = diffPct(totals.gpsKm, totals.routeKm)
+  const pct = diffPct(totals.compareGpsKm, totals.compareRouteKm)
 
   return (
     <div className="stack">
       <PageHead
         title="Quilometragem"
-        description="Km de cada promotor: o percorrido pelo GPS entre os clientes mais a ida e a volta de casa, a comparação com o caminho mais curto entre os clientes e o trajeto de cada dia no mapa."
+        description="Km de cada promotor: o caminho mais curto entre os clientes mais a ida e a volta de casa, o percorrido pelo GPS para comparar e o trajeto de cada dia no mapa."
         actions={
           <button className="btn" onClick={exportCsv} disabled={days.length === 0}>
             Exportar planilha
@@ -172,19 +189,18 @@ export function KmPage() {
       </div>
       <div className="km-note">
         <HelpLine summary="Como o km é contado">
-          Km percorrido (GPS): o caminho que o celular registrou da saída de um cliente até a chegada no seguinte. O almoço não conta, e
-          paradas de alguns minutos no mesmo lugar viram um ponto só (dentro das lojas o GPS oscila e desenha rabiscos). Onde faltou GPS,
-          aquele pedaço segue a rota estimada. É calculado alguns minutos depois que o promotor encerra o dia; os dias ainda a calcular
-          ficam fora dos totais.
+          Km total: o caminho mais curto de carro entre os clientes, na ordem em que foram atendidos, mais a ida e a volta de casa. Uma saída no meio
+          do expediente (para resolver alguma coisa pessoal, por exemplo) não aumenta o km. O km do dia fecha alguns minutos depois que o promotor
+          encerra o dia; os dias ainda a calcular ficam fora dos totais.
           <br />
-          Km pela rota: o caminho mais curto de carro entre os mesmos clientes, sem os trechos com almoço. A diferença mostra desvios,
-          voltas e trânsito.
+          Entre clientes (rota): da localização cadastrada de um cliente até a do seguinte. O trecho com almoço no meio conta de um cliente ao outro,
+          sem o desvio até o almoço.
           <br />
-          Ida e volta de casa: com a casa do promotor marcada no cadastro (Usuários), o km do dia soma o caminho mais curto de carro da
-          casa até o primeiro cliente e do último cliente até a casa (o GPS só liga no primeiro check-in). Vale para os dias calculados
-          depois que a casa foi marcada.
+          Ida e volta de casa: com a casa do promotor marcada no cadastro (Usuários), o caminho mais curto de carro da casa até o primeiro cliente e
+          do último cliente até a casa (o GPS só liga no primeiro check-in). Vale para os dias calculados depois que a casa foi marcada.
           <br />
-          Km total: o percorrido entre clientes (GPS) mais a ida e a volta de casa.
+          Percorrido (GPS): o caminho que o celular registrou da saída de um cliente até a chegada no seguinte, sem o almoço. Não entra no km: serve
+          para conferir. A diferença para a rota (só nos trechos sem almoço) mostra desvios, voltas e trânsito.
         </HelpLine>
       </div>
 
@@ -207,14 +223,12 @@ export function KmPage() {
               </span>
             </div>
             <div className="kpi">
-              <span className="kpi-label">Entre clientes (GPS)</span>
+              <span className="kpi-label">Entre clientes (rota)</span>
               <span className="kpi-valor">
-                {fmtNumber(totals.gpsKm, 1)}
+                {fmtNumber(totals.routeKm, 1)}
                 <small>km</small>
               </span>
-              <span className="kpi-pe">
-                {totals.estimatedKm > 0 ? `${fmtNumber(totals.estimatedKm, 1)} km sem GPS, pela rota estimada` : 'Caminho que o celular registrou entre os clientes'}
-              </span>
+              <span className="kpi-pe">Caminho mais curto de carro de um cliente ao seguinte</span>
             </div>
             <div className="kpi">
               <span className="kpi-label">Ida e volta de casa</span>
@@ -230,7 +244,8 @@ export function KmPage() {
               <span className="kpi-label">Diferença do GPS para a rota</span>
               <span className="kpi-valor">{fmtDiff(pct)}</span>
               <span className="kpi-pe">
-                {pct == null ? 'Sem rota para comparar' : `Caminho mais curto entre os mesmos clientes: ${fmtNumber(totals.routeKm!, 1)} km`}
+                {totals.days ? `Percorrido pelo GPS entre os clientes: ${fmtNumber(totals.gpsKm, 1)} km, fora do km total` : 'Sem GPS para comparar'}
+                {totals.estimatedKm > 0 && ` (${fmtNumber(totals.estimatedKm, 1)} km sem sinal)`}
               </span>
             </div>
           </section>
@@ -252,19 +267,23 @@ export function KmPage() {
                     <tr>
                       <th>Promotor</th>
                       <th className="r">Dias</th>
-                      <th className="r" title="Entre clientes (GPS) mais a ida e a volta de casa">
+                      <th className="r" title="Rota entre os clientes mais a ida e a volta de casa">
                         Km total
                       </th>
                       <th className="r">Média por dia</th>
-                      <th className="r">Entre clientes (GPS)</th>
+                      <th className="r" title="Caminho mais curto de carro de um cliente ao seguinte">
+                        Entre clientes (rota)
+                      </th>
                       <th className="r" title="Da casa até o primeiro cliente e do último até a casa, pela rota">
                         Ida e volta de casa
                       </th>
-                      <th className="r" title="Caminho mais curto entre os mesmos clientes, sem os trechos com almoço">
-                        Km pela rota
+                      <th className="r" title="Caminho que o celular registrou entre os clientes, sem o almoço. Não entra no km total">
+                        Percorrido (GPS)
                       </th>
-                      <th className="r">Diferença</th>
-                      <th className="r" title="Parte do km sem GPS (sem sinal, celular desligado ou sem permissão), completada pela rota estimada">
+                      <th className="r" title="Do GPS para a rota, só nos trechos sem almoço">
+                        Diferença
+                      </th>
+                      <th className="r" title="Parte do km percorrido sem GPS (sem sinal, celular desligado ou sem permissão), completada pela rota estimada">
                         Sem GPS
                       </th>
                       <th className="r">A calcular</th>
@@ -283,10 +302,10 @@ export function KmPage() {
                           <strong>{fmtKm(t.days ? t.totalKm : null)}</strong>
                         </td>
                         <td className="r">{t.days ? fmtKm(t.totalKm / t.days) : '—'}</td>
-                        <td className="r">{fmtKm(t.days ? t.gpsKm : null)}</td>
+                        <td className="r">{fmtKm(t.days ? t.routeKm : null)}</td>
                         <td className="r">{fmtKm(t.homeKm)}</td>
-                        <td className="r">{fmtKm(t.routeKm)}</td>
-                        <td className="r">{fmtDiff(diffPct(t.gpsKm, t.routeKm))}</td>
+                        <td className="r">{fmtKm(t.days ? t.gpsKm : null)}</td>
+                        <td className="r">{fmtDiff(diffPct(t.compareGpsKm, t.compareRouteKm))}</td>
                         <td className="r">{t.estimatedKm ? fmtKm(t.estimatedKm) : '—'}</td>
                         <td className="r">{t.pendingDays ? plural(t.pendingDays, 'dia', 'dias') : '—'}</td>
                       </tr>
@@ -309,17 +328,21 @@ export function KmPage() {
                     <th>Data</th>
                     <th>Promotor</th>
                     <th className="r">Trechos</th>
-                    <th className="r" title="Entre clientes (GPS) mais a ida e a volta de casa">
+                    <th className="r" title="Rota entre os clientes mais a ida e a volta de casa">
                       Km total
                     </th>
-                    <th className="r">Entre clientes (GPS)</th>
+                    <th className="r" title="Caminho mais curto de carro de um cliente ao seguinte">
+                      Entre clientes (rota)
+                    </th>
                     <th className="r" title="Da casa até o primeiro cliente e do último até a casa, pela rota">
                       Ida e volta de casa
                     </th>
-                    <th className="r" title="Caminho mais curto entre os mesmos clientes, sem os trechos com almoço">
-                      Km pela rota
+                    <th className="r" title="Caminho que o celular registrou entre os clientes, sem o almoço. Não entra no km total">
+                      Percorrido (GPS)
                     </th>
-                    <th className="r">Diferença</th>
+                    <th className="r" title="Do GPS para a rota, só nos trechos sem almoço">
+                      Diferença
+                    </th>
                     <th />
                   </tr>
                 </thead>
@@ -330,12 +353,12 @@ export function KmPage() {
                       <td className="nowrap nome">{d.promotor.name}</td>
                       <td className="r">{d.legs}</td>
                       <td className="r">{d.pending ? <span className="muted">a calcular</span> : <strong>{fmtKm(d.totalKm)}</strong>}</td>
+                      <td className="r">{fmtKm(d.routeKm)}</td>
+                      <td className="r">{d.pending ? '—' : fmtKm(d.homeKm)}</td>
                       <td className="r">
                         <GpsKm km={d.gpsKm} coverage={d.coverage} pending={d.pending} />
                       </td>
-                      <td className="r">{d.pending ? '—' : fmtKm(d.homeKm)}</td>
-                      <td className="r">{fmtKm(d.routeKm)}</td>
-                      <td className="r">{d.pending ? '—' : fmtDiff(diffPct(d.gpsKm, d.routeKm))}</td>
+                      <td className="r">{d.pending ? '—' : fmtDiff(diffPct(d.compareGpsKm, d.compareRouteKm))}</td>
                       <td className="r">
                         <button
                           className="btn small"
@@ -362,7 +385,7 @@ export function KmPage() {
 
 const legName = (leg: KmDayLeg) => `${leg.from.position}. ${leg.from.name} → ${leg.to.position}. ${leg.to.name}`
 
-/** Trajeto de um dia: mapa com o caminho que entrou na conta e os pontos brutos, e o km de cada trecho. */
+/** Trajeto de um dia: o km de cada trecho (pela rota, que conta, e pelo GPS) e o mapa com o caminho registrado e os pontos brutos. */
 function DayDetail({ promotorId, date, onClose }: { promotorId: string; date: string; onClose: () => void }) {
   const query = useQuery({
     queryKey: ['km-day', promotorId, date],
@@ -372,10 +395,13 @@ function DayDetail({ promotorId, date, onClose }: { promotorId: string; date: st
   const [raw, setRaw] = useState(true)
   const data = query.data
   const calculated = !!data?.calculatedAt
-  const counted = data?.legs.filter((l) => !l.crossesLunch && l.routeKm != null) ?? []
+  const routed = data?.legs.filter((l) => l.routeKm != null) ?? []
+  const routeTotal = routed.length ? sum(routed.map((l) => l.routeKm!)) : null
   const gpsTotal = data && calculated ? sum(data.legs.map((l) => l.gpsKm ?? 0)) : null
-  const routeTotal = counted.length ? sum(counted.map((l) => l.routeKm!)) : null
   const estimatedTotal = data && calculated ? sum(data.legs.map((l) => l.gpsEstimatedKm ?? 0)) : 0
+  // Diferença do GPS para a rota só nos trechos sem almoço (o almoço não conta no GPS)
+  const compared = calculated ? (data?.legs.filter((l) => !l.crossesLunch && l.routeKm != null && l.gpsKm != null) ?? []) : []
+  const pct = compared.length ? diffPct(sum(compared.map((l) => l.gpsKm!)), sum(compared.map((l) => l.routeKm!))) : null
   const discarded = data ? data.pings.filter((p) => p.mocked).length : 0
   const home = data?.home ?? null
   const homeTotal = home && calculated && (home.toFirstKm != null || home.toHomeKm != null) ? (home.toFirstKm ?? 0) + (home.toHomeKm ?? 0) : null
@@ -408,25 +434,20 @@ function DayDetail({ promotorId, date, onClose }: { promotorId: string; date: st
           <div className="panel-body km-day-sum">
             {calculated ? (
               <span>
-                {homeTotal != null && (
-                  <>
-                    Km do dia: <strong>{fmtKm((gpsTotal ?? 0) + homeTotal)}</strong> ·{' '}
-                  </>
-                )}
-                Entre clientes (GPS): <strong>{fmtKm(gpsTotal)}</strong>
-                {estimatedTotal > 0 && <> ({fmtNumber(estimatedTotal, 1)} km sem GPS, pela rota estimada)</>}
+                Km do dia: <strong>{fmtKm((routeTotal ?? 0) + (homeTotal ?? 0))}</strong> · Entre clientes (rota): <strong>{fmtKm(routeTotal)}</strong>
                 {homeTotal != null && (
                   <>
                     {' '}
                     · Ida e volta de casa: <strong>{fmtKm(homeTotal)}</strong>
                   </>
                 )}{' '}
-                · Km pela rota entre clientes: <strong>{fmtKm(routeTotal)}</strong> · Diferença: <strong>{fmtDiff(diffPct(gpsTotal, routeTotal))}</strong>
+                · Percorrido (GPS), para comparar: <strong>{fmtKm(gpsTotal)}</strong>
+                {estimatedTotal > 0 && <> ({fmtNumber(estimatedTotal, 1)} km sem GPS, pela rota estimada)</>} · Diferença: <strong>{fmtDiff(pct)}</strong>
               </span>
             ) : (
               <span>
-                Km a calcular: ele é gravado alguns minutos depois que o promotor encerra o dia{home ? ', com a ida e a volta de casa' : ''}. O mapa já mostra o
-                caminho que vai entrar na conta.
+                Km a calcular: ele fecha alguns minutos depois que o promotor encerra o dia{home ? ', com a ida e a volta de casa' : ''}. A rota de cada trecho
+                já aparece na tabela, e o mapa mostra o caminho que o GPS registrou.
               </span>
             )}
             {discarded > 0 && <span className="texto-erro">{plural(discarded, 'ponto com GPS falso', 'pontos com GPS falso')} no dia (não contam).</span>}
@@ -444,8 +465,12 @@ function DayDetail({ promotorId, date, onClose }: { promotorId: string; date: st
                     <tr>
                       <th>Trecho</th>
                       <th>Saída e chegada</th>
-                      <th className="r">Km pela rota</th>
-                      <th className="r">Km percorrido (GPS)</th>
+                      <th className="r" title="Caminho mais curto de carro: é o que conta no km do dia">
+                        Km pela rota
+                      </th>
+                      <th className="r" title="Caminho que o celular registrou, para comparar com a rota">
+                        Km percorrido (GPS)
+                      </th>
                       <th>Observação</th>
                     </tr>
                   </thead>
@@ -467,15 +492,7 @@ function DayDetail({ promotorId, date, onClose }: { promotorId: string; date: st
                           <td className="num nowrap">
                             {fmtTime(leg.start)}–{fmtTime(leg.end)}
                           </td>
-                          <td className="r">
-                            {leg.crossesLunch ? (
-                              <span className="muted" title="Trecho com almoço: fica fora da comparação com a rota">
-                                —
-                              </span>
-                            ) : (
-                              fmtKm(leg.routeKm)
-                            )}
-                          </td>
+                          <td className="r">{fmtKm(leg.routeKm)}</td>
                           <td className="r">
                             {calculated ? fmtKm(leg.gpsKm) : <span className="muted">a calcular</span>}
                             {!!leg.gpsEstimatedKm && <div className="small muted">{fmtNumber(leg.gpsEstimatedKm, 1)} km sem GPS</div>}
@@ -483,8 +500,11 @@ function DayDetail({ promotorId, date, onClose }: { promotorId: string; date: st
                           <td>
                             <div className="chip-row">
                               {leg.crossesLunch && (
-                                <span className="chip" title="Do início do almoço até a volta (a abertura seguinte ou uma justificativa), o km não conta">
-                                  almoço não conta
+                                <span
+                                  className="chip"
+                                  title="A rota conta o trecho de um cliente ao outro, sem o desvio até o almoço. No GPS, do início do almoço até a volta não conta, e o trecho fica fora da diferença"
+                                >
+                                  almoço no meio
                                 </span>
                               )}
                               {leg.from.visitId === leg.to.visitId && <span className="chip">voltou ao mesmo cliente</span>}
@@ -594,7 +614,8 @@ function DayMap({ data, legId, raw, onPickLeg }: { data: KmDay; legId: string | 
           {data.legs.map((leg) => {
             const on = leg.id === legId
             const style = { color: on ? colors.focus : colors.path, opacity: legId && !on ? 0.25 : 0.9 }
-            const label = `${legName(leg)}${leg.gpsKm != null ? `: ${fmtKm(leg.gpsKm)}` : ''}`
+            const kms = [leg.routeKm != null && `${fmtKm(leg.routeKm)} pela rota`, leg.gpsKm != null && `${fmtKm(leg.gpsKm)} pelo GPS`].filter(Boolean)
+            const label = `${legName(leg)}${kms.length ? `: ${kms.join(' · ')}` : ''}`
             const pick = { click: () => onPickLeg(on ? null : leg.id) }
             return (
               <Fragment key={leg.id}>
@@ -626,7 +647,7 @@ function DayMap({ data, legId, raw, onPickLeg }: { data: KmDay; legId: string | 
               </Polyline>
             )
           })}
-          {/* Pontos brutos por cima das linhas, para comparar com o caminho que conta */}
+          {/* Pontos brutos por cima das linhas, para comparar com o caminho já limpo */}
           {raw &&
             data.pings.map((p, i) => (
               <CircleMarker
@@ -661,7 +682,7 @@ function DayMap({ data, legId, raw, onPickLeg }: { data: KmDay; legId: string | 
           {lunchAt && data.lunch && (
             <Marker position={lunchAt} icon={lunchIcon} zIndexOffset={-500}>
               <Tooltip>
-                Almoço {fmtTime(data.lunch.start)}–{data.lunch.end ? fmtTime(data.lunch.end) : 'em curso'}: não conta no km
+                Almoço {fmtTime(data.lunch.start)}–{data.lunch.end ? fmtTime(data.lunch.end) : 'em curso'}: o desvio até ele não conta no km
               </Tooltip>
             </Marker>
           )}
@@ -672,7 +693,7 @@ function DayMap({ data, legId, raw, onPickLeg }: { data: KmDay; legId: string | 
         <div className="legend">
           <span>
             <i className="line" />
-            Caminho que conta no km
+            Caminho registrado pelo GPS
           </span>
           <span>
             <i className="line dashed" />

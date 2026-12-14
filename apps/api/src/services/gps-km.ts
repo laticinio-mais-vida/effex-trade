@@ -11,6 +11,9 @@ import { getSettings } from './settings'
  * É calculado uma vez, alguns minutos depois que o dia é encerrado, e gravado na abertura que fecha o trecho
  * (VisitSession.gpsMeters): o relatório só lê, abre rápido e o número não muda depois.
  *
+ * O km do dia não é este: é o caminho mais curto entre os clientes (km pela rota, services/reports.ts), para uma saída
+ * no meio do expediente por coisa pessoal não virar km. O percorrido fica para comparar com a rota e mostrar os desvios.
+ *
  * O almoço não conta: do início dele até a volta (a abertura ou a justificativa seguinte, ou o encerramento do dia), o
  * trecho fica sem km. Antes do encaixe saem os pontos de GPS falso, os imprecisos, o ponto que vai e volta rápido demais
  * (salto do GPS), as paradas (o promotor ficou minutos no mesmo lugar e o GPS desenhou um rabisco em volta, comum dentro

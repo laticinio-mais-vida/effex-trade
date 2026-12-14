@@ -151,7 +151,7 @@ const gpsModeLabel: Record<DistanceMode, string> = {
 function KmNote({ source, gpsSource }: { source: DistanceMode | null; gpsSource: DistanceMode | null }) {
   if (!source) return null
   const why: Record<DistanceMode, string> = {
-    ruas: 'Caminho mais curto de carro entre um cliente e o seguinte; é uma aproximação do trajeto feito.',
+    ruas: 'Caminho mais curto de carro entre um cliente e o seguinte: é o que conta no km (uma saída por coisa pessoal no meio do expediente não entra).',
     linha_reta: 'O servidor de rotas não está configurado ou não respondeu.',
     misto: 'O servidor de rotas não respondeu em alguns trechos.',
   }
@@ -161,8 +161,9 @@ function KmNote({ source, gpsSource }: { source: DistanceMode | null; gpsSource:
         Km pela rota {distanceModeLabel[source]}. {why[source]}
         <br />
         Km percorrido (GPS): o caminho que o celular registrou da saída de um cliente até a chegada no seguinte, sem o almoço
-      {gpsSource ? `, ${gpsModeLabel[gpsSource]}` : ''}. Paradas de alguns minutos no mesmo lugar contam como um ponto só (o GPS oscila dentro das lojas). É
-        calculado alguns minutos depois que o promotor encerra o dia; onde faltou GPS, aquele pedaço segue a rota estimada e fica marcado.
+      {gpsSource ? `, ${gpsModeLabel[gpsSource]}` : ''}. Não entra no km: serve para comparar com a rota e achar desvios. Paradas de alguns minutos no mesmo
+        lugar contam como um ponto só (o GPS oscila dentro das lojas). É calculado alguns minutos depois que o promotor encerra o dia; onde faltou GPS, aquele
+        pedaço segue a rota estimada e fica marcado.
       </HelpLine>
     </div>
   )
@@ -215,10 +216,10 @@ function Summary({ data }: { data: Report }) {
             <th className="r">Total em clientes</th>
             <th className="r">Média de deslocamento</th>
             <th className="r">Total de deslocamento</th>
-            <th className="r" title="Caminho mais curto de carro entre um cliente e o seguinte">
+            <th className="r" title="Caminho mais curto de carro entre um cliente e o seguinte: é o que conta no km">
               Km pela rota
             </th>
-            <th className="r" title="Caminho que o celular registrou da saída de um cliente até a chegada no seguinte">
+            <th className="r" title="Caminho que o celular registrou da saída de um cliente até a chegada no seguinte, para comparar com a rota">
               Km percorrido (GPS)
             </th>
             <th className="r" title="Da casa até o primeiro cliente e do último até a casa, pela rota (com a casa marcada no cadastro do promotor)">
@@ -294,10 +295,10 @@ function Days({ data }: { data: Report }) {
             <th className="r">Não feitas</th>
             <th className="r">Em clientes</th>
             <th className="r">Deslocamento</th>
-            <th className="r" title="Caminho mais curto de carro entre um cliente e o seguinte">
+            <th className="r" title="Caminho mais curto de carro entre um cliente e o seguinte: é o que conta no km">
               Km pela rota
             </th>
-            <th className="r" title="Caminho que o celular registrou da saída de um cliente até a chegada no seguinte">
+            <th className="r" title="Caminho que o celular registrou da saída de um cliente até a chegada no seguinte, para comparar com a rota">
               Km percorrido (GPS)
             </th>
             <th className="r" title="Da casa até o primeiro cliente e do último até a casa, pela rota (com a casa marcada no cadastro do promotor)">
@@ -393,10 +394,10 @@ function Visits({ rows }: { rows: ReportRow[] }) {
             <th>Check-out</th>
             <th className="r">No cliente</th>
             <th className="r">Deslocamento</th>
-            <th className="r" title="Caminho mais curto de carro entre o cliente anterior e este">
+            <th className="r" title="Caminho mais curto de carro entre o cliente anterior e este: é o que conta no km">
               Km pela rota
             </th>
-            <th className="r" title="Caminho que o celular registrou da saída do cliente anterior até a chegada neste">
+            <th className="r" title="Caminho que o celular registrou da saída do cliente anterior até a chegada neste, para comparar com a rota">
               Km percorrido (GPS)
             </th>
             <th className="r">Dist. check-in</th>

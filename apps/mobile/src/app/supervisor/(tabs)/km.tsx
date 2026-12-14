@@ -15,8 +15,8 @@ const MAX_DAYS = 31
 const ALL = 'todos'
 
 /**
- * Quilometragem da equipe (a mesma tela do painel): km percorrido pelo GPS entre os clientes mais a ida e a volta de
- * casa, comparado com o caminho mais curto entre os clientes. Tocar num dia abre o trajeto no mapa e o km de cada trecho.
+ * Quilometragem da equipe (a mesma tela do painel): o caminho mais curto entre os clientes mais a ida e a volta de casa,
+ * com o percorrido pelo GPS para comparar. Tocar num dia abre o trajeto no mapa e o km de cada trecho.
  */
 export default function Quilometragem() {
   const router = useRouter()
@@ -96,8 +96,11 @@ export default function Quilometragem() {
                     {t.days ? `${plural(t.days, 'dia', 'dias')} · média de ${formatKm(t.totalKm / t.days)} por dia` : 'Nenhum dia calculado ainda'}
                   </Muted>
                   <Muted>
-                    Entre clientes {formatKm(t.days ? t.gpsKm : null)}
-                    {t.homeKm != null ? ` · casa ${formatKm(t.homeKm)}` : ''} · rota {formatKm(t.routeKm)} · diferença {formatPct(diffPct(t.gpsKm, t.routeKm))}
+                    Entre clientes {formatKm(t.days ? t.routeKm : null)}
+                    {t.homeKm != null ? ` · casa ${formatKm(t.homeKm)}` : ''}
+                  </Muted>
+                  <Muted>
+                    GPS {formatKm(t.days ? t.gpsKm : null)} · diferença {formatPct(diffPct(t.compareGpsKm, t.compareRouteKm))}
                   </Muted>
                   {t.estimatedKm > 0 || t.pendingDays > 0 ? (
                     <Row>
@@ -138,7 +141,7 @@ export default function Quilometragem() {
 }
 
 function TotalsCard({ totals }: { totals: KmTotals }) {
-  const pct = diffPct(totals.gpsKm, totals.routeKm)
+  const pct = diffPct(totals.compareGpsKm, totals.compareRouteKm)
   return (
     <Card>
       <Text style={type.rotulo}>Km total</Text>
@@ -148,14 +151,14 @@ function TotalsCard({ totals }: { totals: KmTotals }) {
       </Muted>
       {totals.pendingDays > 0 ? <Muted>{plural(totals.pendingDays, 'dia', 'dias')} a calcular, fora dos totais</Muted> : null}
       <View style={{ borderTopWidth: borders.fina, borderTopColor: colors.divisoria, paddingTop: space.sm, gap: space.sm }}>
-        <KmLine
-          label="Entre clientes (GPS)"
-          value={formatKm(totals.gpsKm)}
-          hint={totals.estimatedKm > 0 ? `${formatKm(totals.estimatedKm)} sem GPS, pela rota estimada` : undefined}
-        />
+        <KmLine label="Entre clientes (rota)" value={formatKm(totals.days ? totals.routeKm : null)} hint="Caminho mais curto de carro de um cliente ao seguinte" />
         <KmLine label="Ida e volta de casa" value={formatKm(totals.homeKm)} hint={totals.homeKm == null ? 'Sem a casa do promotor marcada no cadastro' : undefined} />
-        <KmLine label="Pela rota entre clientes" value={formatKm(totals.routeKm)} hint="Caminho mais curto entre os mesmos clientes, sem os trechos com almoço" />
-        <KmLine label="Diferença do GPS para a rota" value={formatPct(pct)} />
+        <KmLine
+          label="Percorrido (GPS), para comparar"
+          value={formatKm(totals.days ? totals.gpsKm : null)}
+          hint={totals.estimatedKm > 0 ? `${formatKm(totals.estimatedKm)} sem GPS, pela rota estimada` : 'Não entra no km total'}
+        />
+        <KmLine label="Diferença do GPS para a rota" value={formatPct(pct)} hint="Só nos trechos sem almoço" />
       </View>
     </Card>
   )
@@ -174,16 +177,16 @@ function DayCard({ d, showName, onPress }: { d: KmSummaryDay; showName: boolean;
       </Row>
       {d.gpsPending ? (
         <Muted>
-          {plural(d.legs, 'trecho', 'trechos')} · pela rota {formatKm(d.routeKm)} · o km é gravado alguns minutos depois que o promotor encerra o dia
+          {plural(d.legs, 'trecho', 'trechos')} · pela rota {formatKm(d.routeKm)} · o km do dia fecha alguns minutos depois que o promotor encerra o dia
         </Muted>
       ) : (
         <>
           <Muted>
-            Entre clientes {formatKm(d.gpsKm)}
+            Entre clientes {formatKm(d.routeKm)}
             {d.homeKm != null ? ` · ida e volta de casa ${formatKm(d.homeKm)}` : ''}
           </Muted>
           <Muted>
-            Pela rota {formatKm(d.routeKm)} · diferença {formatPct(diffPct(d.gpsKm, d.routeKm))} · {plural(d.legs, 'trecho', 'trechos')}
+            GPS {formatKm(d.gpsKm)} · diferença {formatPct(diffPct(d.compareGpsKm, d.compareRouteKm))} · {plural(d.legs, 'trecho', 'trechos')}
           </Muted>
         </>
       )}
@@ -196,20 +199,21 @@ function HelpCard() {
   return (
     <Card>
       <Text style={styles.text}>
-        <Text style={type.textoForte}>Entre clientes (GPS):</Text> o caminho que o celular registrou da saída de um cliente até a chegada no seguinte. O almoço não
-        conta, e paradas de alguns minutos no mesmo lugar viram um ponto só. Onde faltou GPS, aquele pedaço segue a rota estimada. É calculado alguns minutos
-        depois que o promotor encerra o dia; os dias ainda a calcular ficam fora dos totais.
+        <Text style={type.textoForte}>Km total:</Text> o caminho mais curto de carro entre os clientes, na ordem em que foram atendidos, mais a ida e a volta de
+        casa. Uma saída no meio do expediente (para resolver alguma coisa pessoal, por exemplo) não aumenta o km. Fecha alguns minutos depois que o promotor
+        encerra o dia; os dias ainda a calcular ficam fora dos totais.
       </Text>
       <Text style={styles.text}>
-        <Text style={type.textoForte}>Pela rota:</Text> o caminho mais curto de carro entre os mesmos clientes, sem os trechos com almoço. A diferença mostra
-        desvios, voltas e trânsito.
+        <Text style={type.textoForte}>Entre clientes (rota):</Text> da localização cadastrada de um cliente até a do seguinte. O trecho com almoço no meio conta de
+        um cliente ao outro, sem o desvio até o almoço.
       </Text>
       <Text style={styles.text}>
-        <Text style={type.textoForte}>Ida e volta de casa:</Text> com a casa do promotor marcada no cadastro, o km do dia soma o caminho mais curto da casa até o
-        primeiro cliente e do último cliente até a casa (o GPS só liga no primeiro check-in).
+        <Text style={type.textoForte}>Ida e volta de casa:</Text> com a casa do promotor marcada no cadastro, o caminho mais curto da casa até o primeiro cliente e
+        do último cliente até a casa (o GPS só liga no primeiro check-in).
       </Text>
       <Text style={styles.text}>
-        <Text style={type.textoForte}>Km total:</Text> entre clientes (GPS) mais a ida e a volta de casa.
+        <Text style={type.textoForte}>Percorrido (GPS):</Text> o caminho que o celular registrou da saída de um cliente até a chegada no seguinte, sem o almoço.
+        Não entra no km: serve para conferir. A diferença para a rota (só nos trechos sem almoço) mostra desvios, voltas e trânsito.
       </Text>
     </Card>
   )

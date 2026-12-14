@@ -552,19 +552,22 @@ export interface KmSummaryDay {
   promotor: { id: string; name: string }
   /** Trechos de deslocamento (da saída de um cliente até a chegada no seguinte) */
   legs: number
-  /** Km percorrido entre clientes (GPS); vazio enquanto o dia não foi calculado */
+  /** Km do dia: rota entre clientes + ida e volta de casa; vazio enquanto o dia não foi calculado */
+  totalKm: number | null
+  /** Km pela rota entre clientes: o caminho mais curto de um cliente ao seguinte, em todos os trechos */
+  routeKm: number | null
+  /** Ida da casa até o primeiro cliente e volta do último até a casa, pela rota */
+  homeKm: number | null
+  /** Km percorrido entre clientes (GPS), para comparar; vazio enquanto o dia não foi calculado */
   gpsKm: number | null
   /** Parte do km percorrido que é rota estimada (faltou GPS) */
   gpsEstimatedKm: number | null
   gpsCoverage: GpsCoverage | null
   /** O dia ainda não teve o km calculado (fica fora dos totais) */
   gpsPending: boolean
-  /** Km pela rota só dos trechos sem almoço */
-  routeKm: number | null
-  /** Ida da casa até o primeiro cliente e volta do último até a casa, pela rota */
-  homeKm: number | null
-  /** GPS entre clientes + ida e volta de casa */
-  totalKm: number | null
+  /** GPS e rota só dos trechos sem almoço, para a diferença entre os dois (o almoço não conta no GPS) */
+  compareGpsKm: number | null
+  compareRouteKm: number | null
 }
 
 export interface KmSummary {
@@ -584,14 +587,15 @@ export interface KmDayLeg {
   to: { visitId: string; position: number; name: string }
   start: string
   end: string
-  /** O almoço caiu no trecho: o tempo de almoço não conta no km percorrido */
+  /** O almoço caiu no trecho: o tempo de almoço não conta no km percorrido (a rota conta o trecho inteiro) */
   crossesLunch: boolean
+  /** Caminho mais curto entre os dois clientes: é o que conta no km do dia */
   routeKm: number | null
   routeSource: 'ruas' | 'linha_reta' | null
   /** Km percorrido (GPS) gravado; vazio enquanto o dia não foi calculado */
   gpsKm: number | null
   gpsEstimatedKm: number | null
-  /** Pedaços com pontos que entraram na conta (já sem GPS falso, impreciso, saltos e paradas) */
+  /** Pedaços com pontos do caminho registrado (já sem GPS falso, impreciso, saltos e paradas) */
   runs: Coord[][]
   /** Pedaços sem GPS, completados pela rota estimada */
   gaps: [Coord, Coord][]

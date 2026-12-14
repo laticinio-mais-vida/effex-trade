@@ -9,7 +9,7 @@ import type { Coord, KmDay } from '@/lib/types'
 /**
  * Mapa do trajeto de um dia, desenhado só com componentes do app (sem biblioteca nativa de mapa, para chegar pela
  * atualização automática, sem APK novo): os azulejos do OpenStreetMap (os mesmos do painel) por baixo, e por cima o
- * caminho que entrou no km, os trechos sem GPS, a ida e volta de casa e os pinos dos clientes. É uma imagem parada:
+ * caminho que o GPS registrou (o km conta a rota), os trechos sem GPS, a ida e volta de casa e os pinos. É uma imagem parada:
  * enquadra o dia inteiro ou o trecho destacado (tocar num trecho no mapa ou na lista).
  */
 
@@ -376,7 +376,7 @@ function Legend({ data, hasHomeLines }: { data: KmDay; hasHomeLines: boolean }) 
   const lunch = data.lunch?.latitude != null && data.lunch.longitude != null
   return (
     <View style={{ gap: space.xs }}>
-      <LegendItem sample={<LineSample kind="run" />} label="Caminho que conta no km" />
+      <LegendItem sample={<LineSample kind="run" />} label="Caminho registrado pelo GPS" />
       <LegendItem sample={<LineSample kind="gap" />} label="Sem GPS: rota estimada" />
       {hasHomeLines ? <LegendItem sample={<LineSample kind="home" />} label="Ida e volta de casa (km pela rota)" /> : null}
       {lunch ? (

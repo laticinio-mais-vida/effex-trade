@@ -887,8 +887,15 @@ if (gpsRow) {
   const appDay = r.data.days?.find((d: any) => d.promotor.id === gpsDay.promotorId)
   check(
     'app do supervisor: km do dia igual ao do relatório do painel',
-    r.status === 200 && !!appDay && appDay.totalKm === panelDay.totalKm && appDay.gpsKm === panelDay.gpsKm && appDay.homeKm === panelDay.homeKm && appDay.legs > 0 && appDay.routeKm != null,
-    { app: appDay, painel: panelDay && { totalKm: panelDay.totalKm, gpsKm: panelDay.gpsKm, homeKm: panelDay.homeKm } },
+    r.status === 200 &&
+      !!appDay &&
+      appDay.totalKm === panelDay.totalKm &&
+      appDay.routeKm === panelDay.travelKm &&
+      appDay.gpsKm === panelDay.gpsKm &&
+      appDay.homeKm === panelDay.homeKm &&
+      appDay.legs > 0 &&
+      appDay.routeKm != null,
+    { app: appDay, painel: panelDay && { totalKm: panelDay.totalKm, travelKm: panelDay.travelKm, gpsKm: panelDay.gpsKm, homeKm: panelDay.homeKm } },
   )
   check('app do supervisor: quilometragem sem promotores de outra equipe', (await call(supervisor2, 'GET', `/supervisor/km?from=${gpsRow.date}&to=${gpsRow.date}`)).data.days?.length === 0)
   check('app do supervisor: quilometragem de até 31 dias', (await call(supervisor, 'GET', `/supervisor/km?from=${addDays(today, -31)}&to=${today}`)).status === 400)
@@ -907,6 +914,49 @@ if (gpsRow) {
   const wholeLunch = await legMeters()
   check('almoço até a abertura do próximo cliente: o trecho fica com 0 km', wholeLunch < 1, { metros: wholeLunch })
   await prisma.workDay.update({ where: { id: gpsDay.id }, data: lunchSaved })
+
+  // Saída por coisa pessoal no meio do trecho (~5,5 km para o lado e de volta ao caminho): o GPS registra o desvio, mas
+  // o km do dia é o caminho mais curto entre os clientes
+  const dayReport = async () => (await call(admin, 'GET', `/admin/reports/visits?from=${gpsRow.date}&to=${gpsRow.date}&promotorId=${gpsDay.promotorId}`)).data
+  await legMeters()
+  const beforeDetour = await dayReport()
+  await prisma.locationPing.deleteMany({ where: { promotorId: gpsDay.promotorId, recordedAt: { gt: gpsLeg.start, lt: gpsLeg.to.checkinAt } } })
+  const errand = { latitude: exit.latitude + 0.05, longitude: exit.longitude }
+  const lerp = (a: typeof exit, b: typeof exit, k: number) => ({ latitude: a.latitude + (b.latitude - a.latitude) * k, longitude: a.longitude + (b.longitude - a.longitude) * k })
+  const detour = []
+  for (let t = gpsLeg.start.getTime() + 30_000; t < arriveAt; t += 30_000) {
+    const k = (t - gpsLeg.start.getTime()) / (arriveAt - gpsLeg.start.getTime())
+    detour.push({ ...(k < 0.5 ? lerp(exit, errand, k * 2) : lerp(errand, arrival, (k - 0.5) * 2)), at: t })
+  }
+  await prisma.locationPing.createMany({
+    data: detour.map((p) => ({ promotorId: gpsDay.promotorId, latitude: p.latitude, longitude: p.longitude, accuracy: 10, recordedAt: new Date(p.at) })),
+  })
+  const detoured = await legMeters()
+  const afterDetour = await dayReport()
+  const [dayBefore, dayAfter] = [beforeDetour.days[0], afterDetour.days[0]]
+  const detourRow = afterDetour.rows.find((x: any) => x.id === gpsRow.id)
+  check(
+    'saída por coisa pessoal no meio do trecho: o GPS registra o desvio, o km do dia continua pela rota',
+    detoured > straightM + 5000 &&
+      detourRow?.gpsKm > detourRow.travelKm + 5 &&
+      !!dayAfter &&
+      dayAfter.totalKm === dayBefore?.totalKm &&
+      Math.abs(dayAfter.totalKm - (dayAfter.travelKm + (dayAfter.homeKm ?? 0))) < 0.06 &&
+      dayAfter.gpsKm > dayBefore.gpsKm + 5,
+    { gpsMetros: detoured, reta: straightM, antes: dayBefore && { total: dayBefore.totalKm, gps: dayBefore.gpsKm }, depois: dayAfter && { total: dayAfter.totalKm, rota: dayAfter.travelKm, gps: dayAfter.gpsKm } },
+  )
+  await prisma.locationPing.deleteMany({ where: { promotorId: gpsDay.promotorId, recordedAt: { gt: gpsLeg.start, lt: gpsLeg.to.checkinAt } } })
+  await legMeters()
+
+  // Cliente sem localização cadastrada: o trecho vai pela posição do check-in, em vez de ficar sem km
+  const legClient = await prisma.client.findFirstOrThrow({ where: { visits: { some: { id: gpsRow.id } } }, select: { id: true, latitude: true, longitude: true } })
+  await prisma.client.update({ where: { id: legClient.id }, data: { latitude: null, longitude: null } })
+  const unlocated = (await dayReport()).rows.find((x: any) => x.id === gpsRow.id)
+  await prisma.client.update({ where: { id: legClient.id }, data: { latitude: legClient.latitude, longitude: legClient.longitude } })
+  check('cliente sem localização: o km pela rota do trecho vai até o check-in', unlocated?.travelKm != null && Math.abs(unlocated.travelKm - gpsRow.travelKm) < 0.5, {
+    semLocalizacao: unlocated?.travelKm,
+    antes: gpsRow.travelKm,
+  })
 }
 r = await call(admin, 'GET', '/admin/settings')
 check('regras de envio no deslocamento no painel', r.data.values.trackingMovingSeconds === 30 && r.data.values.trackingMovingMeters === 200 && !!r.data.meta.trackingMovingMeters, r.data.values)
@@ -2019,7 +2069,7 @@ console.log('Ida e volta de casa no km')
   // Valendo daqui para frente: o dia já calculado não ganha a ida e a volta
   await computePendingGpsKm(new Date(Date.now() + 10 * 60_000))
   const kept = (await reportOf()).days.find((d: any) => d.promotor.id === pid && d.date === earlier?.date)
-  check('dia calculado antes de marcar a casa continua sem a ida e a volta', !!kept && kept.homeKm === null && kept.totalKm === kept.gpsKm, kept)
+  check('dia calculado antes de marcar a casa continua sem a ida e a volta', !!kept && kept.homeKm === null && kept.totalKm === kept.travelKm, kept)
 
   // O mesmo dia calculado de novo (como numa reabertura), agora com a casa: sem servidor de rotas, em linha reta
   const wd = await prisma.workDay.findUniqueOrThrow({
@@ -2041,7 +2091,7 @@ console.log('Ida e volta de casa no km')
     !!day && Math.abs(day.homeToFirstKm - fromHomeKm(first.client)) < 0.06 && Math.abs(day.lastToHomeKm - fromHomeKm(last.client)) < 0.06,
     { dia: day && { ida: day.homeToFirstKm, volta: day.lastToHomeKm }, esperado: { ida: fromHomeKm(first.client), volta: fromHomeKm(last.client) } },
   )
-  check('km total do dia = entre clientes (GPS) + ida e volta de casa', day?.homeKm > 0 && Math.abs(day.totalKm - (day.gpsKm + day.homeKm)) < 0.06, day)
+  check('km total do dia = entre clientes (rota) + ida e volta de casa', day?.homeKm > 0 && Math.abs(day.totalKm - (day.travelKm + day.homeKm)) < 0.06, day)
   const summary = report.summary.find((s: any) => s.promotor.id === pid)
   check('resumo por promotor soma a ida e a volta de casa', summary?.totalHomeKm >= day?.homeKm && summary.totalKm >= day.totalKm, summary)
 

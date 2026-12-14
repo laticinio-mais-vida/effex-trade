@@ -1257,7 +1257,7 @@ textarea.input {
   border-bottom: 1px solid var(--divisoria);
   font-size: var(--fs-selo);
 }
-/* Traço da legenda: o caminho que conta (contínuo) e o pedaço sem GPS (tracejado) */
+/* Traço da legenda: o caminho registrado pelo GPS (contínuo) e o pedaço sem GPS (tracejado) */
 .legend .line {
   display: inline-block;
   width: 22px;

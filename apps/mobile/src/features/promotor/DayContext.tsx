@@ -33,7 +33,7 @@ export function DayProvider({ children }: { children: ReactNode }) {
   const active = !!day?.isToday && !!day.workDay?.startedAt && !dayClosed(day)
   const interval = day?.rules.trackingIntervalMinutes ?? 3
   // Fora da loja (nenhum atendimento aberto, almoço incluído) o envio é mais frequente, para o km percorrido (GPS) do
-  // relatório. O almoço em si não conta no km: a API tira esse intervalo (services/gps-km.ts)
+  // relatório (que serve para comparar com a rota, o que conta no km). O almoço em si não conta: a API tira esse intervalo (services/gps-km.ts)
   const moving = active && !day?.inProgressVisitId
   const movingSeconds = day?.rules.trackingMovingSeconds ?? 30
   const movingMeters = day?.rules.trackingMovingMeters ?? 200

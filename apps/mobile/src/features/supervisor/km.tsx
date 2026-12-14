@@ -22,27 +22,35 @@ export const formatPct = (pct: number | null) =>
 export const coverageLabel: Record<Exclude<GpsCoverage, 'completo'>, string> = { parcial: 'Parte estimada (sem GPS)', estimado: 'Estimado (sem GPS)' }
 
 export type KmTotals = {
-  /** Dias já calculados (os a calcular ficam fora, para a comparação com a rota não distorcer) */
+  /** Dias já calculados (os a calcular ficam fora: falta a ida e a volta de casa) */
   days: number
+  /** Rota entre clientes + ida e volta de casa */
   totalKm: number
-  gpsKm: number
+  /** Km pela rota entre clientes (o caminho mais curto de um cliente ao seguinte) */
+  routeKm: number
   homeKm: number | null
-  routeKm: number | null
+  /** Km percorrido (GPS), para comparar com a rota */
+  gpsKm: number
   estimatedKm: number
+  /** GPS e rota só dos trechos sem almoço, para a diferença */
+  compareGpsKm: number | null
+  compareRouteKm: number | null
   pendingDays: number
 }
 
 export function kmTotals(days: KmSummaryDay[]): KmTotals {
   const done = days.filter((d) => !d.gpsPending && d.totalKm != null)
-  const withRoute = done.filter((d) => d.routeKm != null)
   const withHome = done.filter((d) => d.homeKm != null)
+  const compared = done.filter((d) => d.compareGpsKm != null && d.compareRouteKm != null)
   return {
     days: done.length,
     totalKm: round1(sum(done.map((d) => d.totalKm!))),
-    gpsKm: round1(sum(done.map((d) => d.gpsKm ?? 0))),
+    routeKm: round1(sum(done.map((d) => d.routeKm ?? 0))),
     homeKm: withHome.length ? round1(sum(withHome.map((d) => d.homeKm!))) : null,
-    routeKm: withRoute.length ? round1(sum(withRoute.map((d) => d.routeKm!))) : null,
+    gpsKm: round1(sum(done.map((d) => d.gpsKm ?? 0))),
     estimatedKm: round1(sum(done.map((d) => d.gpsEstimatedKm ?? 0))),
+    compareGpsKm: compared.length ? round1(sum(compared.map((d) => d.compareGpsKm!))) : null,
+    compareRouteKm: compared.length ? round1(sum(compared.map((d) => d.compareRouteKm!))) : null,
     pendingDays: days.filter((d) => d.gpsPending).length,
   }
 }

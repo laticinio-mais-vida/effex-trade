@@ -11,8 +11,8 @@ import type { KmDay, KmDayLeg } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
 
 /**
- * Trajeto de um dia de um promotor da equipe (a mesma visão do painel, em Quilometragem): o caminho que entrou na
- * conta do km no mapa e o km de cada trecho, pela rota e pelo GPS. Tocar num trecho destaca e enquadra ele no mapa.
+ * Trajeto de um dia de um promotor da equipe (a mesma visão do painel, em Quilometragem): o km de cada trecho pela rota
+ * (que conta) e pelo GPS (para comparar), e no mapa o caminho que o GPS registrou. Tocar num trecho destaca e enquadra ele.
  */
 export default function Trajeto() {
   const { id, date } = useLocalSearchParams<{ id: string; date?: string }>()
@@ -27,10 +27,13 @@ export default function Trajeto() {
   if (query.error && !query.data) return <ErrorView message={query.error} onRetry={query.refresh} />
   const data = query.data!
   const calculated = !!data.calculatedAt
-  const counted = data.legs.filter((l) => !l.crossesLunch && l.routeKm != null)
+  const routed = data.legs.filter((l) => l.routeKm != null)
+  const routeTotal = routed.length ? sum(routed.map((l) => l.routeKm!)) : null
   const gpsTotal = calculated ? sum(data.legs.map((l) => l.gpsKm ?? 0)) : null
-  const routeTotal = counted.length ? sum(counted.map((l) => l.routeKm!)) : null
   const estimatedTotal = calculated ? sum(data.legs.map((l) => l.gpsEstimatedKm ?? 0)) : 0
+  // Diferença do GPS para a rota só nos trechos sem almoço (o almoço não conta no GPS)
+  const compared = calculated ? data.legs.filter((l) => !l.crossesLunch && l.routeKm != null && l.gpsKm != null) : []
+  const pct = compared.length ? diffPct(sum(compared.map((l) => l.gpsKm!)), sum(compared.map((l) => l.routeKm!))) : null
   const home = data.home
   const homeTotal = home && calculated && (home.toFirstKm != null || home.toHomeKm != null) ? (home.toFirstKm ?? 0) + (home.toHomeKm ?? 0) : null
   const pick = (key: string) => {
@@ -48,22 +51,22 @@ export default function Trajeto() {
         <Muted>{formatLongDate(data.date)}</Muted>
         {calculated ? (
           <>
-            {homeTotal != null ? (
-              <>
-                <Text style={type.rotulo}>Km do dia</Text>
-                <Text style={type.destaque}>{formatKm((gpsTotal ?? 0) + homeTotal)}</Text>
-              </>
-            ) : null}
+            <Text style={type.rotulo}>Km do dia</Text>
+            <Text style={type.destaque}>{formatKm((routeTotal ?? 0) + (homeTotal ?? 0))}</Text>
             <View style={{ borderTopWidth: borders.fina, borderTopColor: colors.divisoria, paddingTop: space.sm, gap: space.sm }}>
-              <KmLine label="Entre clientes (GPS)" value={formatKm(gpsTotal)} hint={estimatedTotal > 0 ? `${formatKm(estimatedTotal)} sem GPS, pela rota estimada` : undefined} />
+              <KmLine label="Entre clientes (rota)" value={formatKm(routeTotal)} />
               {homeTotal != null ? <KmLine label="Ida e volta de casa" value={formatKm(homeTotal)} /> : null}
-              <KmLine label="Pela rota entre clientes" value={formatKm(routeTotal)} />
-              <KmLine label="Diferença do GPS para a rota" value={formatPct(diffPct(gpsTotal, routeTotal))} />
+              <KmLine
+                label="Percorrido (GPS), para comparar"
+                value={formatKm(gpsTotal)}
+                hint={estimatedTotal > 0 ? `${formatKm(estimatedTotal)} sem GPS, pela rota estimada` : 'Não entra no km do dia'}
+              />
+              <KmLine label="Diferença do GPS para a rota" value={formatPct(pct)} hint="Só nos trechos sem almoço" />
             </View>
           </>
         ) : (
           <Banner
-            text={`Km a calcular: ele é gravado alguns minutos depois que o promotor encerra o dia${home ? ', com a ida e a volta de casa' : ''}. O mapa já mostra o caminho que vai entrar na conta.`}
+            text={`Km a calcular: ele fecha alguns minutos depois que o promotor encerra o dia${home ? ', com a ida e a volta de casa' : ''}. A rota de cada trecho já aparece abaixo, e o mapa mostra o caminho que o GPS registrou.`}
           />
         )}
       </Card>
@@ -116,12 +119,11 @@ function LegCard({ leg, calculated, on, onPress }: { leg: KmDayLeg; calculated: 
           para {leg.to.position}. {leg.to.name} · {formatTime(leg.start)}–{formatTime(leg.end)}
         </Muted>
       </View>
-      {/* Trecho com almoço: o km pela rota fica fora da comparação (o almoço não conta no km percorrido) */}
-      <KmPair route={leg.crossesLunch ? '—' : formatKm(leg.routeKm)} gps={calculated ? formatKm(leg.gpsKm) : 'a calcular'} />
+      <KmPair route={formatKm(leg.routeKm)} gps={calculated ? formatKm(leg.gpsKm) : 'a calcular'} />
       {leg.gpsEstimatedKm ? <Muted>{formatKm(leg.gpsEstimatedKm)} sem GPS, pela rota estimada</Muted> : null}
       {leg.crossesLunch || leg.from.visitId === leg.to.visitId || leg.gaps.length > 0 || empty ? (
         <Row>
-          {leg.crossesLunch ? <Badge label="Almoço não conta" tone="neutro" /> : null}
+          {leg.crossesLunch ? <Badge label="Almoço no meio" tone="neutro" /> : null}
           {leg.from.visitId === leg.to.visitId ? <Badge label="Voltou ao mesmo cliente" tone="neutro" /> : null}
           {leg.gaps.length > 0 ? <Badge label="Parte sem GPS" tone="naoFeito" /> : null}
           {empty && !leg.crossesLunch ? <Badge label="Sem pontos de GPS" tone="naoFeito" /> : null}

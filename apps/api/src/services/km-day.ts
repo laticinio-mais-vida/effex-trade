@@ -2,6 +2,7 @@ import { prisma } from '../db'
 import { localDayRange, toDbDate } from '../lib/dates'
 import { notFound } from '../lib/errors'
 import { dayEnds, traceDay } from './gps-km'
+import { legPoints } from './reports'
 import { legDistances, type LatLng } from './routing'
 
 type Coord = [number, number]
@@ -12,9 +13,10 @@ const pointOf = (c: { latitude: number | null; longitude: number | null }): LatL
 
 /**
  * Um dia na tela de quilometragem do painel. Por trecho (da saída de um cliente até a chegada no seguinte): o km pela
- * rota entre os dois clientes, o km percorrido (GPS) gravado e o caminho que entrou na conta (os pontos já limpos, como
- * em services/gps-km.ts). Vêm junto os pontos brutos do celular no dia, para o gestor ver o que foi descontado, e a ida
- * e volta de casa. Onde fica a casa só vai para o administrador (showHome); o supervisor vê só o km.
+ * rota entre os dois clientes (o caminho mais curto, que é o que conta no km do dia, as mesmas pontas do relatório), o
+ * km percorrido (GPS) gravado e o caminho que o celular registrou (os pontos já limpos, como em services/gps-km.ts), para
+ * comparar e achar os desvios. Vêm junto os pontos brutos do celular no dia, para o gestor ver o que foi descontado, e a
+ * ida e volta de casa. Onde fica a casa só vai para o administrador (showHome); o supervisor vê só o km.
  */
 export async function kmDay(promotorId: string, date: string, { showHome }: { showHome: boolean }) {
   const found = await prisma.workDay.findUnique({ where: { promotorId_date: { promotorId, date: toDbDate(date) } }, select: { id: true } })
@@ -62,9 +64,8 @@ export async function kmDay(promotorId: string, date: string, { showHome }: { sh
     })),
     legs: await Promise.all(
       legs.map(async ({ from, to, start: leftAt, crossesLunch, runs, gaps }) => {
-        const a = pointOf(from.client)
-        const b = pointOf(to.client)
-        const route = a && b ? (await legDistances([[a, b]]))[0]! : null
+        const ends = legPoints(from, to)
+        const route = ends ? (await legDistances([ends]))[0]! : null
         return {
           id: to.id,
           from: { visitId: from.visitId, position: from.position, name: from.client.name },

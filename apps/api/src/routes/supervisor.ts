@@ -224,7 +224,7 @@ export async function supervisorRoutes(app: FastifyInstance) {
   })
 
   // ---------------- Quilometragem (a mesma tela do painel, no app) ----------------
-  /** Km de cada dia dos promotores da equipe no período (até 31 dias): GPS entre clientes, ida e volta de casa e km pela rota. */
+  /** Km de cada dia dos promotores da equipe no período (até 31 dias): rota entre clientes e ida e volta de casa, com o GPS para comparar. */
   app.get('/km', async (req) => {
     const q = parse(z.object({ from: zDate.optional(), to: zDate.optional() }), req.query)
     const to = q.to ?? todayIn()
@@ -236,7 +236,7 @@ export async function supervisorRoutes(app: FastifyInstance) {
   })
 
   /**
-   * Trajeto de um dia de um promotor da equipe: o km de cada trecho e o caminho que entrou na conta. Os pontos brutos do
+   * Trajeto de um dia de um promotor da equipe: o km de cada trecho e o caminho que o GPS registrou. Os pontos brutos do
    * celular não vão (o app não os desenha), só quantos tinham GPS falso. Onde fica a casa só vai para o administrador.
    */
   app.get('/km/day', async (req) => {
