@@ -51,7 +51,12 @@ export const stepTitles: Record<StepKey, string> = {
   CHECKOUT: 'Check-out',
 }
 
+/** "faltam 3 para o check-out" (ou "falta só o check-out") */
+export function remainingLine(remaining: number) {
+  return remaining <= 1 ? 'falta só o check-out' : `faltam ${remaining} para o check-out`
+}
+
 /** "Passo 3 de 5 · faltam 3 para o check-out" */
 export function stepLine({ stepNo, total, remaining }: { stepNo: number; total: number; remaining: number }) {
-  return `Passo ${stepNo} de ${total} · ${remaining <= 1 ? 'falta só o check-out' : `faltam ${remaining} para o check-out`}`
+  return `Passo ${stepNo} de ${total} · ${remainingLine(remaining)}`
 }

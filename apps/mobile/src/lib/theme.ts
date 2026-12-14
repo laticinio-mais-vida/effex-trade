@@ -67,6 +67,27 @@ export const colors = {
   faixaPendente: '#D5CFC2',
   /** Fundo do ícone das ações neutras da caixa de ferramentas (o mesmo azul claro da aba ativa) */
   acaoNeutra: '#E8EDF5',
+  /**
+   * Linha do tempo do Atendimento: a linha que liga um passo ao próximo fica verde clara depois de um passo feito; a
+   * dos outros, e a borda do círculo dos passos que faltam, ficam no bege da faixa de pendente.
+   */
+  linhaPasso: { feita: '#5BD68A', aFazer: '#D5CFC2' },
+  /**
+   * Atividades extras do Atendimento (protótipo do usuário, aprovado em 14/12): o âmbar do "Pendente" e do contador, e
+   * o quadrado do ícone de cada tipo (foto em azul claro, resposta escrita em verde claro).
+   */
+  atividade: {
+    pendente: '#8F5106',
+    pendenteSuave: '#FDF1D3',
+    fotoFundo: '#E8EDF5',
+    fotoIcone: '#33557A',
+    respostaFundo: '#E0F5E4',
+    respostaIcone: '#2E7D52',
+  },
+  /** Fundo da lista de ações do fim do Atendimento (Justificar, Pedir troca): um creme pouco mais claro que a tela */
+  listaAcoes: '#FCF8ED',
+  /** Botão de fechar (X) da folha flutuante */
+  botaoFechar: '#F1EADD',
 }
 
 /** Tons de status: cada um com a cor forte (texto, borda) e a suave (fundo). */
@@ -104,7 +125,9 @@ export const type = {
   indicador: { fontFamily: fonts.bold, fontSize: 18, lineHeight: 24, color: colors.texto, ...tabular },
   /** Número grande do topo marinho do Meu dia ("4 de 12") */
   numeroTopo: { fontFamily: fonts.bold, fontSize: 34, lineHeight: 40, color: colors.branco, ...tabular },
-  /** Nome do cliente no cartão "Agora" */
+  /** Número dentro do círculo de cada passo do Atendimento */
+  numeroPasso: { fontFamily: fonts.bold, fontSize: 14, lineHeight: 18, ...tabular },
+  /** Nome do cliente no cartão "Agora" e no topo marinho do Atendimento */
   nomeAgora: { fontFamily: fonts.bold, fontSize: 18, lineHeight: 24, color: colors.texto },
   /** Nome do cliente ou título de seção */
   secao: { fontFamily: fonts.semibold, fontSize: 17, lineHeight: 23, color: colors.texto },
@@ -122,6 +145,12 @@ export const type = {
   rotulo: { fontFamily: fonts.semibold, fontSize: 14, lineHeight: 20, color: colors.texto },
   botao: { fontFamily: fonts.semibold, fontSize: 16, lineHeight: 20 },
   acaoTexto: { fontFamily: fonts.semibold, fontSize: 15, lineHeight: 20, color: colors.marinho },
+  /** Título da seção de atividades extras e da folha flutuante: maior e mais forte que a seção comum */
+  tituloBloco: { fontFamily: fonts.bold, fontSize: 20, lineHeight: 26, color: colors.texto },
+  /** Título de cada atividade extra */
+  tituloAtividade: { fontFamily: fonts.bold, fontSize: 16, lineHeight: 21, color: colors.texto },
+  /** Linha de cima do card da atividade ("Foto obrigatória") e rótulo pequeno ("Sua resposta") */
+  sobretitulo: { fontFamily: fonts.semibold, fontSize: 13, lineHeight: 18, color: colors.textoSecundario },
 } satisfies Record<string, TextStyle>
 
 /** Espaçamento: 4, 8, 12, 16, 24, 32. Margem lateral das telas = lg; entre cartões = sm. */
@@ -141,6 +170,10 @@ export const radius = {
   /** Botão da caixa de ferramentas (fechada) e o painel que ele vira (aberta) */
   caixa: 14,
   caixaAberta: 16,
+  /** Card de atividade extra e a lista de ações do fim do Atendimento */
+  cartaoAtividade: 14,
+  /** Folha flutuante (com margem dos quatro lados, ex.: Registrar resposta) */
+  folhaFlutuante: 20,
 }
 
 export const borders = {
@@ -187,6 +220,18 @@ export const sizes = {
   linhaAcao: 56,
   /** Largura mínima de cada faixa de prêmio */
   faixaPremio: 64,
+  /** Círculo de cada passo na linha do tempo do Atendimento, a linha que liga um ao outro e o ✓ dentro dele */
+  pontoPasso: 28,
+  linhaPasso: 2,
+  iconePasso: 16,
+  /** Altura dos segmentos da barra de passos, no topo marinho do Atendimento */
+  segmentoPasso: 6,
+  /** Miniatura das fotos de um passo já feito: menor que a da lista, com o toque de 48 */
+  miniaturaPequena: 48,
+  /** Quadrado do X da folha flutuante (o toque continua com 48) */
+  botaoFechar: 40,
+  /** Altura de cada linha da lista de ações do fim do Atendimento */
+  linhaLista: 52,
 }
 
 /**
@@ -290,6 +335,31 @@ export const motion = {
     fadeSai: 150,
     /** Grade e ✕ do botão girando um para o outro (graus) */
     giro: 90,
+  },
+  /**
+   * Atendimento. Ao abrir: o conteúdo do topo em fade e os passos subindo um a um. Passo concluído: o ✓ toma o lugar do
+   * número (os tempos de `troca`), a linha até o próximo fica verde, o próximo abre em cartão subindo 8 dp, a lista
+   * fecha o espaço e o segmento da barra enche. Durações e atrasos em ms; subidas em dp.
+   */
+  atendimento: {
+    topo: 300,
+    passo: 380,
+    subidaPasso: 10,
+    /** Atraso do primeiro passo; os outros vêm um depois do outro */
+    atraso: 120,
+    intervalo: 40,
+    /** São no máximo 7 passos */
+    passos: 7,
+    /** Linha até o próximo passo ficando verde */
+    linha: 250,
+    /** Segmento da barra de passos enchendo */
+    segmento: 300,
+    /** A lista fechando (ou abrindo) o espaço quando um passo muda de tamanho */
+    lugar: 200,
+    /** Foto enviando: a miniatura da foto tirada fica a 60% até a do servidor chegar */
+    fotoEnviando: 0.6,
+    /** Check-in: depois de 1 s esperando o GPS, aparece a linha "Buscando localização precisa…" */
+    esperaGps: 1000,
   },
 } as const
 

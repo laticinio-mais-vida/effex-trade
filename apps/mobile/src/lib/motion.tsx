@@ -224,6 +224,12 @@ export const entradaCheckFeito: EntryExitAnimationFunction = () => {
  */
 export const transicaoLugar = LinearTransition.duration(tr.entra).easing(curvas.saida).reduceMotion(ReduceMotion.Never)
 
+/**
+ * Passos do Atendimento: quando um passo vira "feito" e o próximo abre em cartão, a lista fecha (ou abre) o espaço em
+ * vez de pular. Com movimento reduzido, a tela passa `undefined`.
+ */
+export const transicaoPasso = LinearTransition.duration(motion.atendimento.lugar).easing(curvas.movimento).reduceMotion(ReduceMotion.Never)
+
 // Cascata da primeira abertura (CSS animation do Reanimated: toca uma vez quando a peça monta). Os quadros-chave
 // ficam prontos aqui, um objeto por subida, para a animação não recomeçar quando a tela redesenha.
 const quadrosFade: CSSAnimationKeyframes = { from: { opacity: 0 }, to: { opacity: 1 } }

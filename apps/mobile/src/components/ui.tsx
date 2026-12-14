@@ -205,20 +205,43 @@ function normalizeVariant(variant: ButtonVariant) {
 
 /**
  * Rótulo do botão. Quando o texto muda (passo seguinte, "Enviando..."), o novo entra em fade por cima do antigo. Ao
- * abrir a tela e ao sumir o botão não anima.
+ * abrir a tela e ao sumir o botão não anima. Com ícone, o ícone troca junto com o texto.
  */
-function ButtonLabel({ title, color, hidden }: { title: string; color: string; hidden: boolean }) {
+function ButtonLabel({
+  title,
+  color,
+  hidden,
+  icone,
+  iconeDepois,
+}: {
+  title: string
+  color: string
+  hidden: boolean
+  icone?: keyof typeof Ionicons.glyphMap
+  iconeDepois?: boolean
+}) {
+  const marca = icone ? <Ionicons name={icone} size={sizes.iconeComTexto} color={color} /> : null
   return (
     <LayoutAnimationConfig skipEntering skipExiting>
-      <Animated.Text
-        key={title}
-        entering={entradaRotulo}
-        exiting={saidaRotulo}
-        style={[styles.buttonText, transicaoCorTexto, { color }, hidden && styles.hidden]}
-        numberOfLines={2}
-      >
-        {title}
-      </Animated.Text>
+      {icone ? (
+        <Animated.View key={title} entering={entradaRotulo} exiting={saidaRotulo} style={[styles.buttonLabelRow, hidden && styles.hidden]}>
+          {iconeDepois ? null : marca}
+          <Text style={[styles.buttonText, styles.buttonTextShrink, { color }]} numberOfLines={2}>
+            {title}
+          </Text>
+          {iconeDepois ? marca : null}
+        </Animated.View>
+      ) : (
+        <Animated.Text
+          key={title}
+          entering={entradaRotulo}
+          exiting={saidaRotulo}
+          style={[styles.buttonText, transicaoCorTexto, { color }, hidden && styles.hidden]}
+          numberOfLines={2}
+        >
+          {title}
+        </Animated.Text>
+      )}
     </LayoutAnimationConfig>
   )
 }
@@ -231,6 +254,8 @@ export function Button({
   disabled,
   missing,
   small,
+  icone,
+  iconeDepois,
   style,
 }: {
   title: string
@@ -242,6 +267,10 @@ export function Button({
   missing?: string | null
   /** Menos espaço nas laterais; a altura de toque continua 48 */
   small?: boolean
+  /** Ícone antes do rótulo (barra fixa do Atendimento) */
+  icone?: keyof typeof Ionicons.glyphMap
+  /** O ícone vai depois do rótulo (a seta → das atividades extras) */
+  iconeDepois?: boolean
   style?: StyleProp<ViewStyle>
 }) {
   const kind = normalizeVariant(variant)
@@ -265,7 +294,7 @@ export function Button({
       ]}
     >
       {/* Carregando: o texto fica invisível e o spinner por cima, para o botão não mudar de largura */}
-      <ButtonLabel title={title} color={fg} hidden={!!loading} />
+      <ButtonLabel title={title} color={fg} hidden={!!loading} icone={icone} iconeDepois={iconeDepois} />
       {loading ? (
         <View style={styles.buttonSpinner} pointerEvents="none">
           <ActivityIndicator color={fg} />
@@ -579,8 +608,26 @@ const molaSoltar = { ...motion.mola.soltar, reduceMotion: ReduceMotion.Never }
  * Arrastar o topo (alça e título) para baixo também fecha: um puxão rápido basta, mesmo curto. Solta antes, ela volta
  * ao lugar. A lista da folha não arrasta, para não brigar com a rolagem. Com movimento reduzido, só o fade.
  */
-export function Sheet({ visible, title, onClose, children }: { visible: boolean; title: string; onClose: () => void; children: ReactNode }) {
+export function Sheet({
+  visible,
+  title,
+  onClose,
+  flutuante,
+  children,
+}: {
+  visible: boolean
+  title: string
+  onClose: () => void
+  /**
+   * Folha flutuante (protótipo das atividades extras): solta das bordas, com os quatro cantos arredondados, título
+   * maior e o X no lugar do "Fechar". Abre, fecha e arrasta igual à outra.
+   */
+  flutuante?: boolean
+  children: ReactNode
+}) {
   const insets = useSafeAreaInsets()
+  // A flutuante fica acima da borda de baixo: para sair inteira da tela, desce também essa margem
+  const margemBaixo = flutuante ? insets.bottom + space.lg : 0
   const { height: screenHeight } = useWindowDimensions()
   const { reduzido } = useMovimento()
   const [mounted, setMounted] = useState(visible)
@@ -695,9 +742,12 @@ export function Sheet({ visible, title, onClose, children }: { visible: boolean;
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
           <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Fechar" />
           <Animated.View
-            style={[styles.sheet, { paddingBottom: insets.bottom + space.lg }, sheetStyle]}
+            style={[
+              flutuante ? [styles.sheetFlutuante, { marginBottom: margemBaixo }] : [styles.sheet, { paddingBottom: insets.bottom + space.lg }],
+              sheetStyle,
+            ]}
             onLayout={(e) => {
-              const h = e.nativeEvent.layout.height
+              const h = e.nativeEvent.layout.height + margemBaixo
               height.set(h)
               if (measured.current) return
               measured.current = true
@@ -706,16 +756,27 @@ export function Sheet({ visible, title, onClose, children }: { visible: boolean;
               enter()
             }}
           >
-            {/* Fundo que continua abaixo da folha: puxada para cima, não aparece um vão */}
-            <View style={[styles.sheetBelow, { height: screenHeight }]} />
+            {/* Fundo que continua abaixo da folha: puxada para cima, não aparece um vão (a flutuante não encosta na borda) */}
+            {flutuante ? null : <View style={[styles.sheetBelow, { height: screenHeight }]} />}
             <GestureDetector gesture={drag}>
-              <Animated.View style={styles.sheetTop}>
-                <View style={styles.sheetHandle} />
-                <View style={styles.sectionRow}>
-                  <Text style={[styles.sectionTitle, { flex: 1 }]}>{title}</Text>
-                  <TextAction title="Fechar" onPress={onClose} />
-                </View>
-              </Animated.View>
+              {flutuante ? (
+                <Animated.View style={styles.sheetTopoFlutuante}>
+                  <Text style={[type.tituloBloco, { flex: 1 }]}>{title}</Text>
+                  <Pressavel onPress={onClose} accessibilityRole="button" accessibilityLabel="Fechar" style={styles.sheetFecharToque}>
+                    <View style={styles.sheetFechar}>
+                      <Ionicons name="close" size={sizes.iconeComTexto} color={colors.marinho} />
+                    </View>
+                  </Pressavel>
+                </Animated.View>
+              ) : (
+                <Animated.View style={styles.sheetTop}>
+                  <View style={styles.sheetHandle} />
+                  <View style={styles.sectionRow}>
+                    <Text style={[styles.sectionTitle, { flex: 1 }]}>{title}</Text>
+                    <TextAction title="Fechar" onPress={onClose} />
+                  </View>
+                </Animated.View>
+              )}
             </GestureDetector>
             <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 520 }} contentContainerStyle={{ gap: space.sm, paddingTop: space.sm }}>
               <LayoutAnimationConfig skipEntering>{children}</LayoutAnimationConfig>
@@ -967,6 +1028,8 @@ export const styles = StyleSheet.create({
   buttonSmall: { paddingHorizontal: space.md },
   buttonDisabled: { backgroundColor: colors.desabilitadoFundo, borderColor: colors.desabilitadoFundo },
   buttonText: { ...type.botao, textAlign: 'center' },
+  buttonLabelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.sm },
+  buttonTextShrink: { flexShrink: 1 },
   buttonSpinner: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   textAction: { minHeight: sizes.toque, justifyContent: 'center', paddingHorizontal: space.xs },
   pair: { flexDirection: 'row', gap: space.sm },
@@ -1047,6 +1110,25 @@ export const styles = StyleSheet.create({
   // Área de arrastar: alça e título
   sheetTop: { paddingTop: space.sm },
   sheetHandle: { alignSelf: 'center', width: space.xxl, height: space.xs, borderRadius: space.xs / 2, backgroundColor: colors.bordaCampo },
+  sheetFlutuante: {
+    backgroundColor: colors.superficie,
+    borderRadius: radius.folhaFlutuante,
+    marginHorizontal: space.lg,
+    paddingHorizontal: space.lg,
+    paddingBottom: space.lg,
+    ...elevated,
+  },
+  // Título e X: o X tem 48 de toque, puxado para a borda para o quadrado alinhar com o conteúdo
+  sheetTopoFlutuante: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingTop: space.sm, marginRight: -space.xs },
+  sheetFecharToque: { width: sizes.toque, height: sizes.toque, alignItems: 'center', justifyContent: 'center' },
+  sheetFechar: {
+    width: sizes.botaoFechar,
+    height: sizes.botaoFechar,
+    borderRadius: radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.botaoFechar,
+  },
   option: {
     minHeight: sizes.toque,
     justifyContent: 'center',

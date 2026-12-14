@@ -25,7 +25,8 @@ export default function PromotorLayout() {
         screenOptions={{ ...stackOptions, animation }}
       >
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="visita/[id]" options={{ title: 'Atendimento' }} />
+        {/* Atendimento: sem cabeçalho, o voltar e o título ficam no topo marinho da própria tela */}
+        <Stack.Screen name="visita/[id]" options={{ title: 'Atendimento', headerShown: false }} />
         <Stack.Screen name="adicionar" options={{ title: 'Incluir cliente extra' }} />
         <Stack.Screen name="pedido" options={{ title: 'Pedir liberação' }} />
         <Stack.Screen name="ordem" options={{ title: 'Alterar ordem' }} />
