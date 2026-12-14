@@ -4,16 +4,15 @@ import * as ImagePicker from 'expo-image-picker'
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Alert, Keyboard, Linking, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Alert, Keyboard, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import Animated from 'react-native-reanimated'
-import { Badge, Banner, Button, Card, ErrorView, Field, LoadingView, Muted, Row, Screen, SectionTitle, Sheet, styles, TextAction } from '@/components/ui'
+import { Badge, Banner, Button, Card, ErrorView, Field, ListaAcoes, LoadingView, Muted, Row, Screen, SectionTitle, Sheet, styles, TextAction } from '@/components/ui'
 import {
   AvisoGps,
   BarraAtendimento,
   BarraPassos,
   CardAtividade,
   LinhaDoTempo,
-  ListaAcoes,
   Miniaturas,
   PassoLinha,
   TituloAtividades,
@@ -615,8 +614,9 @@ export default function VisitaScreen() {
 
   function editProducts(photo: Photo) {
     setViewing(null)
-    // Espera o visualizador fechar antes de abrir o seletor (dois modais ao mesmo tempo falham no iOS)
-    setTimeout(() => setEditingPhoto(photo), 350)
+    // No iOS, espera o visualizador fechar (dois modais ao mesmo tempo falham lá); no Android abre direto
+    if (Platform.OS === 'ios') setTimeout(() => setEditingPhoto(photo), at.trocaModalIos)
+    else setEditingPhoto(photo)
   }
 
   const inProgress = visit.status === 'EM_ATENDIMENTO'

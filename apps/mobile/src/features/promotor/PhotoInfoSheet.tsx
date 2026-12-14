@@ -1,8 +1,9 @@
+import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useState } from 'react'
-import { Pressable, Text, View } from 'react-native'
-import { Button, Field, Muted, Sheet, styles } from '@/components/ui'
-import { photoTypeLabels } from '@/lib/format'
-import { colors, space } from '@/lib/theme'
+import { StyleSheet, Text, View } from 'react-native'
+import { Button, CheckOption, Field, Pressavel, Sheet, styles } from '@/components/ui'
+import { formatTime, photoTypeLabels } from '@/lib/format'
+import { colors, motion, sizes, space, tabular, type } from '@/lib/theme'
 import type { PhotoType, VisitTask } from '@/lib/types'
 import { ProductChooser } from './ProductChooser'
 
@@ -32,9 +33,12 @@ function maskDate(text: string) {
   return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`
 }
 
-/** Informações pedidas antes de abrir a câmera (vencimento, atividade extra). */
+/**
+ * Informações pedidas antes de abrir a câmera (vencimento, atividade extra), numa folha flutuante. A atividade se
+ * escolhe na seleção padrão do app (caixa de marcar); o produto do vencimento, na lista do catálogo (ProductChooser).
+ */
 export function PhotoInfoSheet({
-  type,
+  type: tipo,
   tasks,
   onClose,
   onContinue,
@@ -55,12 +59,15 @@ export function PhotoInfoSheet({
   const [taskId, setTaskId] = useState<string | null>(null)
   // Câmera aberta: o botão mostra que está carregando e não abre outra
   const [busy, setBusy] = useState(false)
+  // O formulário continua na folha enquanto ela desce (quem abriu já limpou o tipo)
+  const [shown, setShown] = useState(tipo)
 
   // Limpa só ao abrir. O atendimento passa uma lista de atividades nova a cada vez que se redesenha (a cada 30 s, ao
   // abrir e fechar o teclado, ao recarregar o roteiro): com ela nas dependências, o formulário zerava enquanto o promotor
   // digitava, e a data de vencimento sumia
   useEffect(() => {
-    if (!type) return
+    if (!tipo) return
+    setShown(tipo)
     setProduct('')
     setProductCode(null)
     setChoosing(false)
@@ -70,16 +77,16 @@ export function PhotoInfoSheet({
     setTaskId(tasks.find((t) => !t.done)?.id ?? null)
     setBusy(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type])
+  }, [tipo])
 
-  if (!type) return null
+  if (!shown) return null
 
   // O que falta preencher aparece embaixo do botão: com ele cinza e sem explicação, parecia que a câmera não abria
   let missing: string | null = null
   let extra: PhotoExtra = {}
   const iso = parseBrDate(expiry)
   const dateComplete = FULL_DATE.test(expiry)
-  if (type === 'VENCIMENTO') {
+  if (shown === 'VENCIMENTO') {
     const qty = Number(quantity)
     if (product.trim().length < 2) missing = 'Escolha o produto.'
     else if (!dateComplete) missing = 'Digite a validade completa: dia, mês e ano (DD/MM/AAAA).'
@@ -89,7 +96,7 @@ export function PhotoInfoSheet({
       notes: notes.trim() || undefined,
       meta: { produto: product.trim(), ...(productCode ? { codigo: productCode } : {}), validade: iso, quantidade: qty },
     }
-  } else if (type === 'ATIVIDADE_EXTRA') {
+  } else if (shown === 'ATIVIDADE_EXTRA') {
     if (!taskId && notes.trim().length < 5) missing = 'Escolha a atividade ou descreva o que foi feito (mínimo 5 caracteres).'
     extra = { taskId: taskId ?? undefined, notes: notes.trim() || undefined }
   }
@@ -104,14 +111,24 @@ export function PhotoInfoSheet({
   }
 
   return (
-    <Sheet visible title={`Foto: ${photoTypeLabels[type]}`} onClose={onClose}>
-      {type === 'VENCIMENTO' ? (
-        <View style={{ gap: space.xs }}>
-          <Text style={styles.label}>Produto</Text>
-          <Pressable onPress={() => setChoosing(true)} style={[styles.input, { justifyContent: 'center' }]} accessibilityRole="button">
-            <Text style={product ? styles.text : [styles.text, { color: colors.bordaCampo }]}>{product || 'Toque para escolher o produto'}</Text>
-          </Pressable>
-          {product ? <Muted>{productCode ? `Código ${productCode} · toque para trocar` : 'Nome digitado (fora da lista) · toque para trocar'}</Muted> : null}
+    <Sheet visible={!!tipo} title={`Foto: ${photoTypeLabels[shown]}`} onClose={onClose} flutuante>
+      {shown === 'VENCIMENTO' ? (
+        <View style={estilos.grupo}>
+          <Text style={type.rotulo}>Produto</Text>
+          {/* Parece um campo, mas abre a lista do catálogo (a seta para baixo diz isso) */}
+          <Pressavel
+            onPress={() => setChoosing(true)}
+            accessibilityRole="button"
+            accessibilityLabel={product ? `Produto: ${product}. Trocar` : 'Escolher o produto'}
+            escala={motion.escala.cartao}
+            style={[styles.input, estilos.escolha]}
+          >
+            <Text style={[type.texto, estilos.encolhe, !product && { color: colors.bordaCampo }]}>{product || 'Toque para escolher o produto'}</Text>
+            <Ionicons name="chevron-down" size={sizes.iconeComTexto} color={colors.textoSecundario} />
+          </Pressavel>
+          {product ? (
+            <Text style={[type.secundario, tabular]}>{productCode ? `Código ${productCode} · toque para trocar` : 'Nome digitado (fora da lista) · toque para trocar'}</Text>
+          ) : null}
           <ProductChooser
             visible={choosing}
             title="Produto com vencimento"
@@ -130,7 +147,7 @@ export function PhotoInfoSheet({
           />
         </View>
       ) : null}
-      {type === 'VENCIMENTO' ? (
+      {shown === 'VENCIMENTO' ? (
         <>
           <Field
             label="Validade"
@@ -145,31 +162,40 @@ export function PhotoInfoSheet({
           <Field label="Quantidade" value={quantity} onChangeText={(t) => setQuantity(t.replace(/\D/g, ''))} placeholder="Unidades" keyboardType="number-pad" />
         </>
       ) : null}
-      {type === 'ATIVIDADE_EXTRA' ? (
-        <>
-          <Text style={styles.label}>Qual atividade?</Text>
-          {tasks.map((t) => (
-            <Pressable key={t.id} onPress={() => setTaskId(t.id)} style={[styles.option, taskId === t.id && styles.optionActive]}>
-              <Text style={styles.optionText}>
-                {t.done ? '✓ ' : ''}
-                {t.title}
-              </Text>
-              {t.description ? <Muted>{t.description}</Muted> : null}
-            </Pressable>
-          ))}
-          <Pressable onPress={() => setTaskId(null)} style={[styles.option, taskId === null && styles.optionActive]}>
-            <Text style={styles.optionText}>Outra atividade (descrever)</Text>
-          </Pressable>
-        </>
+      {shown === 'ATIVIDADE_EXTRA' ? (
+        <View style={estilos.grupo} accessibilityRole="radiogroup">
+          <Text style={type.rotulo}>Qual atividade?</Text>
+          <View style={estilos.opcoes}>
+            {tasks.map((t) => (
+              <CheckOption
+                key={t.id}
+                label={t.title}
+                // Já feita: o mesmo status do card ("Concluída às 10:42"), antes da descrição
+                detail={[t.done ? (t.completedAt ? `Concluída às ${formatTime(t.completedAt)}` : 'Concluída') : null, t.description].filter(Boolean).join(' · ') || undefined}
+                checked={taskId === t.id}
+                onPress={() => setTaskId(t.id)}
+              />
+            ))}
+            <CheckOption label="Outra atividade (descrever)" checked={taskId === null} onPress={() => setTaskId(null)} />
+          </View>
+        </View>
       ) : null}
       <Field
-        label={type === 'ATIVIDADE_EXTRA' && !taskId ? 'Descrição da atividade' : 'Observação'}
+        label={shown === 'ATIVIDADE_EXTRA' && !taskId ? 'Descrição da atividade' : 'Observação'}
         value={notes}
         onChangeText={setNotes}
         multiline
-        placeholder={type === 'ATIVIDADE_EXTRA' && !taskId ? 'O que foi feito? (mínimo 5 caracteres)' : 'Opcional'}
+        placeholder={shown === 'ATIVIDADE_EXTRA' && !taskId ? 'O que foi feito? (mínimo 5 caracteres)' : 'Opcional'}
       />
-      <Button title="Abrir câmera" disabled={!!missing} missing={missing} loading={busy} onPress={() => void openCamera()} />
+      <Button title="Abrir câmera" icone="camera-outline" disabled={!!missing} missing={missing} loading={busy} onPress={() => void openCamera()} />
     </Sheet>
   )
 }
+
+const estilos = StyleSheet.create({
+  grupo: { gap: space.xs },
+  opcoes: { gap: space.sm },
+  // O campo de escolher: o texto à esquerda e a seta à direita
+  escolha: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm },
+  encolhe: { flexShrink: 1 },
+})

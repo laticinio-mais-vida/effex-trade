@@ -1,21 +1,16 @@
-import { Pressable, Text, View } from 'react-native'
-import { styles } from '@/components/ui'
+import { View } from 'react-native'
+import { CheckOption } from '@/components/ui'
 import { space } from '@/lib/theme'
 
-/** Motivos de justificativa para escolher um (encerrar o roteiro e justificar dias anteriores). */
+/**
+ * Motivos de justificativa para escolher um (encerrar o roteiro e justificar dias anteriores): um embaixo do outro, na
+ * seleção padrão do app (caixa de marcar; o escolhido ganha a borda marinho).
+ */
 export function ReasonOptions({ reasons, value, onChange }: { reasons: { id: string; label: string }[]; value: string | null; onChange: (id: string) => void }) {
   return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.xs }}>
+    <View accessibilityRole="radiogroup" style={{ gap: space.sm }}>
       {reasons.map((r) => (
-        <Pressable
-          key={r.id}
-          accessibilityRole="radio"
-          accessibilityState={{ selected: value === r.id }}
-          onPress={() => onChange(r.id)}
-          style={[styles.option, value === r.id && styles.optionActive]}
-        >
-          <Text style={styles.optionText}>{r.label}</Text>
-        </Pressable>
+        <CheckOption key={r.id} radio label={r.label} checked={value === r.id} onPress={() => onChange(r.id)} />
       ))}
     </View>
   )

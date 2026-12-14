@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, FlatList, Modal, Pressable, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, FlatList, Modal, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Banner, Button, Muted, styles, TextAction } from '@/components/ui'
+import { Banner, BotaoTopo, Button, Field, Pressavel, TopoTela } from '@/components/ui'
 import { api, errorMessage } from '@/lib/api'
-import { colors, space } from '@/lib/theme'
+import { useMovimento } from '@/lib/motion'
+import { borders, colors, motion, radius, sizes, space, tabular, type } from '@/lib/theme'
 import type { ProductOption } from '@/lib/types'
 
 /**
@@ -11,6 +12,9 @@ import type { ProductOption } from '@/lib/types'
  * sido comprado há mais de 2 meses. Tela cheia com a busca no alto, como a dos produtos da foto de depois: no Android o
  * teclado cobre a parte de baixo das janelas, e numa folha inferior as opções ficariam atrás dele. Sem resultado na busca,
  * o promotor pode seguir com o nome que digitou.
+ *
+ * Visual: o topo marinho com o X, a busca no campo padrão e os produtos numa caixa branca, um por linha, com a linha fina
+ * entre eles. A lista é virtualizada: as linhas não têm entrada animada.
  */
 export function ProductChooser({
   visible,
@@ -28,6 +32,7 @@ export function ProductChooser({
   onClose: () => void
 }) {
   const insets = useSafeAreaInsets()
+  const { reduzido } = useMovimento()
   const [search, setSearch] = useState('')
   const [debounced, setDebounced] = useState('')
   const [items, setItems] = useState<ProductOption[]>([])
@@ -64,50 +69,71 @@ export function ProductChooser({
   }, [visible, debounced])
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: colors.fundo, paddingTop: insets.top }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: space.lg, paddingBottom: space.sm }}>
-          <Text style={styles.sectionTitle}>{title}</Text>
-          <TextAction title="Cancelar" onPress={onClose} />
-        </View>
-        <View style={{ paddingHorizontal: space.lg, gap: space.sm }}>
-          <Muted>{hint}</Muted>
-          <TextInput
-            value={search}
-            onChangeText={setSearch}
-            placeholder="Buscar produto por nome ou código"
-            placeholderTextColor={colors.bordaCampo}
-            style={styles.input}
-            autoCorrect={false}
-          />
+    // Com movimento reduzido, a tela aparece em fade em vez de subir
+    <Modal visible={visible} animationType={reduzido ? 'fade' : 'slide'} onRequestClose={onClose}>
+      <View style={estilos.tela}>
+        <TopoTela titulo={title} direita={<BotaoTopo icone="close" rotulo="Cancelar" onPress={onClose} />} />
+        <View style={estilos.busca}>
+          <Text style={type.secundario}>{hint}</Text>
+          <Field value={search} onChangeText={setSearch} placeholder="Buscar produto por nome ou código" autoCorrect={false} accessibilityLabel="Buscar produto" />
           {error ? <Banner tone="danger" text={error} /> : null}
         </View>
         <FlatList
           data={items}
           keyExtractor={(p) => p.id}
-          contentContainerStyle={{ padding: space.lg, paddingBottom: insets.bottom + space.lg, gap: space.sm }}
+          contentContainerStyle={[estilos.lista, { paddingBottom: insets.bottom + space.lg }]}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           ListEmptyComponent={
             loading ? (
-              <ActivityIndicator color={colors.marinho} style={{ marginTop: space.xl }} />
+              <ActivityIndicator color={colors.marinho} style={estilos.carregando} />
             ) : error ? undefined : debounced ? (
-              <View style={{ gap: space.md, marginTop: space.lg }}>
-                <Muted style={{ textAlign: 'center' }}>Nenhum produto encontrado para "{debounced}". Tente outra parte do nome ou o código.</Muted>
-                <Button title={`Usar "${debounced}" mesmo assim`} variant="secondary" onPress={() => onFreeText(debounced)} />
+              <View style={estilos.vazio}>
+                <Text style={[type.secundario, estilos.centro]}>Nenhum produto encontrado para "{debounced}". Tente outra parte do nome ou o código.</Text>
+                <Button title={`Usar "${debounced}" mesmo assim`} onPress={() => onFreeText(debounced)} />
               </View>
             ) : (
               <Banner tone="warning" text="Nenhum produto cadastrado. Avise o supervisor: os produtos chegam do ERP, com a sincronização dos clientes." />
             )
           }
-          renderItem={({ item }) => (
-            <Pressable onPress={() => onPick(item)} style={styles.option} accessibilityRole="button">
-              <Text style={styles.optionText}>{item.name}</Text>
-              <Muted>{item.code}</Muted>
-            </Pressable>
+          renderItem={({ item, index }) => (
+            <Pressavel
+              onPress={() => onPick(item)}
+              accessibilityRole="button"
+              escala={motion.escala.cartao}
+              style={[estilos.linha, index === 0 && estilos.primeira, index === items.length - 1 && estilos.ultima]}
+            >
+              <Text style={type.textoForte}>{item.name}</Text>
+              <Text style={[type.secundario, tabular]}>{item.code}</Text>
+            </Pressavel>
           )}
         />
       </View>
     </Modal>
   )
 }
+
+const estilos = StyleSheet.create({
+  tela: { flex: 1, backgroundColor: colors.fundo },
+  busca: { paddingHorizontal: space.lg, paddingTop: space.lg, gap: space.sm },
+  lista: { padding: space.lg },
+  carregando: { marginTop: space.xl },
+  vazio: { gap: space.md, marginTop: space.lg },
+  centro: { textAlign: 'center' },
+  // Linhas que formam uma caixa branca só: cada uma tem as laterais e a linha fina de cima; a primeira arredonda os
+  // cantos de cima e a última fecha a caixa embaixo
+  linha: {
+    minHeight: sizes.linhaLista,
+    justifyContent: 'center',
+    gap: space.xs / 2,
+    paddingHorizontal: space.md + space.xs / 2,
+    paddingVertical: space.sm,
+    backgroundColor: colors.superficie,
+    borderColor: colors.divisoria,
+    borderTopWidth: borders.fina,
+    borderLeftWidth: borders.fina,
+    borderRightWidth: borders.fina,
+  },
+  primeira: { borderTopLeftRadius: radius.cartaoAtividade, borderTopRightRadius: radius.cartaoAtividade },
+  ultima: { borderBottomWidth: borders.fina, borderBottomLeftRadius: radius.cartaoAtividade, borderBottomRightRadius: radius.cartaoAtividade },
+})

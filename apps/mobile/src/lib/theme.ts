@@ -88,6 +88,31 @@ export const colors = {
   listaAcoes: '#FCF8ED',
   /** Botão de fechar (X) da folha flutuante */
   botaoFechar: '#F1EADD',
+  /** Aviso (faixa de atenção, "Pendente" dos cards): o mesmo âmbar das atividades extras */
+  aviso: '#8F5106',
+  avisoSuave: '#FDF1D3',
+}
+
+/**
+ * Quadrado do ícone dos cards (atividade, pedido, justificativa, foto): fundo claro e ícone no tom. Azul: foto e coisas
+ * neutras de trabalho; verde: resposta ou feito; âmbar: espera; vermelho: problema.
+ */
+export type TomIcone = 'azul' | 'verde' | 'ambar' | 'vermelho' | 'neutro'
+export const tonsIcone: Record<TomIcone, { fundo: string; cor: string }> = {
+  azul: { fundo: colors.atividade.fotoFundo, cor: colors.atividade.fotoIcone },
+  verde: { fundo: colors.atividade.respostaFundo, cor: colors.atividade.respostaIcone },
+  ambar: { fundo: colors.avisoSuave, cor: colors.aviso },
+  vermelho: { fundo: colors.naoFeitoSuave, cor: colors.naoFeito },
+  neutro: { fundo: colors.neutroSuave, cor: colors.neutro },
+}
+
+/** Status no rodapé dos cards: pendente em âmbar, feito em verde (com ✓), problema em vermelho, o resto em cinza. */
+export type TomStatus = 'pendente' | 'feito' | 'naoFeito' | 'neutro'
+export const coresStatus: Record<TomStatus, string> = {
+  pendente: colors.aviso,
+  feito: colors.feito,
+  naoFeito: colors.naoFeito,
+  neutro: colors.textoSecundario,
 }
 
 /** Tons de status: cada um com a cor forte (texto, borda) e a suave (fundo). */
@@ -281,8 +306,13 @@ export const motion = {
     /** Elemento que aparece: nunca de 0 */
     entrada: 0.9,
   },
-  /** Quanto um aviso desliza ao entrar (dp) */
-  deslocamento: { entrada: 8 },
+  /**
+   * Quanto desliza ao entrar (dp): o aviso, de cima; a etapa nova de um fluxo, do lado (da direita ao avançar, da
+   * esquerda ao voltar); a barra de decisão, de baixo.
+   */
+  deslocamento: { entrada: 8, etapa: 24, barra: 16 },
+  /** O que está esperando a resposta da API (lista buscando, foto enviando) fica esmaecido */
+  opacidadeOcupado: 0.6,
   /**
    * Primeira abertura do Meu dia na sessão do app (uma vez só; voltar para a aba não repete, e nada segura o toque).
    * Durações e atrasos em ms; subidas em dp.
@@ -360,6 +390,8 @@ export const motion = {
     fotoEnviando: 0.6,
     /** Check-in: depois de 1 s esperando o GPS, aparece a linha "Buscando localização precisa…" */
     esperaGps: 1000,
+    /** iOS: espera o visualizador de foto fechar antes de abrir a escolha de produtos (dois modais juntos falham lá) */
+    trocaModalIos: 350,
   },
 } as const
 

@@ -1,5 +1,7 @@
 import { DefaultTheme, type Theme } from 'expo-router'
+import type { ReactNode } from 'react'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { TopoTela } from '@/components/ui'
 import { useMovimento } from '@/lib/motion'
 import { borders, colors, fonts, space, type } from '@/lib/theme'
 
@@ -23,11 +25,34 @@ export const navigationTheme: Theme = {
   },
 }
 
-/** Cabeçalho: título da tela em Bold itálico 22, sem sombra. */
+/** O que o cabeçalho lê das opções da tela (pilha ou aba). */
+type PropsCabecalho = {
+  options: { title?: string; headerTitle?: unknown; headerRight?: (props: { tintColor?: string; canGoBack: boolean }) => ReactNode }
+  route: { name: string }
+  navigation: { goBack: () => void }
+  back?: unknown
+}
+
+/**
+ * Cabeçalho de todas as pilhas e abas: o topo marinho (TopoTela), com o voltar quando há para onde voltar, o título
+ * em branco e o botão da direita da tela (headerRight). O Meu dia e o Atendimento desenham o próprio topo.
+ */
+function cabecalho({ options, route, navigation, back }: PropsCabecalho) {
+  const titulo = typeof options.headerTitle === 'string' ? options.headerTitle : (options.title ?? route.name)
+  return (
+    <TopoTela
+      titulo={titulo}
+      onVoltar={back ? () => navigation.goBack() : undefined}
+      direita={options.headerRight?.({ tintColor: colors.branco, canGoBack: !!back })}
+    />
+  )
+}
+
+/** Cabeçalho: o topo marinho com o título da tela em Bold itálico 22 branco. */
 export const headerOptions = {
-  headerStyle: { backgroundColor: colors.superficie },
-  headerTintColor: colors.marinho,
-  headerTitleStyle: { fontFamily: type.titulo.fontFamily, fontSize: type.titulo.fontSize, color: colors.texto },
+  header: cabecalho,
+  headerTintColor: colors.branco,
+  headerTitleStyle: { fontFamily: type.titulo.fontFamily, fontSize: type.titulo.fontSize, color: colors.branco },
   headerShadowVisible: false,
 } as const
 

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Alert, Linking, Text, Vibration } from 'react-native'
-import { Badge, Button, Card, Muted, Row, styles } from '@/components/ui'
+import { Alert, Linking, StyleSheet, Vibration, View } from 'react-native'
+import type { CSSAnimationProperties } from 'react-native-reanimated'
+import { Button, CartaoItem, LinkAcao } from '@/components/ui'
 import { api } from '@/lib/api'
 import { formatMinutes, formatTime, minutesSince } from '@/lib/format'
-import { borders, colors, type } from '@/lib/theme'
+import { space } from '@/lib/theme'
 import type { SupervisorAlert } from '@/lib/types'
 
 /** Alertas já avisados nesta sessão do app (não repete o aviso do mesmo alerta). */
@@ -31,9 +32,16 @@ export function useMinuteTick() {
   }, [])
 }
 
-export function AlertCard({ alert, onAcknowledged }: { alert: SupervisorAlert; onAcknowledged: () => void }) {
+/**
+ * Alerta de almoço acima do limite, no card padrão: ícone em vermelho enquanto o promotor ainda está no almoço e em
+ * âmbar depois que ele voltou (falta só o "ciente"). A duração ao vivo fica na linha de cima, que muda a cada minuto
+ * sem animar; o status do rodapé só muda quando ele volta. "Ciente" é a ação do card; "Ligar", o link ao lado.
+ */
+export function AlertCard({ alert, onAcknowledged, entrada }: { alert: SupervisorAlert; onAcknowledged: () => void; entrada?: CSSAnimationProperties | null }) {
   const [busy, setBusy] = useState(false)
   const ongoing = !alert.resolvedAt && !alert.lunchEndedAt
+  const noAlmoco = ongoing && !!alert.lunchStartedAt
+  const telefone = alert.promotor.phone
 
   async function acknowledge() {
     setBusy(true)
@@ -48,25 +56,29 @@ export function AlertCard({ alert, onAcknowledged }: { alert: SupervisorAlert; o
   }
 
   return (
-    <Card style={ongoing ? { borderColor: colors.naoFeito, borderWidth: borders.campo } : undefined}>
-      <Row style={{ justifyContent: 'space-between' }}>
-        <Text style={[styles.sectionTitle, { flex: 1 }]}>{alert.promotor.name}</Text>
-        <Badge label="Almoço acima do limite" tone="naoFeito" />
-      </Row>
-      <Text style={styles.text}>{alert.message}</Text>
-      {ongoing && alert.lunchStartedAt ? (
-        <Text style={[type.textoForte, { color: colors.naoFeito }]}>
-          Em almoço há {formatMinutes(minutesSince(alert.lunchStartedAt))} (desde {formatTime(alert.lunchStartedAt)})
-        </Text>
-      ) : (
-        <Muted>Voltou às {formatTime(alert.lunchEndedAt ?? alert.resolvedAt)}.</Muted>
-      )}
-      <Row>
-        {alert.promotor.phone ? (
-          <Button title="Ligar" variant="secondary" small onPress={() => void Linking.openURL(`tel:${alert.promotor.phone!.replace(/[^\d+]/g, '')}`)} style={{ flex: 1 }} />
-        ) : null}
-        <Button title="Ciente" small onPress={acknowledge} loading={busy} style={{ flex: 1 }} />
-      </Row>
-    </Card>
+    <CartaoItem
+      entrada={entrada}
+      icone="restaurant-outline"
+      tomIcone={ongoing ? 'vermelho' : 'ambar'}
+      sobre={noAlmoco ? `Almoço acima do limite · há ${formatMinutes(minutesSince(alert.lunchStartedAt))}` : 'Almoço acima do limite'}
+      titulo={alert.promotor.name}
+      descricao={alert.message}
+      status={
+        noAlmoco
+          ? { texto: `Em almoço desde ${formatTime(alert.lunchStartedAt)}`, tom: 'naoFeito' }
+          : { texto: `Voltou às ${formatTime(alert.lunchEndedAt ?? alert.resolvedAt)}`, tom: 'neutro' }
+      }
+      acao={
+        <View style={estilos.acoes}>
+          {telefone ? <LinkAcao titulo="Ligar" onPress={() => void Linking.openURL(`tel:${telefone.replace(/[^\d+]/g, '')}`)} /> : null}
+          <Button title="Ciente" small onPress={acknowledge} loading={busy} />
+        </View>
+      }
+    />
   )
 }
+
+const estilos = StyleSheet.create({
+  // Sempre à direita do rodapé, mesmo quando desce para a linha de baixo (letra grande)
+  acoes: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginLeft: 'auto' },
+})

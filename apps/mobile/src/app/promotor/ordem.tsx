@@ -1,14 +1,17 @@
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useMemo, useState } from 'react'
 import { Alert } from 'react-native'
-import { Banner, Button, EmptyState, Field, Muted, Screen } from '@/components/ui'
+import { Banner, BarraFixa, Button, CabecalhoSecao, EmptyState, Field, Screen } from '@/components/ui'
 import { useDay } from '@/features/promotor/DayContext'
 import { ReorderList } from '@/features/ReorderList'
 import { api, errorMessage } from '@/lib/api'
 import { placeOf } from '@/lib/format'
 import { getQuickLocation } from '@/lib/location'
 
-/** Pedido de alteração da ordem dos clientes pendentes (ex.: antecipar um cliente). */
+/**
+ * Pedido de alteração da ordem dos clientes pendentes (ex.: antecipar um cliente). As setas trocam dois clientes de
+ * lugar (os cartões deslizam, ver ReorderList); o envio fica na barra fixa de baixo.
+ */
 export default function AlterarOrdem() {
   const { first } = useLocalSearchParams<{ first?: string }>()
   const router = useRouter()
@@ -20,7 +23,7 @@ export default function AlterarOrdem() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  if (pending.length < 2) return <EmptyState title="Nada para reordenar" text="É preciso ter ao menos dois clientes pendentes." />
+  if (pending.length < 2) return <EmptyState icone="swap-vertical" title="Nada para reordenar" text="É preciso ter ao menos dois clientes pendentes." />
 
   const changed = order.some((id, i) => id !== original[i])
 
@@ -42,17 +45,29 @@ export default function AlterarOrdem() {
   }
 
   return (
-    <Screen>
-      <Muted>Use as setas para propor a nova sequência dos clientes ainda não atendidos. A mudança só vale depois da aprovação do supervisor.</Muted>
+    <Screen
+      footer={
+        <BarraFixa>
+          <Button
+            title="Enviar pedido ao supervisor"
+            icone="paper-plane-outline"
+            onPress={submit}
+            loading={busy}
+            disabled={!changed || reason.trim().length < 3}
+          />
+        </BarraFixa>
+      }
+    >
+      <CabecalhoSecao semLinha titulo="Próximas visitas" contador={String(pending.length)} />
       <ReorderList
         items={pending.map((v) => ({ id: v.id, title: v.client.name, subtitle: placeOf(v.client) }))}
         order={order}
         original={original}
         onChange={setOrder}
       />
-      <Field label="Motivo" value={reason} onChangeText={setReason} multiline placeholder="Ex.: cliente só recebe até as 10h" />
+      <CabecalhoSecao titulo="Motivo" />
+      <Field accessibilityLabel="Motivo" value={reason} onChangeText={setReason} multiline placeholder="Ex.: cliente só recebe até as 10h" />
       {error ? <Banner tone="danger" text={error} /> : null}
-      <Button title="Enviar pedido ao supervisor" onPress={submit} loading={busy} disabled={!changed || reason.trim().length < 3} />
     </Screen>
   )
 }

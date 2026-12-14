@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router'
 import { Alert } from 'react-native'
-import { Muted, Screen } from '@/components/ui'
+import { Banner, Muted, Screen } from '@/components/ui'
 import { ClientSearch } from '@/features/ClientSearch'
 import { dayClosed, useDay } from '@/features/promotor/DayContext'
 import { api, ApiError, errorMessage } from '@/lib/api'
@@ -11,6 +11,10 @@ function blockingVisit(visits: Visit[], clientId: string) {
   return visits.find((v) => v.client.id === clientId && (v.status === 'PENDENTE' || v.status === 'EM_ATENDIMENTO' || v.status === 'CONCLUIDA'))
 }
 
+/**
+ * Incluir cliente extra: a busca e a lista de clientes. Escolher um cliente confirma num alerta (ou leva direto ao
+ * cliente que já está no dia); com o roteiro encerrado, escolher reabre o roteiro.
+ */
 export default function AdicionarCliente() {
   const router = useRouter()
   const { day, reload } = useDay()
@@ -73,15 +77,11 @@ export default function AdicionarCliente() {
 
   return (
     <Screen>
-      {closed ? (
-        <Muted>
-          Seu roteiro de hoje está encerrado. Escolher um cliente reabre o roteiro: um cliente novo entra como extra; um cliente que já está no seu dia (atendido ou
-          não) volta a poder ser atendido.
-        </Muted>
-      ) : null}
+      {/* Roteiro encerrado: o aviso curto; o que acontece com cada cliente vem na confirmação, ao escolher */}
+      {closed ? <Banner tone="warning" text="Seu roteiro de hoje está encerrado. Escolher um cliente reabre o roteiro." /> : null}
       <Muted>
         Clientes extras entram no fim da lista e podem ser atendidos a qualquer momento
-        {day ? ` (limite de ${day.rules.maxExtraVisitsPerDay} por dia)` : ''}. Para voltar a um cliente já atendido hoje, toque nele e reabra o atendimento.
+        {day ? ` (limite de ${day.rules.maxExtraVisitsPerDay} por dia)` : ''}.
       </Muted>
       <ClientSearch
         fetcher={(search) => api<Client[]>(`/promotor/clients${search ? `?search=${encodeURIComponent(search)}` : ''}`)}

@@ -1,6 +1,6 @@
 import * as Battery from 'expo-battery'
 import * as Haptics from 'expo-haptics'
-import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Platform } from 'react-native'
 import {
   cubicBezier,
@@ -173,6 +173,46 @@ export const entradaTroca: EntryExitAnimationFunction = () => {
   return { initialValues: { opacity: 0 }, animations: { opacity: withDelay(tr.sai, withTiming(1, tempo(tr.entra)), ReduceMotion.Never) } }
 }
 
+/** Etapa seguinte de um fluxo (bloqueio de justificativas): vem 24 dp da direita, com fade, em 200 ms. */
+export const entradaPelaDireita: EntryExitAnimationFunction = () => {
+  'worklet'
+  const cfg = tempo(motion.duracao.padrao)
+  return {
+    initialValues: { opacity: 0, transform: [{ translateX: motion.deslocamento.etapa }] },
+    animations: { opacity: withTiming(1, cfg), transform: [{ translateX: withTiming(0, cfg) }] },
+  }
+}
+
+/** Etapa anterior voltando: vem 24 dp da esquerda, com fade, em 200 ms. */
+export const entradaPelaEsquerda: EntryExitAnimationFunction = () => {
+  'worklet'
+  const cfg = tempo(motion.duracao.padrao)
+  return {
+    initialValues: { opacity: 0, transform: [{ translateX: -motion.deslocamento.etapa }] },
+    animations: { opacity: withTiming(1, cfg), transform: [{ translateX: withTiming(0, cfg) }] },
+  }
+}
+
+/** Barra de decisão que aparece (uma seleção começou): sobe 16 dp com fade em 200 ms. */
+export const entradaBarra: EntryExitAnimationFunction = () => {
+  'worklet'
+  const cfg = tempo(motion.duracao.padrao)
+  return {
+    initialValues: { opacity: 0, transform: [{ translateY: motion.deslocamento.barra }] },
+    animations: { opacity: withTiming(1, cfg), transform: [{ translateY: withTiming(0, cfg) }] },
+  }
+}
+
+/** Barra de decisão saindo (a seleção acabou): desce 16 dp com fade em 150 ms. */
+export const saidaBarra: EntryExitAnimationFunction = () => {
+  'worklet'
+  const cfg = tempo(motion.duracao.saida)
+  return {
+    initialValues: { opacity: 1, transform: [{ translateY: 0 }] },
+    animations: { opacity: withTiming(0, cfg), transform: [{ translateY: withTiming(motion.deslocamento.barra, cfg) }] },
+  }
+}
+
 /** Conteúdo novo do "Agora": entra subindo 8 dp. */
 export const entradaTrocaSubindo: EntryExitAnimationFunction = () => {
   'worklet'
@@ -229,6 +269,26 @@ export const transicaoLugar = LinearTransition.duration(tr.entra).easing(curvas.
  * vez de pular. Com movimento reduzido, a tela passa `undefined`.
  */
 export const transicaoPasso = LinearTransition.duration(motion.atendimento.lugar).easing(curvas.movimento).reduceMotion(ReduceMotion.Never)
+
+/**
+ * Cascata das listas das outras telas: na primeira vez que a tela abre na sessão do app, as primeiras linhas sobem uma
+ * a uma (a mesma do Meu dia: 380 ms, 12 dp, 40 ms entre elas, só as 8 primeiras). Voltar para a tela, atualizar ou
+ * trocar de seletor não repete. `chave`: o nome da tela; `pronto`: os dados chegaram.
+ */
+const cascatasTocadas = new Set<string>()
+export function useCascataLista(chave: string, pronto: boolean) {
+  const { reduzido } = useMovimento()
+  const cz = motion.cascata
+  const [ativa, setAtiva] = useState(() => !cascatasTocadas.has(chave))
+  useEffect(() => {
+    if (!pronto || !ativa) return
+    cascatasTocadas.add(chave)
+    const fim = setTimeout(() => setAtiva(false), cz.atraso + cz.tetoIntervalo + cz.linha + 200)
+    return () => clearTimeout(fim)
+  }, [chave, pronto, ativa, cz])
+  return (i: number): CSSAnimationProperties | null =>
+    ativa && pronto && i < cz.linhas ? cascata(cz.atraso + Math.min(i * cz.intervalo, cz.tetoIntervalo), cz.linha, cz.subidaLinha, reduzido) : null
+}
 
 // Cascata da primeira abertura (CSS animation do Reanimated: toca uma vez quando a peça monta). Os quadros-chave
 // ficam prontos aqui, um objeto por subida, para a animação não recomeçar quando a tela redesenha.

@@ -3,6 +3,7 @@ import { Image } from 'expo-image'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -24,6 +25,7 @@ import {
 import { GestureDetector, GestureHandlerRootView, usePanGesture } from 'react-native-gesture-handler'
 import Animated, {
   cancelAnimation,
+  type CSSAnimationProperties,
   type CSSTransitionProperties,
   Extrapolation,
   interpolate,
@@ -48,15 +50,34 @@ import {
   entradaFade,
   entradaRotulo,
   entradaSurgir,
+  entradaTroca,
   projetar,
   saidaAvisoRapido,
   saidaFade,
   saidaRotulo,
+  saidaTroca,
   sentir,
   tempo,
+  transicaoPasso,
   useMovimento,
 } from '@/lib/motion'
-import { borders, colors, elevated, motion, radius, sizes, space, tabular, tones, type, type Tone } from '@/lib/theme'
+import {
+  borders,
+  colors,
+  coresStatus,
+  elevated,
+  motion,
+  radius,
+  sizes,
+  space,
+  tabular,
+  tones,
+  tonsIcone,
+  type,
+  type Tone,
+  type TomIcone,
+  type TomStatus,
+} from '@/lib/theme'
 
 // Componentes da base comum (briefing, seção 6). As telas montam com eles; cor, fonte, medida e movimento vêm de
 // @/lib/theme (o movimento, também de @/lib/motion).
@@ -82,6 +103,9 @@ const transicaoCor: Transicao = {
 }
 const transicaoCorTexto: CSSTransitionProperties<TextStyle> = { transitionProperty: 'color', transitionDuration: motion.duracao.rapida, transitionTimingFunction: 'ease' }
 const transicaoCaixa: Transicao = { ...transicaoCor, transitionDuration: motion.duracao.toque }
+// Card padrão: a altura acompanha a troca de conteúdo (a mesma dos passos) e a borda fica vermelha em 200 ms
+const transicaoItem = transicaoPasso
+const transicaoBordaItem: Transicao = { transitionProperty: 'borderColor', transitionDuration: motion.duracao.padrao, transitionTimingFunction: 'ease' }
 const transicaoSeletor: Transicao = {
   transitionProperty: 'transform',
   transitionDuration: motion.duracao.padrao,
@@ -552,29 +576,295 @@ export function ErrorView({ message, onRetry }: { message: string; onRetry?: () 
  * vermelho, info = cinza com barra marinho, warning = cinza com barra vermelha. Quando surge com a tela já aberta,
  * desce 8 dp com fade.
  */
+/**
+ * Aviso dentro da tela: fundo suave no tom, o ícone do tom e o texto. Sem a barra lateral (pedido do usuário: "cara de
+ * IA"). Entra descendo 8 dp quando surge depois de a tela abrir.
+ */
 export function Banner({ text, tone = 'info' }: { text: string; tone?: 'info' | 'warning' | 'danger' | 'success' }) {
   const { reduzido } = useMovimento()
   const map = {
-    info: [colors.marinho, colors.neutroSuave],
-    warning: [colors.naoFeito, colors.neutroSuave],
-    danger: [colors.naoFeito, colors.naoFeitoSuave],
-    success: [colors.feito, colors.feitoSuave],
+    info: { cor: colors.marinho, fundo: colors.neutroSuave, icone: 'information-circle-outline' },
+    warning: { cor: colors.aviso, fundo: colors.avisoSuave, icone: 'alert-circle-outline' },
+    danger: { cor: colors.naoFeito, fundo: colors.naoFeitoSuave, icone: 'close-circle-outline' },
+    success: { cor: colors.feito, fundo: colors.feitoSuave, icone: 'checkmark-circle-outline' },
   } as const
-  const [bar, bg] = map[tone]
+  const t = map[tone]
   return (
-    <Animated.View entering={reduzido ? entradaFade : entradaAviso} style={[styles.banner, { backgroundColor: bg, borderLeftColor: bar }]}>
-      <Text style={styles.bannerText}>{text}</Text>
+    <Animated.View entering={reduzido ? entradaFade : entradaAviso} style={[styles.banner, { backgroundColor: t.fundo }]}>
+      <Ionicons name={t.icone} size={sizes.iconeComTexto} color={t.cor} style={styles.bannerIcone} />
+      <Text style={[styles.bannerText, styles.encolhe]}>{text}</Text>
     </Animated.View>
   )
 }
 
-export function EmptyState({ title, text }: { title: string; text?: string }) {
+/**
+ * Topo marinho de cada tela (o mesmo do Meu dia e do Atendimento): cantos de baixo arredondados, o voltar em círculo
+ * quando dá para voltar, o título em branco e, à direita, um botão da tela. `children`: o que a tela quiser pôr no
+ * topo (um seletor, um resumo). É o cabeçalho de todas as pilhas e abas (ver @/components/navigation).
+ */
+export function TopoTela({ titulo, onVoltar, direita, children }: { titulo: string; onVoltar?: () => void; direita?: ReactNode; children?: ReactNode }) {
+  const insets = useSafeAreaInsets()
+  return (
+    <View style={[styles.topoTela, { paddingTop: insets.top + space.xs }]}>
+      <View style={styles.topoTelaLinha}>
+        {onVoltar ? (
+          <Pressavel onPress={onVoltar} accessibilityRole="button" accessibilityLabel="Voltar" style={styles.topoVoltar}>
+            <View style={styles.topoBotao}>
+              <Ionicons name="chevron-back" size={sizes.iconeComTexto} color={colors.branco} />
+            </View>
+          </Pressavel>
+        ) : null}
+        <Text style={[styles.topoTitulo, styles.encolhe, { flex: 1 }]} numberOfLines={2} accessibilityRole="header">
+          {titulo}
+        </Text>
+        {direita}
+      </View>
+      {children}
+    </View>
+  )
+}
+
+/** Botão redondo do topo marinho (atualizar, filtrar): círculo de 36 com 48 de toque. */
+export function BotaoTopo({ icone, rotulo, onPress, disabled }: { icone: keyof typeof Ionicons.glyphMap; rotulo: string; onPress: () => void; disabled?: boolean }) {
+  return (
+    <Pressavel onPress={onPress} disabled={disabled} ativo={!disabled} accessibilityRole="button" accessibilityLabel={rotulo} style={styles.topoVoltar}>
+      <View style={styles.topoBotao}>
+        <Ionicons name={icone} size={sizes.iconeComTexto} color={colors.branco} />
+      </View>
+    </Pressavel>
+  )
+}
+
+/** Tom do contador de um cabeçalho: âmbar enquanto falta algo, verde quando está tudo feito, cinza para total. */
+export type TomContador = 'pendente' | 'feito' | 'neutro'
+const corContador: Record<TomContador, { color: string; bg: string }> = {
+  pendente: { color: colors.aviso, bg: colors.avisoSuave },
+  feito: { color: colors.feito, bg: colors.feitoSuave },
+  neutro: { color: colors.neutro, bg: colors.neutroSuave },
+}
+
+/**
+ * Cabeçalho de bloco (o das atividades extras): linha fina em cima, título forte e, à direita, o contador, que troca em
+ * fade quando muda. `semLinha`: o primeiro bloco da tela, logo abaixo do topo.
+ */
+export function CabecalhoSecao({
+  titulo,
+  sobre,
+  contador,
+  tom = 'neutro',
+  acao,
+  semLinha,
+}: {
+  titulo: string
+  /** Linha pequena acima do título ("3 clientes") */
+  sobre?: string | null
+  contador?: string | null
+  tom?: TomContador
+  /** Um link à direita, no lugar do contador ("Marcar o dia") */
+  acao?: ReactNode
+  semLinha?: boolean
+}) {
+  const c = corContador[tom]
+  return (
+    <View style={[styles.cabecalho, !semLinha && styles.cabecalhoLinha]}>
+      <View style={styles.encolhe}>
+        {sobre ? <Text style={type.sobretitulo}>{sobre}</Text> : null}
+        <Text style={type.tituloBloco} accessibilityRole="header">
+          {titulo}
+        </Text>
+      </View>
+      {/* O contador troca em fade; ao montar e ao sair junto com a tela, não anima */}
+      <LayoutAnimationConfig skipEntering skipExiting>
+        {contador ? (
+          <Animated.View key={contador} entering={entradaRotulo} exiting={saidaRotulo} style={[styles.contador, { backgroundColor: c.bg }]}>
+            <Text style={[type.selo, tabular, { color: c.color }]}>{contador}</Text>
+          </Animated.View>
+        ) : null}
+      </LayoutAnimationConfig>
+      {acao}
+    </View>
+  )
+}
+
+/**
+ * Barra fixa de baixo (a do Atendimento): branca, cantos de cima arredondados e sombra, com o botão da decisão da
+ * tela. Some com o teclado aberto (o campo precisa do espaço; o botão volta quando o teclado fecha), a não ser com
+ * `comTeclado`. `linha`: o andamento em cima do botão ("2 de 5 justificados").
+ */
+export function BarraFixa({ children, linha, comTeclado }: { children: ReactNode; linha?: ReactNode; comTeclado?: boolean }) {
+  const insets = useSafeAreaInsets()
+  const [teclado, setTeclado] = useState(false)
+  useEffect(() => {
+    if (comTeclado) return
+    const abre = Keyboard.addListener('keyboardDidShow', () => setTeclado(true))
+    const fecha = Keyboard.addListener('keyboardDidHide', () => setTeclado(false))
+    return () => {
+      abre.remove()
+      fecha.remove()
+    }
+  }, [comTeclado])
+  if (teclado) return null
+  return (
+    <View style={[styles.barraFixa, { paddingBottom: insets.bottom + space.md }]}>
+      {linha}
+      {children}
+    </View>
+  )
+}
+
+/** Link de texto do rodapé de um card ("Editar", "Ver foto"): marinho, com 48 de toque. */
+export function LinkAcao({ titulo, onPress, perigo }: { titulo: string; onPress: () => void; perigo?: boolean }) {
+  return (
+    <Pressavel onPress={onPress} accessibilityRole="button" style={styles.linkAcao}>
+      <Text style={[type.acaoTexto, perigo && { color: colors.naoFeito }]}>{titulo}</Text>
+    </Pressavel>
+  )
+}
+
+/**
+ * Card padrão do app (o das atividades extras, aprovado em 14/12): quadrado do ícone no tom, a linha de cima, o título
+ * forte e a descrição; `children` entra depois de uma linha fina (fotos, detalhes, a resposta); no rodapé, o status em
+ * texto (âmbar, verde com ✓, vermelho ou cinza) e a ação (botão marinho ou link).
+ *
+ * Status que muda: o rodapé antigo sai em 120 ms e o novo entra; o card acompanha a mudança de altura com a transição
+ * dos passos (200 ms), e quem está embaixo também, se tiver `layout`. Com movimento reduzido, só fade e cor.
+ * Sem bolinha antes do status, sem caixa com barra lateral e sem selo com cara de botão.
+ */
+export function CartaoItem({
+  icone,
+  tomIcone = 'azul',
+  sobre,
+  titulo,
+  descricao,
+  status,
+  acao,
+  destaque,
+  onPress,
+  rotulo,
+  entrada,
+  children,
+}: {
+  icone?: keyof typeof Ionicons.glyphMap
+  tomIcone?: TomIcone
+  /** Linha de cima, pequena ("Check-in fora da cerca · 09:12") */
+  sobre?: string | null
+  titulo: string
+  descricao?: string | null
+  status?: { texto: string; tom: TomStatus } | null
+  /** Botão (Button small) ou link (LinkAcao) à direita do status */
+  acao?: ReactNode
+  /** Borda vermelha: o que está barrando algo */
+  destaque?: boolean
+  /** Card inteiro tocável (abre o detalhe) */
+  onPress?: () => void
+  /** Leitura do card inteiro quando ele é tocável */
+  rotulo?: string
+  /** Cascata da abertura da tela */
+  entrada?: CSSAnimationProperties | null
+  children?: ReactNode
+}) {
+  const { reduzido } = useMovimento()
+  const entra = reduzido ? entradaFade : entradaTroca
+  const sai = reduzido ? saidaFade : saidaTroca
+  const tom = tonsIcone[tomIcone]
+  // O rodapé anima só quando o status troca com o card na tela: ao montar (linha nova, rolagem da lista) e ao sair (o
+  // card removido) ele não anima, senão seguraria o card na tela até terminar
+  const conteudo = (
+    <LayoutAnimationConfig skipEntering skipExiting>
+      <View style={styles.itemTopo}>
+        {icone ? (
+          <View style={[styles.itemIcone, { backgroundColor: tom.fundo }]}>
+            <Ionicons name={icone} size={sizes.iconeComTexto} color={tom.cor} />
+          </View>
+        ) : null}
+        <View style={styles.itemTextos}>
+          {sobre ? <Text style={type.sobretitulo}>{sobre}</Text> : null}
+          <Text style={type.tituloAtividade}>{titulo}</Text>
+        </View>
+      </View>
+      {descricao ? <Text style={type.secundario}>{descricao}</Text> : null}
+      {children ? <View style={styles.itemParte}>{children}</View> : null}
+      {status || acao ? (
+        <Animated.View key={status?.texto ?? 'acao'} entering={entra} exiting={sai} style={[styles.itemParte, styles.itemRodape]}>
+          {status ? (
+            <View style={styles.itemStatus}>
+              {status.tom === 'feito' ? <Ionicons name="checkmark" size={sizes.iconeComTexto} color={colors.feito} /> : null}
+              <Text style={[type.rotulo, tabular, styles.encolhe, { color: coresStatus[status.tom] }]}>{status.texto}</Text>
+            </View>
+          ) : (
+            <View />
+          )}
+          {acao}
+        </Animated.View>
+      ) : null}
+    </LayoutAnimationConfig>
+  )
+  // O tocável já tem a transição do toque; a da borda fica só no card parado
+  const caixa = [styles.item, destaque && styles.itemDestaque]
+  return (
+    <Animated.View layout={reduzido ? undefined : transicaoItem} style={entrada}>
+      {onPress ? (
+        <Pressavel onPress={onPress} accessibilityRole="button" accessibilityLabel={rotulo} escala={motion.escala.cartao} style={caixa}>
+          {conteudo}
+        </Pressavel>
+      ) : (
+        <Animated.View style={[caixa, transicaoBordaItem]}>{conteudo}</Animated.View>
+      )}
+    </Animated.View>
+  )
+}
+
+/**
+ * Lista de ações (o fim do Atendimento, a Conta): linhas de 52 dp numa caixa creme, cada uma com a seta ↗ do
+ * protótipo. `icone`: um ícone antes do texto; `detalhe`: segunda linha pequena; `perigo`: texto vermelho (Sair).
+ */
+export function ListaAcoes({
+  acoes,
+}: {
+  acoes: { titulo: string; onPress: () => void; detalhe?: string | null; icone?: keyof typeof Ionicons.glyphMap; perigo?: boolean; disabled?: boolean }[]
+}) {
+  if (acoes.length === 0) return null
+  return (
+    <View style={styles.lista}>
+      {acoes.map((a, i) => {
+        const cor = a.disabled ? colors.desabilitadoTexto : a.perigo ? colors.naoFeito : colors.texto
+        return (
+          <Pressavel
+            key={a.titulo}
+            onPress={a.onPress}
+            disabled={a.disabled}
+            ativo={!a.disabled}
+            escala={motion.escala.cartao}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !!a.disabled }}
+            style={[styles.listaLinha, i > 0 && styles.listaDivisoria]}
+          >
+            {a.icone ? <Ionicons name={a.icone} size={sizes.iconeComTexto} color={a.perigo ? colors.naoFeito : colors.marinho} /> : null}
+            <View style={[styles.encolhe, { flex: 1 }]}>
+              <Text style={[type.texto, { color: cor }]}>{a.titulo}</Text>
+              {a.detalhe ? <Text style={type.secundario}>{a.detalhe}</Text> : null}
+            </View>
+            <Ionicons name="arrow-forward" size={sizes.iconeComTexto} color={colors.textoSecundario} style={styles.setaDiagonal} />
+          </Pressavel>
+        )
+      })}
+    </View>
+  )
+}
+
+/** Lista vazia: o ícone num quadrado neutro (opcional), o título e uma linha explicando. */
+export function EmptyState({ title, text, icone }: { title: string; text?: string; icone?: keyof typeof Ionicons.glyphMap }) {
   const { reduzido } = useMovimento()
   return (
     <Animated.View
       entering={reduzido ? entradaFade : entradaSurgir}
       style={{ alignItems: 'center', paddingVertical: space.xxl + space.sm, paddingHorizontal: space.lg }}
     >
+      {icone ? (
+        <View style={styles.vazioIcone}>
+          <Ionicons name={icone} size={sizes.icone} color={colors.neutro} />
+        </View>
+      ) : null}
       <Text style={[styles.sectionTitle, { textAlign: 'center' }]}>{title}</Text>
       {text ? <Text style={[styles.muted, { textAlign: 'center', marginTop: space.sm }]}>{text}</Text> : null}
     </Animated.View>
@@ -827,11 +1117,24 @@ export function PickerSheet<T extends string>({
 }
 
 /** Opção com caixa de marcar, para listas de múltipla escolha. A caixa muda de cor e o ✓ entra crescendo de leve. */
-export function CheckOption({ label, detail, checked, onPress }: { label: string; detail?: string; checked: boolean; onPress: () => void }) {
+export function CheckOption({
+  label,
+  detail,
+  checked,
+  onPress,
+  radio,
+}: {
+  label: string
+  detail?: string
+  checked: boolean
+  onPress: () => void
+  /** Escolha única (motivo): o leitor de tela diz "botão de opção" */
+  radio?: boolean
+}) {
   const { reduzido } = useMovimento()
   return (
     <Pressavel
-      accessibilityRole="checkbox"
+      accessibilityRole={radio ? 'radio' : 'checkbox'}
       accessibilityState={{ checked }}
       escala={motion.escala.cartao}
       onPress={onPress}
@@ -915,13 +1218,18 @@ export function PromptSheet({
 }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
+  // O título e o texto ficam parados enquanto a folha desce (quem chama pode limpar o item ao fechar)
+  const [mostrado, setMostrado] = useState({ title, message })
   useEffect(() => {
     if (visible) setText('')
   }, [visible])
+  useEffect(() => {
+    if (visible) setMostrado({ title, message })
+  }, [visible, title, message])
   const ok = text.trim().length >= minLength
   return (
-    <Sheet visible={visible} title={title} onClose={onClose}>
-      {message ? <Text style={styles.text}>{message}</Text> : null}
+    <Sheet visible={visible} title={mostrado.title} onClose={onClose} flutuante>
+      {mostrado.message ? <Text style={styles.text}>{mostrado.message}</Text> : null}
       <Field
         value={text}
         onChangeText={setText}
@@ -1096,8 +1404,87 @@ export const styles = StyleSheet.create({
   text: { ...type.texto },
   number: { ...tabular },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: space.xl, backgroundColor: colors.fundo },
-  banner: { borderLeftWidth: borders.destaque, borderRadius: radius.sm, padding: space.md },
+  banner: { flexDirection: 'row', alignItems: 'flex-start', gap: space.sm, borderRadius: radius.md, padding: space.md },
+  // Ícone no meio da primeira linha do texto
+  bannerIcone: { marginTop: (type.texto.lineHeight - sizes.iconeComTexto) / 2 },
   bannerText: { ...type.texto },
+  encolhe: { flexShrink: 1 },
+  topoTela: {
+    backgroundColor: colors.marinho,
+    paddingHorizontal: space.lg,
+    paddingBottom: space.lg,
+    gap: space.sm,
+    borderBottomLeftRadius: radius.topo,
+    borderBottomRightRadius: radius.topo,
+  },
+  topoTelaLinha: { flexDirection: 'row', alignItems: 'center', gap: space.xs, minHeight: sizes.toque },
+  // 48 de toque com o círculo de 36 no meio; o voltar encosta na borda para o círculo alinhar com o texto de baixo
+  topoVoltar: { width: sizes.toque, height: sizes.toque, alignItems: 'center', justifyContent: 'center', marginHorizontal: -space.xs },
+  topoBotao: {
+    width: sizes.botaoTopo,
+    height: sizes.botaoTopo,
+    borderRadius: sizes.botaoTopo / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.sobreMarinho.botao,
+  },
+  topoTitulo: { ...type.titulo, color: colors.branco },
+  cabecalho: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm, marginTop: space.sm },
+  cabecalhoLinha: { borderTopWidth: borders.fina, borderTopColor: colors.divisoria, paddingTop: space.lg },
+  contador: { paddingHorizontal: space.sm + space.xs / 2, paddingVertical: space.xs, borderRadius: radius.md - space.xs / 2 },
+  barraFixa: {
+    gap: space.sm,
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    backgroundColor: colors.superficie,
+    borderTopLeftRadius: radius.folha,
+    borderTopRightRadius: radius.folha,
+    ...elevated,
+  },
+  linkAcao: { minHeight: sizes.toque, justifyContent: 'center', paddingLeft: space.sm, marginVertical: -space.sm },
+  // Card padrão: borda de 2 no destaque, com o padding encolhendo a diferença para o conteúdo não pular
+  item: {
+    backgroundColor: colors.superficie,
+    borderRadius: radius.cartaoAtividade,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
+    padding: space.md + space.xs / 2,
+    gap: space.sm,
+  },
+  itemDestaque: { borderWidth: borders.campo, borderColor: colors.naoFeito, padding: space.md + space.xs / 2 - (borders.campo - borders.fina) },
+  itemTopo: { flexDirection: 'row', alignItems: 'flex-start', gap: space.md },
+  itemIcone: { width: sizes.iconeAcao, height: sizes.iconeAcao, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
+  itemTextos: { flex: 1, gap: space.xs / 2 },
+  itemParte: { borderTopWidth: borders.fina, borderTopColor: colors.divisoria, paddingTop: space.md - space.xs / 2, marginTop: space.xs / 2, gap: space.sm },
+  itemRodape: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: space.sm, rowGap: space.xs },
+  itemStatus: { flexDirection: 'row', alignItems: 'center', gap: space.xs, flexShrink: 1 },
+  lista: {
+    backgroundColor: colors.listaAcoes,
+    borderRadius: radius.cartaoAtividade,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
+    overflow: 'hidden',
+  },
+  listaLinha: {
+    minHeight: sizes.linhaLista,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    paddingHorizontal: space.md + space.xs / 2,
+    paddingVertical: space.sm,
+  },
+  listaDivisoria: { borderTopWidth: borders.fina, borderTopColor: colors.divisoria },
+  // A seta → girada vira a ↗ do protótipo
+  setaDiagonal: { transform: [{ rotate: '-45deg' }] },
+  vazioIcone: {
+    width: sizes.toque,
+    height: sizes.toque,
+    borderRadius: radius.cartaoAtividade,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.neutroSuave,
+    marginBottom: space.md,
+  },
   sheetVeil: { backgroundColor: colors.veu },
   sheet: {
     backgroundColor: colors.fundo,

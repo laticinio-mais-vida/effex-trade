@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { ActivityIndicator, StyleSheet, Text, View, type ViewStyle } from 'react-native'
 import Animated, { type CSSAnimationProperties, type CSSTransitionProperties } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Button, PhotoThumb, Pressavel, styles } from '@/components/ui'
+import { Button, CabecalhoSecao, PhotoThumb, Pressavel, styles, type TomContador } from '@/components/ui'
 import {
   curvasCss,
   entradaCheckFeito,
@@ -278,35 +278,18 @@ export function AvisoGps() {
 // Atividades extras (protótipo do usuário, 14/12): cabeçalho com contador, um card por atividade e a lista de ações
 // do fim da tela. Concluída: a resposta em texto comum e "✓ Concluída às HH:MM" com um link à direita.
 
-/** Tom do contador: âmbar enquanto falta alguma, verde quando todas foram feitas, cinza no cliente já encerrado. */
-export type TomContador = 'pendente' | 'feito' | 'neutro'
-
-const corContador: Record<TomContador, { color: string; bg: string }> = {
-  pendente: { color: colors.atividade.pendente, bg: colors.atividade.pendenteSuave },
-  feito: { color: colors.feito, bg: colors.feitoSuave },
-  neutro: { color: colors.neutro, bg: colors.neutroSuave },
-}
-
-/** Cabeçalho: linha fina em cima, o título e o contador (que troca em fade quando uma atividade é feita). */
+/** Cabeçalho das atividades extras: o cabeçalho de bloco padrão, com o contador. */
 export function TituloAtividades({ contador, tom }: { contador: string; tom: TomContador }) {
-  const c = corContador[tom]
-  return (
-    <View style={estilos.blocoTitulo}>
-      <Text style={[type.tituloBloco, estilos.encolhe]} accessibilityRole="header">
-        Atividades extras
-      </Text>
-      <Animated.View key={contador} entering={entradaRotulo} exiting={saidaRotulo} style={[estilos.contador, { backgroundColor: c.bg }]}>
-        <Text style={[type.selo, styles.number, { color: c.color }]}>{contador}</Text>
-      </Animated.View>
-    </View>
-  )
+  return <CabecalhoSecao titulo="Atividades extras" contador={contador} tom={tom} />
 }
+
+export type { TomContador }
 
 /** Pendente; falta (o check-out foi barrado por ela); feita; não feita (cliente já encerrado). */
 export type EstadoAtividade = 'pendente' | 'falta' | 'feita' | 'naoFeita'
 
 // Borda do card ficando vermelha quando o check-out é barrado por ele (é cor: vale com movimento reduzido)
-const transicaoBorda: Transicao ={ transitionProperty: 'borderColor', transitionDuration: motion.duracao.padrao, transitionTimingFunction: 'ease' }
+const transicaoBorda: Transicao = { transitionProperty: 'borderColor', transitionDuration: motion.duracao.padrao, transitionTimingFunction: 'ease' }
 
 /**
  * Card de uma atividade extra: o ícone do tipo (foto ou resposta), a linha de cima, o título e a descrição; feita, a
@@ -397,30 +380,6 @@ export function CardAtividade({
         </Animated.View>
       </Animated.View>
     </Animated.View>
-  )
-}
-
-/** Ações do fim do Atendimento (Justificar, Pedir troca, Remover extra) numa lista, cada linha com a seta ↗. */
-export function ListaAcoes({ acoes }: { acoes: { titulo: string; onPress: () => void; perigo?: boolean; disabled?: boolean }[] }) {
-  if (acoes.length === 0) return null
-  return (
-    <View style={estilos.lista}>
-      {acoes.map((a, i) => (
-        <Pressavel
-          key={a.titulo}
-          onPress={a.onPress}
-          disabled={a.disabled}
-          ativo={!a.disabled}
-          escala={motion.escala.cartao}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: !!a.disabled }}
-          style={[estilos.listaLinha, i > 0 && estilos.listaDivisoria]}
-        >
-          <Text style={[type.texto, estilos.encolhe, { color: a.disabled ? colors.desabilitadoTexto : a.perigo ? colors.naoFeito : colors.texto }]}>{a.titulo}</Text>
-          <Ionicons name="arrow-forward" size={sizes.iconeComTexto} color={colors.textoSecundario} style={estilos.setaDiagonal} />
-        </Pressavel>
-      ))}
-    </View>
   )
 }
 
@@ -521,18 +480,6 @@ const estilos = StyleSheet.create({
   },
   avisoGps: { textAlign: 'center' },
   encolhe: { flexShrink: 1 },
-  blocoTitulo: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space.sm,
-    borderTopWidth: borders.fina,
-    borderTopColor: colors.divisoria,
-    paddingTop: space.lg,
-    marginTop: space.sm,
-  },
-  contador: { paddingHorizontal: space.sm + space.xs / 2, paddingVertical: space.xs, borderRadius: radius.md - space.xs / 2 },
   // Borda de 2 quando falta para o check-out: o padding encolhe a diferença, para o conteúdo não pular
   atividade: {
     backgroundColor: colors.superficie,
@@ -552,25 +499,6 @@ const estilos = StyleSheet.create({
   atividadeStatus: { flexDirection: 'row', alignItems: 'center', gap: space.xs, flexShrink: 1 },
   // Link do rodapé com 48 de toque; o texto fica alinhado à direita do card
   atividadeLink: { minHeight: sizes.toque, justifyContent: 'center', paddingLeft: space.sm, marginVertical: -space.sm },
-  lista: {
-    backgroundColor: colors.listaAcoes,
-    borderRadius: radius.cartaoAtividade,
-    borderWidth: borders.fina,
-    borderColor: colors.divisoria,
-    overflow: 'hidden',
-  },
-  listaLinha: {
-    minHeight: sizes.linhaLista,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space.sm,
-    paddingHorizontal: space.md + space.xs / 2,
-    paddingVertical: space.sm,
-  },
-  listaDivisoria: { borderTopWidth: borders.fina, borderTopColor: colors.divisoria },
-  // A seta → girada vira a ↗ do protótipo
-  setaDiagonal: { transform: [{ rotate: '-45deg' }] },
   barra: {
     gap: space.sm,
     paddingHorizontal: space.lg,

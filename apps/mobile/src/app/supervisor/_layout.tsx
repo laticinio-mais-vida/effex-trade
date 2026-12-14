@@ -15,7 +15,8 @@ export default function SupervisorLayout() {
       screenOptions={{ ...stackOptions, animation }}
     >
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-      <Stack.Screen name="promotor/[id]" options={{ title: 'Dia do promotor' }} />
+      {/* O Dia do promotor desenha o próprio topo marinho (com o nome e o andamento do dia) */}
+      <Stack.Screen name="promotor/[id]" options={{ title: 'Dia do promotor', headerShown: false }} />
     </Stack>
   )
 }

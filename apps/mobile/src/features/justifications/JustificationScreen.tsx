@@ -1,12 +1,19 @@
-import { Ionicons } from '@expo/vector-icons'
+import Ionicons from '@expo/vector-icons/Ionicons'
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, Text, View } from 'react-native'
-import { Badge, Banner, Button, Card, DecisionPair, EmptyState, Muted, PickerSheet, PromptSheet, Row, Segmented, styles } from '@/components/ui'
+import { ActivityIndicator, Alert, FlatList, RefreshControl, StyleSheet, Text, View, type ViewStyle } from 'react-native'
+import Animated, {
+  LayoutAnimationConfig,
+  type CSSAnimationProperties,
+  type CSSTransitionProperties,
+} from 'react-native-reanimated'
+import { Banner, Button, CartaoItem, DecisionPair, EmptyState, PickerSheet, PromptSheet, Row, Segmented } from '@/components/ui'
+import { FilterChip } from '@/features/audit/FilterChip'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
 import { formatDate, formatDateTime } from '@/lib/format'
-import { borders, colors, radius, sizes, space } from '@/lib/theme'
+import { entradaBarra, entradaCheck, entradaFade, entradaRotulo, saidaBarra, saidaFade, saidaRotulo, sentir, useCascataLista, useMovimento } from '@/lib/motion'
+import { borders, colors, elevated, motion, radius, sizes, space, tabular, type, type TomStatus } from '@/lib/theme'
 import type { JustificationItem, JustificationList } from '@/lib/types'
 
 type State = 'pendentes' | 'aceitas' | 'recusadas' | 'todas'
@@ -25,11 +32,28 @@ function recentMonths() {
   })
 }
 
+// Barra Recusar/Aceitar da seleção (plano de motion, 2A.4, item 6): sobe 16 dp com fade em 200 ms e sai pelo mesmo
+// lado em 150 ms, curva de saída (entradaBarra/saidaBarra do motion.tsx).
+
+// Caixa de marcar do card: o fundo fica marinho em 120 ms (a mesma da CheckOption)
+const transicaoSelecao: CSSTransitionProperties<ViewStyle> = {
+  transitionProperty: ['backgroundColor', 'borderColor'],
+  transitionDuration: motion.duracao.toque,
+  transitionTimingFunction: 'ease',
+}
+
+/** Decisão no rodapé do card: aguardando em âmbar, aceita em verde (com ✓), recusada em vermelho. */
+function estadoJustificativa(item: JustificationItem): { texto: string; tom: TomStatus } {
+  if (!item.review) return { texto: 'Aguardando', tom: 'pendente' }
+  return item.review.decision === 'ACEITA' ? { texto: 'Aceita', tom: 'feito' } : { texto: 'Recusada', tom: 'naoFeito' }
+}
+
 /**
  * Avaliação das justificativas dos promotores da equipe: o supervisor aceita (não desconta da aderência) ou recusa
  * (desconta), uma a uma ou várias de uma vez. O supervisor escolhe quantas ver por tela. O promotor não vê a decisão.
  */
 export function JustificationScreen() {
+  const { reduzido } = useMovimento()
   const [state, setState] = useState<State>('pendentes')
   const [month, setMonth] = useState(ALL)
   const [promotorId, setPromotorId] = useState(ALL)
@@ -46,6 +70,8 @@ export function JustificationScreen() {
   const [deciding, setDeciding] = useState<'ACEITA' | 'RECUSADA' | null>(null)
   const requestId = useRef(0)
   const months = useMemo(recentMonths, [])
+  // Primeira abertura na sessão: as primeiras linhas sobem uma a uma
+  const entrada = useCascataLista('justificativas', !loading)
 
   const load = useCallback(
     async (mode: 'reset' | 'refresh' | 'silent') => {
@@ -111,24 +137,28 @@ export function JustificationScreen() {
   async function decide(decision: 'ACEITA' | 'RECUSADA', note: string) {
     try {
       const res = await api<{ decided: number }>('/supervisor/justifications/decide', { body: { visitIds: selected, decision, note: note || undefined } })
+      // A decisão vale: o retorno tátil no instante em que a API responde, junto com o aviso
+      sentir.sucesso()
       setDeciding(null)
       setSelected([])
       emitBadgesChanged()
       Alert.alert(decision === 'ACEITA' ? 'Aceitas' : 'Recusadas', `${res.decided} justificativa(s) ${decision === 'ACEITA' ? 'aceita(s)' : 'recusada(s)'}.`)
       await load('reset')
     } catch (e) {
+      sentir.erro()
       setDeciding(null)
       Alert.alert('Não foi possível decidir', errorMessage(e))
       await load('reset')
     }
   }
 
-  const monthLabel = month === ALL ? 'Todos os meses' : (months.find((m) => m.value === month)?.label ?? month)
-  const promotorLabel = promotorId === ALL ? 'Todos os promotores' : (data?.promotores.find((p) => p.id === promotorId)?.name ?? 'Promotor')
-  const reasonLabel = reasonId === ALL ? 'Todos os motivos' : (data?.reasons.find((r) => r.id === reasonId)?.label ?? 'Motivo')
+  // Filtro sem escolha: o nome do filtro, curto, como nos filtros das fotos
+  const monthLabel = month === ALL ? 'Mês' : (months.find((m) => m.value === month)?.label ?? month)
+  const promotorLabel = promotorId === ALL ? 'Promotor' : (data?.promotores.find((p) => p.id === promotorId)?.name ?? 'Promotor')
+  const reasonLabel = reasonId === ALL ? 'Motivo' : (data?.reasons.find((r) => r.id === reasonId)?.label ?? 'Motivo')
 
   const header = (
-    <View style={{ gap: space.md, marginBottom: space.md }}>
+    <View style={estilos.cabecalho}>
       <Segmented
         value={state}
         onChange={change(setState)}
@@ -140,10 +170,10 @@ export function JustificationScreen() {
         ]}
       />
       <Row>
-        <FilterButton label={monthLabel} onPress={() => setPicker('month')} />
-        <FilterButton label={promotorLabel} onPress={() => setPicker('promotor')} />
-        <FilterButton label={reasonLabel} onPress={() => setPicker('reason')} />
-        <FilterButton label={`${pageSize} por tela`} onPress={() => setPicker('size')} />
+        <FilterChip label={monthLabel} active={month !== ALL} onPress={() => setPicker('month')} />
+        <FilterChip label={promotorLabel} active={promotorId !== ALL} onPress={() => setPicker('promotor')} />
+        <FilterChip label={reasonLabel} active={reasonId !== ALL} onPress={() => setPicker('reason')} />
+        <FilterChip label={`${pageSize} por tela`} onPress={() => setPicker('size')} />
       </Row>
       <Segmented
         value={timing}
@@ -154,15 +184,15 @@ export function JustificationScreen() {
           { value: 'no-dia', label: 'No próprio dia' },
         ]}
       />
-      <Muted>
-        {total} justificativa(s). Aceitar não desconta da aderência do promotor; recusar desconta. O promotor não vê a decisão.
-      </Muted>
+      <Text style={[type.secundario, tabular]}>{total} justificativa(s). O promotor não vê a decisão.</Text>
       {selectable.length > 0 ? (
-        <Pressable accessibilityRole="button" onPress={() => setSelected(allSelected ? [] : selectable.map((i) => i.id))}>
-          <Text style={[styles.text, { color: colors.marinho, fontWeight: '600' }]}>
-            {allSelected ? 'Desmarcar todas desta tela' : `Selecionar todas desta tela (${selectable.length})`}
-          </Text>
-        </Pressable>
+        <View style={estilos.selecionarTodas}>
+          <Button
+            variant="text"
+            title={allSelected ? 'Desmarcar todas desta tela' : `Selecionar todas desta tela (${selectable.length})`}
+            onPress={() => setSelected(allSelected ? [] : selectable.map((i) => i.id))}
+          />
+        </View>
       ) : null}
       {error ? <Banner tone="danger" text={error} /> : null}
     </View>
@@ -170,45 +200,50 @@ export function JustificationScreen() {
 
   const footer =
     items.length > 0 && pages > 1 ? (
-      <Row style={{ justifyContent: 'space-between', marginTop: space.md }}>
-        <Button title="Anterior" variant="secondary" disabled={page <= 1} onPress={() => change(setPage)(page - 1)} />
-        <Muted>
+      <View style={estilos.paginas}>
+        <Button variant="text" title="Anterior" disabled={page <= 1} onPress={() => change(setPage)(page - 1)} />
+        <Text style={[type.secundario, tabular]}>
           Página {page} de {pages}
-        </Muted>
-        <Button title="Próxima" variant="secondary" disabled={page >= pages} onPress={() => change(setPage)(page + 1)} />
-      </Row>
+        </Text>
+        <Button variant="text" title="Próxima" disabled={page >= pages} onPress={() => change(setPage)(page + 1)} />
+      </View>
     ) : undefined
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.fundo }}>
+    <View style={estilos.tela}>
       <FlatList
         data={items}
         extraData={selected}
         keyExtractor={(i) => i.id}
-        contentContainerStyle={{ padding: space.lg, paddingBottom: space.xxl * 2 }}
+        contentContainerStyle={estilos.lista}
         ListHeaderComponent={header}
         ListFooterComponent={footer}
-        ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
+        ItemSeparatorComponent={Separador}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load('refresh')} colors={[colors.marinho]} />}
         ListEmptyComponent={
           loading ? (
-            <ActivityIndicator color={colors.marinho} style={{ marginTop: space.xxl + space.sm }} />
+            <ActivityIndicator color={colors.marinho} style={estilos.carregando} />
           ) : (
-            <EmptyState title={state === 'pendentes' ? 'Nenhuma justificativa esperando' : 'Nenhuma justificativa'} />
+            <EmptyState icone="chatbubble-outline" title={state === 'pendentes' ? 'Nenhuma justificativa esperando' : 'Nenhuma justificativa'} />
           )
         }
-        renderItem={({ item }) => <JustificationRow item={item} checked={selected.includes(item.id)} onPress={() => toggle(item)} />}
+        renderItem={({ item, index }) => (
+          <JustificationRow item={item} checked={selected.includes(item.id)} entrada={entrada(index)} onPress={() => toggle(item)} />
+        )}
       />
 
-      {selected.length > 0 ? (
-        <View style={{ padding: space.md, gap: space.sm, backgroundColor: colors.branco, borderTopWidth: borders.campo, borderColor: colors.neutroSuave }}>
-          <Muted>{selected.length} selecionada(s)</Muted>
-          <DecisionPair
-            negative={{ title: 'Recusar', onPress: () => setDeciding('RECUSADA') }}
-            positive={{ title: 'Aceitar', onPress: () => setDeciding('ACEITA') }}
-          />
-        </View>
-      ) : null}
+      {/* A barra sai animando quando a seleção acaba; quando a tela inteira sai (outra parte da Gestão), sai junto */}
+      <LayoutAnimationConfig skipExiting>
+        {selected.length > 0 ? (
+          <Animated.View entering={reduzido ? entradaFade : entradaBarra} exiting={reduzido ? saidaFade : saidaBarra} style={estilos.barra}>
+            <Text style={[type.rotulo, tabular]}>{selected.length} selecionada(s)</Text>
+            <DecisionPair
+              negative={{ title: 'Recusar', onPress: () => setDeciding('RECUSADA') }}
+              positive={{ title: 'Aceitar', onPress: () => setDeciding('ACEITA') }}
+            />
+          </Animated.View>
+        ) : null}
+      </LayoutAnimationConfig>
 
       <PickerSheet
         visible={picker === 'month'}
@@ -260,61 +295,122 @@ export function JustificationScreen() {
   )
 }
 
-function FilterButton({ label, onPress }: { label: string; onPress: () => void }) {
+function Separador() {
+  return <View style={estilos.separador} />
+}
+
+/** Caixa de marcar no rodapé do card (o card inteiro marca e desmarca): fica marinho e o ✓ entra crescendo de leve. */
+function CaixaSelecao({ marcada }: { marcada: boolean }) {
+  const { reduzido } = useMovimento()
   return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={onPress}
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: space.xs,
-        paddingHorizontal: space.md,
-        paddingVertical: space.sm,
-        borderRadius: radius.sm,
-        borderWidth: borders.campo,
-        borderColor: colors.neutroSuave,
-        backgroundColor: colors.branco,
-      }}
-    >
-      <Text style={styles.text} numberOfLines={1}>
-        {label}
-      </Text>
-      <Ionicons name="chevron-down" size={sizes.iconeComTexto - 4} color={colors.marinho} />
-    </Pressable>
+    <Animated.View style={[estilos.selecao, transicaoSelecao, marcada && estilos.selecaoMarcada]}>
+      {marcada ? (
+        <Animated.View entering={reduzido ? entradaRotulo : entradaCheck} exiting={saidaRotulo}>
+          <Ionicons name="checkmark" size={sizes.iconeComTexto - space.xs / 2} color={colors.branco} />
+        </Animated.View>
+      ) : null}
+    </Animated.View>
   )
 }
 
-function JustificationRow({ item, checked, onPress }: { item: JustificationItem; checked: boolean; onPress: () => void }) {
+/**
+ * Justificativa no card padrão: o balão em âmbar (a cor de Justificado no app), promotor, cliente e dia em cima, o
+ * motivo, o texto do promotor e, no rodapé, a decisão e a caixa de marcar (ou o cadeado, quando foi o administrador
+ * quem decidiu). Linha de lista virtualizada: nada entra animando quando ela monta na rolagem; só o ✓ e a troca do
+ * rodapé animam, quando mudam com o card na tela.
+ */
+function JustificationRow({
+  item,
+  checked,
+  entrada,
+  onPress,
+}: {
+  item: JustificationItem
+  checked: boolean
+  entrada: CSSAnimationProperties | null
+  onPress: () => void
+}) {
   const r = item.review
-  return (
-    <Card onPress={onPress} style={{ flexDirection: 'row', gap: space.md, padding: space.md, ...(checked ? { borderColor: colors.marinho, borderWidth: borders.campo } : {}) }}>
-      <Ionicons
-        name={item.locked ? 'lock-closed-outline' : checked ? 'checkbox' : 'square-outline'}
-        size={sizes.icone}
-        color={item.locked ? colors.neutroSuave : colors.marinho}
-      />
-      <View style={{ flex: 1, gap: space.xs }}>
-        <Text style={styles.sectionTitle} numberOfLines={1}>
-          {item.promotor.name}
-        </Text>
-        <Muted numberOfLines={1}>
-          {item.client.name} · {formatDate(item.date)}
-        </Muted>
-        {item.reason ? <Text style={styles.optionText}>{item.reason.label}</Text> : null}
-        {item.text ? <Text style={styles.text}>"{item.text}"</Text> : null}
-        <Row>
-          {item.late ? <Badge label={`Depois do dia${item.justifiedAt ? ` (${formatDateTime(item.justifiedAt)})` : ''}`} tone="justificado" /> : null}
-          {r ? <Badge label={r.decision === 'ACEITA' ? 'Aceita' : 'Recusada'} tone={r.decision === 'ACEITA' ? 'feito' : 'naoFeito'} /> : <Badge label="Aguardando" tone="neutro" />}
-        </Row>
+  const estado = estadoJustificativa(item)
+  const titulo = item.reason?.label ?? 'Justificativa'
+  const detalhes =
+    item.late || r ? (
+      <View style={estilos.detalhes}>
+        {item.late ? (
+          <Text style={[type.secundario, tabular]}>Depois do dia{item.justifiedAt ? ` (${formatDateTime(item.justifiedAt)})` : ''}</Text>
+        ) : null}
         {r ? (
-          <Muted>
+          <Text style={[type.secundario, tabular]}>
             Por {r.decidedBy.name}
             {r.decidedBy.role === 'ADMIN' ? ' (administrador, não pode ser mudada)' : ''} em {formatDateTime(r.decidedAt)}
             {r.note ? ` · ${r.note}` : ''}
-          </Muted>
+          </Text>
         ) : null}
       </View>
-    </Card>
+    ) : null
+  return (
+    <LayoutAnimationConfig skipEntering skipExiting>
+      <CartaoItem
+        entrada={entrada}
+        icone="chatbubble-outline"
+        tomIcone="ambar"
+        sobre={`${item.promotor.name} · ${item.client.name} · ${formatDate(item.date)}`}
+        titulo={titulo}
+        descricao={item.text ? `"${item.text}"` : null}
+        status={estado}
+        acao={
+          item.locked ? (
+            <Ionicons name="lock-closed-outline" size={sizes.iconeComTexto} color={colors.textoSecundario} accessibilityLabel="Decidida pelo administrador" />
+          ) : (
+            <CaixaSelecao marcada={checked} />
+          )
+        }
+        onPress={item.locked ? undefined : onPress}
+        rotulo={`${item.promotor.name}, ${item.client.name}, ${formatDate(item.date)}, ${titulo}, ${estado.texto}, ${checked ? 'selecionada' : 'não selecionada'}`}
+      >
+        {detalhes}
+      </CartaoItem>
+    </LayoutAnimationConfig>
   )
 }
+
+const estilos = StyleSheet.create({
+  tela: { flex: 1, backgroundColor: colors.fundo },
+  lista: { padding: space.lg, paddingBottom: space.xxl + space.sm },
+  separador: { height: space.sm },
+  cabecalho: { gap: space.md, marginBottom: space.md },
+  carregando: { marginTop: space.xxl + space.sm },
+  // O link encosta na margem da lista (o toque de 48 continua)
+  selecionarTodas: { alignItems: 'flex-start', marginLeft: -space.xs, marginVertical: -space.sm },
+  paginas: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    columnGap: space.sm,
+    marginTop: space.md,
+  },
+  detalhes: { gap: space.xs / 2 },
+  // Caixa de marcar: a mesma da CheckOption
+  selecao: {
+    width: sizes.icone,
+    height: sizes.icone,
+    borderRadius: radius.sm,
+    borderWidth: borders.campo,
+    borderColor: colors.bordaCampo,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selecaoMarcada: { backgroundColor: colors.marinho, borderColor: colors.marinho },
+  // Barra fixa da seleção: a mesma do Atendimento (branca, cantos de cima arredondados, sombra para cima)
+  barra: {
+    gap: space.sm,
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    paddingBottom: space.md,
+    backgroundColor: colors.superficie,
+    borderTopLeftRadius: radius.folha,
+    borderTopRightRadius: radius.folha,
+    ...elevated,
+  },
+})

@@ -48,7 +48,8 @@ export default function RootLayout() {
         <SafeAreaProvider>
           <ThemeProvider value={navigationTheme}>
             <AuthProvider>
-              <StatusBar style="dark" />
+              {/* Toda tela tem o topo marinho: ícones claros na barra do sistema */}
+              <StatusBar style="light" />
               <AutoUpdates />
               <ApkUpdatePrompt />
               <RootStack />

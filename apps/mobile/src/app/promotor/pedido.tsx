@@ -1,12 +1,15 @@
+import type Ionicons from '@expo/vector-icons/Ionicons'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useState } from 'react'
-import { Alert, Pressable, Text } from 'react-native'
-import { Banner, Button, Card, Field, Muted, Screen, SectionTitle, styles } from '@/components/ui'
+import { Alert, StyleSheet, Text, View } from 'react-native'
+import Animated from 'react-native-reanimated'
+import { Banner, BarraFixa, Button, CabecalhoSecao, CartaoItem, Field, Pressavel, Screen, styles } from '@/components/ui'
 import { ClientSearch } from '@/features/ClientSearch'
 import { permissionLabels, useDay } from '@/features/promotor/DayContext'
 import { api, errorMessage } from '@/lib/api'
 import { getQuickLocation } from '@/lib/location'
-import { type as typeScale } from '@/lib/theme'
+import { transicaoPasso, useMovimento } from '@/lib/motion'
+import { motion, space, type as typeScale } from '@/lib/theme'
 import type { Client } from '@/lib/types'
 
 const descriptions: Record<string, string> = {
@@ -18,16 +21,29 @@ const descriptions: Record<string, string> = {
   LIVRE_ORDEM_DIA: 'O supervisor libera a ordem do roteiro hoje: você atende os clientes na sequência que preferir.',
 }
 
+/** Ícone de cada liberação no card do pedido (o mesmo da caixa de ferramentas, quando existe lá). */
+const icones: Record<string, keyof typeof Ionicons.glyphMap> = {
+  CHECKIN_FORA_CERCA: 'location-outline',
+  DISPENSA_FOTOS: 'camera-outline',
+  SUBSTITUIR_CLIENTE: 'swap-horizontal',
+  LIVRE_ORDEM_CLIENTE: 'shuffle',
+  LIVRE_ORDEM_DIA: 'shuffle',
+}
+
 /** Liberação da ordem do roteiro: só neste cliente ou no dia inteiro (o promotor escolhe no pedido). */
 const orderScopes = [
   { type: 'LIVRE_ORDEM_CLIENTE', title: 'Só neste cliente', needsVisit: true },
   { type: 'LIVRE_ORDEM_DIA', title: 'O dia inteiro', needsVisit: false },
 ]
 
-/** Pedido de liberação (cerca, fotos, troca de cliente ou ordem do roteiro). */
+/**
+ * Pedido de liberação (cerca, fotos, troca de cliente ou ordem do roteiro): o card do que se pede, as escolhas (para
+ * quando vale, o cliente substituto), o motivo e, na barra fixa de baixo, o envio.
+ */
 export default function PedidoLiberacao() {
   const params = useLocalSearchParams<{ type: string; visitId?: string }>()
   const router = useRouter()
+  const { reduzido } = useMovimento()
   const { day, reload } = useDay()
   const [type, setType] = useState(params.type)
   const [reason, setReason] = useState('')
@@ -41,6 +57,7 @@ export default function PedidoLiberacao() {
   const visit = day?.visits.find((v) => v.id === visitId)
   const needsClient = type === 'SUBSTITUIR_CLIENTE'
   const ok = reason.trim().length >= 3 && (!needsClient || !!replacement)
+  const lugar = reduzido ? undefined : transicaoPasso
 
   async function submit() {
     setBusy(true)
@@ -73,44 +90,74 @@ export default function PedidoLiberacao() {
   }
 
   return (
-    <Screen>
-      <Card>
-        <Text style={styles.sectionTitle}>{choosingScope ? 'Não seguir a ordem do roteiro' : (permissionLabels[type] ?? type)}</Text>
-        {!choosingScope && descriptions[type] ? <Muted>{descriptions[type]}</Muted> : null}
-        {visit ? (
-          <Text style={styles.text}>
-            Cliente: <Text style={typeScale.textoForte}>{visit.client.name}</Text>
-          </Text>
-        ) : null}
-      </Card>
+    <Screen
+      footer={
+        <BarraFixa>
+          <Button title="Enviar pedido ao supervisor" icone="paper-plane-outline" onPress={submit} loading={busy} disabled={!ok} />
+        </BarraFixa>
+      }
+    >
+      {/* O que se pede; o cliente vai na linha de cima (no pedido do dia inteiro, não vai cliente) */}
+      <CartaoItem
+        icone={icones[type] ?? 'key-outline'}
+        sobre={visit ? visit.client.name : null}
+        titulo={choosingScope ? 'Não seguir a ordem do roteiro' : (permissionLabels[type] ?? type)}
+        descricao={!choosingScope ? descriptions[type] : null}
+      />
 
+      {/* Os blocos de baixo acompanham quando o card ou a seleção mudam de altura */}
       {choosingScope ? (
-        <>
-          <SectionTitle>Vale para</SectionTitle>
-          {scopes.map((s) => (
-            <Pressable key={s.type} onPress={() => setType(s.type)} style={[styles.option, type === s.type && styles.optionActive]}>
-              <Text style={styles.optionText}>{s.title}</Text>
-              <Muted>{descriptions[s.type]}</Muted>
-            </Pressable>
-          ))}
-        </>
+        <Animated.View layout={lugar} style={estilos.bloco}>
+          <CabecalhoSecao titulo="Vale para" />
+          {scopes.map((s) => {
+            const on = type === s.type
+            return (
+              <Pressavel
+                key={s.type}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: on }}
+                escala={motion.escala.cartao}
+                onPress={() => setType(s.type)}
+                style={[styles.option, on && styles.optionActive]}
+              >
+                <Text style={typeScale.tituloAtividade}>{s.title}</Text>
+                <Text style={typeScale.secundario}>{descriptions[s.type]}</Text>
+              </Pressavel>
+            )
+          })}
+        </Animated.View>
       ) : null}
 
       {needsClient ? (
-        <>
-          <SectionTitle>Cliente substituto</SectionTitle>
+        <Animated.View layout={lugar} style={estilos.bloco}>
+          <CabecalhoSecao titulo="Cliente substituto" />
           {replacement ? <Banner tone="success" text={`Selecionado: ${replacement.name}`} /> : null}
-          <ClientSearch
-            fetcher={(search) => api<Client[]>(`/promotor/clients${search ? `?search=${encodeURIComponent(search)}` : ''}`)}
-            onSelect={setReplacement}
-            selectedId={replacement?.id}
-          />
-        </>
+          <Animated.View layout={lugar}>
+            <ClientSearch
+              fetcher={(search) => api<Client[]>(`/promotor/clients${search ? `?search=${encodeURIComponent(search)}` : ''}`)}
+              onSelect={setReplacement}
+              selectedId={replacement?.id}
+            />
+          </Animated.View>
+        </Animated.View>
       ) : null}
 
-      <Field label="Motivo do pedido" value={reason} onChangeText={setReason} multiline placeholder="Explique ao supervisor por que precisa desta liberação" />
-      {error ? <Banner tone="danger" text={error} /> : null}
-      <Button title="Enviar pedido ao supervisor" onPress={submit} loading={busy} disabled={!ok} />
+      <Animated.View layout={lugar} style={estilos.bloco}>
+        <CabecalhoSecao titulo="Motivo do pedido" />
+        <Field
+          accessibilityLabel="Motivo do pedido"
+          value={reason}
+          onChangeText={setReason}
+          multiline
+          placeholder="Explique ao supervisor por que precisa desta liberação"
+        />
+        {error ? <Banner tone="danger" text={error} /> : null}
+      </Animated.View>
     </Screen>
   )
 }
+
+
+const estilos = StyleSheet.create({
+  bloco: { gap: space.sm },
+})

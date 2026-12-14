@@ -1,21 +1,26 @@
 import * as Application from 'expo-application'
 import * as Updates from 'expo-updates'
 import { useState } from 'react'
-import { Banner, Button, Card, Muted, SectionTitle } from '@/components/ui'
+import { Text } from 'react-native'
+import { Banner, Button, CabecalhoSecao, CartaoItem } from '@/components/ui'
 import { ApkInstallActions } from '@/features/ApkUpdate'
 import { checkApk, formatMb, useApkUpdate } from '@/lib/apkUpdate'
+import { apiUrl } from '@/lib/config'
 import { formatDateTime } from '@/lib/format'
+import { type } from '@/lib/theme'
 import { applyUpdate, downloadUpdate, updatesEnabled } from '@/lib/updates'
 
 /**
- * Tela Conta: versão instalada, código em uso e o botão que busca e aplica a atualização na hora. Com APK novo
- * publicado, o botão vira o de instalar o app novo (que já traz o código mais recente).
+ * Tela Conta: versão instalada, código em uso e o botão que busca e aplica a atualização na hora (no card padrão: o
+ * resultado da busca vai no rodapé, em texto colorido, ao lado do botão). Com APK novo publicado, o card mostra a
+ * versão nova e o botão de instalar o app novo (que já traz o código mais recente).
  */
 export function AppVersionCard() {
   const { currentlyRunning, isUpdatePending, isChecking, isDownloading } = Updates.useUpdates()
   const apk = useApkUpdate()
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const servidor = `Servidor: ${apiUrl()}`
 
   async function update() {
     setBusy(true)
@@ -38,10 +43,12 @@ export function AppVersionCard() {
   if (!updatesEnabled) {
     return (
       <>
-        <SectionTitle>Versão do app</SectionTitle>
-        <Card>
-          <Muted>Versão de teste (Expo Go): as atualizações só funcionam no app instalado (APK).</Muted>
-        </Card>
+        <CabecalhoSecao titulo="Versão do app" />
+        <CartaoItem
+          icone="phone-portrait-outline"
+          titulo="Versão de teste (Expo Go)"
+          descricao={`As atualizações só funcionam no app instalado (APK).\n${servidor}`}
+        />
       </>
     )
   }
@@ -52,33 +59,41 @@ export function AppVersionCard() {
 
   return (
     <>
-      <SectionTitle>Versão do app</SectionTitle>
-      <Card>
-        <Muted>
-          App {Application.nativeApplicationVersion} (build {Application.nativeBuildVersion}) · código: {running}
-        </Muted>
-        {currentlyRunning.isEmergencyLaunch ? <Banner tone="warning" text="A última atualização não abriu; o app voltou para o código que veio no APK." /> : null}
-        {apk.info ? (
-          <>
-            <Banner
-              tone="info"
-              text={`Nova versão do app: ${apk.info.version} (build ${apk.info.build}), ${formatMb(apk.info.size)}. Na tela do Android, toque em Instalar; o login continua.`}
-            />
-            {apk.info.message ? <Muted>{apk.info.message}</Muted> : null}
-            <ApkInstallActions />
-          </>
-        ) : (
-          <>
-            {msg ? <Banner tone={msg.ok ? 'success' : 'danger'} text={msg.text} /> : null}
+      <CabecalhoSecao titulo="Versão do app" />
+      <CartaoItem
+        icone="phone-portrait-outline"
+        titulo={`App ${Application.nativeApplicationVersion} (build ${Application.nativeBuildVersion})`}
+        descricao={`Código: ${running}\n${servidor}`}
+        status={!apk.info && msg ? { texto: msg.text, tom: msg.ok ? 'feito' : 'naoFeito' } : null}
+        acao={
+          apk.info ? null : (
             <Button
               title={isUpdatePending ? 'Reiniciar e aplicar atualização' : 'Buscar atualização'}
-              variant="secondary"
+              icone="arrow-forward"
+              iconeDepois
+              small
               onPress={update}
               loading={busy || isChecking || isDownloading}
             />
+          )
+        }
+      >
+        {currentlyRunning.isEmergencyLaunch || apk.info ? (
+          <>
+            {currentlyRunning.isEmergencyLaunch ? <Banner tone="warning" text="A última atualização não abriu; o app voltou para o código que veio no APK." /> : null}
+            {apk.info ? (
+              <>
+                <Text style={type.tituloAtividade}>
+                  Nova versão do app: {apk.info.version} (build {apk.info.build})
+                </Text>
+                <Text style={type.secundario}>{formatMb(apk.info.size)}. Na tela do Android, toque em Instalar; o login continua.</Text>
+                {apk.info.message ? <Text style={type.texto}>{apk.info.message}</Text> : null}
+                <ApkInstallActions />
+              </>
+            ) : null}
           </>
-        )}
-      </Card>
+        ) : null}
+      </CartaoItem>
     </>
   )
 }

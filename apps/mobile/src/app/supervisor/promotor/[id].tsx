@@ -1,14 +1,36 @@
-import { useLocalSearchParams } from 'expo-router'
-import { useState } from 'react'
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native'
-import { Banner, Button, Card, CheckOption, EmptyState, ErrorView, Field, LoadingView, Muted, Row, Screen, SectionTitle, Segmented, Sheet, styles } from '@/components/ui'
+import { useLocalSearchParams, useRouter } from 'expo-router'
+import { useState, type ReactNode } from 'react'
+import { Alert, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native'
+import Animated, { LayoutAnimationConfig } from 'react-native-reanimated'
+import {
+  Banner,
+  Button,
+  CabecalhoSecao,
+  CartaoItem,
+  CheckOption,
+  EmptyState,
+  ErrorView,
+  Field,
+  LinkAcao,
+  ListaAcoes,
+  LoadingView,
+  Muted,
+  Pressavel,
+  ProgressBar,
+  Screen,
+  Segmented,
+  Sheet,
+  styles,
+  TopoTela,
+} from '@/components/ui'
 import { ClientSearch } from '@/features/ClientSearch'
 import { ReorderList } from '@/features/ReorderList'
 import { VisitCard } from '@/features/VisitCard'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
 import { addDays, DEFAULT_MODULES, formatLongDate, formatShortDay, formatTime, isDefaultStructure, MODULE_ORDER, moduleLabels, placeOf, structureLabel } from '@/lib/format'
-import { borders, colors, radius, sizes, space, type as typeScale } from '@/lib/theme'
+import { cascata, entradaFade, entradaNumero, saidaFade, saidaNumero, transicaoPasso, useCascataLista, useMovimento } from '@/lib/motion'
+import { borders, colors, motion, radius, sizes, space, tabular, type as typeScale } from '@/lib/theme'
 import type { Client, PermissionTypeDef, ScheduledVisit, SupervisorDay, Visit, VisitModule } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
 
@@ -42,13 +64,43 @@ const onlyActivities = (modules: VisitModule[]) => modules.length === 1 && modul
 const busyToday = (visits: Visit[], clientId: string) =>
   visits.some((v) => v.client.id === clientId && (v.status === 'PENDENTE' || v.status === 'EM_ATENDIMENTO' || v.status === 'CONCLUIDA'))
 
-/** Dia de um promotor da equipe, com liberação direta (sem pedido do promotor) e inclusão de visita pontual. */
+/**
+ * O que muda de lugar quando um card de cima muda de altura (cabeçalhos e a lista de ações) acompanha em vez de pular.
+ * Quando some, some seco, sem esperar a saída do contador do cabeçalho.
+ */
+function Lugar({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const { reduzido } = useMovimento()
+  return (
+    <LayoutAnimationConfig skipExiting>
+      <Animated.View layout={reduzido ? undefined : transicaoPasso} style={style}>
+        {children}
+      </Animated.View>
+    </LayoutAnimationConfig>
+  )
+}
+
+/** Card que sai da lista (visita pontual removida): sai seco, sem a saída do rodapé segurar o card na tela. */
+function SaiSeco({ children }: { children: ReactNode }) {
+  return <LayoutAnimationConfig skipExiting>{children}</LayoutAnimationConfig>
+}
+
+/**
+ * Dia de um promotor da equipe, com liberação direta (sem pedido do promotor) e inclusão de visita pontual.
+ *
+ * Topo marinho com o nome e o andamento do dia (o número grande, a barra e a legenda, como o Meu dia do promotor); a
+ * lista de clientes no card padrão (tocar abre as liberações); as ações do dia numa lista no fim. Na primeira abertura
+ * da sessão, o resumo do topo entra em fade e os primeiros clientes sobem um a um.
+ */
 export default function PromotorDia() {
-  const { id } = useLocalSearchParams<{ id: string }>()
+  const router = useRouter()
+  const { reduzido } = useMovimento()
+  // nome: vem da Equipe, para o topo já abrir com o nome enquanto o dia carrega
+  const { id, nome } = useLocalSearchParams<{ id: string; nome?: string }>()
   const query = useQuery(async () => {
     const [day, types] = await Promise.all([api<SupervisorDay>(`/supervisor/promotores/${id}/day`), api<PermissionTypeDef[]>('/supervisor/permission-types')])
     return { day, types }
   }, [id])
+  const entrada = useCascataLista('supervisor-dia', !!query.data)
   const [visit, setVisit] = useState<Visit | null>(null)
   const [type, setType] = useState<PermissionTypeDef | null>(null)
   const [client, setClient] = useState<Client | null>(null)
@@ -65,10 +117,24 @@ export default function PromotorDia() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  if (query.loading && !query.data) return <LoadingView />
-  if (query.error && !query.data) return <ErrorView message={query.error} onRetry={query.refresh} />
+  const titulo = query.data?.day.promotor.name ?? nome ?? 'Dia do promotor'
+  const voltar = router.canGoBack() ? () => router.back() : undefined
+  // Enquanto carrega (ou se falhar), o topo marinho já está lá, com o voltar
+  const casca = (conteudo: ReactNode) => (
+    <View style={estilos.casca}>
+      <TopoTela titulo={titulo} onVoltar={voltar} />
+      {conteudo}
+    </View>
+  )
+  if (query.loading && !query.data) return casca(<LoadingView />)
+  if (query.error && !query.data) return casca(<ErrorView message={query.error} onRetry={query.refresh} />)
   const { day, types } = query.data!
   const pending = day.visits.filter((v) => v.status === 'PENDENTE')
+  const done = day.visits.filter((v) => v.status === 'CONCLUIDA').length
+  const justified = day.visits.filter((v) => v.status === 'JUSTIFICADA').length
+  const inProgress = day.visits.filter((v) => v.status === 'EM_ATENDIMENTO').length
+  const finished = done + justified
+  const total = day.visits.length
   const dayOpen = !day.workDay?.closedAt && !day.workDay?.endedAt
   const orderApplies = !!day.routeOrderEnforced && !day.workDay?.routeOrderWaived && dayOpen
   const dayGeofenceWaived = !!day.workDay?.geofenceWaived
@@ -83,6 +149,14 @@ export default function PromotorDia() {
     api<Client[]>(`/supervisor/clients?promotorId=${encodeURIComponent(id)}${search ? `&search=${encodeURIComponent(search)}` : ''}`)
   // Hoje só entra enquanto o promotor não encerrou o roteiro
   const scheduleDates = Array.from({ length: (day.scheduleDaysAhead ?? 30) + 1 }, (_, i) => addDays(day.date, i)).filter((d) => d !== day.date || dayOpen)
+  // Primeira abertura da sessão: o resumo do topo em fade (a tela já chega deslizando, então o fundo não anima)
+  const entradaTopo = entrada(0) ? cascata(0, motion.cascata.topo, 0, reduzido) : null
+  const jornada = [
+    day.workDay?.startedAt ? `Jornada iniciada às ${formatTime(day.workDay.startedAt)}` : 'Jornada não iniciada',
+    day.workDay?.endedAt ? `encerrada às ${formatTime(day.workDay.endedAt)}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
   function openVisit(v: Visit) {
     setVisit(v)
@@ -187,15 +261,66 @@ export default function PromotorDia() {
   const original = pending.map((v) => v.id)
   const orderChanged = order.some((vid, i) => vid !== original[i])
 
+  // Ações do dia (as raras): as mesmas regras de quando eram botões no topo da tela
+  const acoes: Parameters<typeof ListaAcoes>[0]['acoes'] = []
+  if (pending.length >= 2) {
+    acoes.push({
+      titulo: 'Alterar ordem',
+      onPress: () => {
+        setOrder(original)
+        setNote('')
+        setError(null)
+        setReordering(true)
+      },
+    })
+  }
+  acoes.push({ titulo: 'Incluir visita pontual', onPress: openScheduling })
+  if (dayOpen && day.workDay && !dayGeofenceWaived && day.visits.length > 0) {
+    acoes.push({
+      titulo: 'Liberar a cerca eletrônica do dia',
+      onPress: () => {
+        setNote('')
+        setError(null)
+        setFreeGeofence(true)
+      },
+    })
+  }
+  if (orderApplies && pending.length >= 2) {
+    acoes.push({
+      titulo: 'Liberar o dia sem ordem do roteiro',
+      onPress: () => {
+        setNote('')
+        setError(null)
+        setFreeDay(true)
+      },
+    })
+  }
+
   return (
-    <Screen refreshing={query.refreshing} onRefresh={query.refresh}>
-      <Card>
-        <Text style={styles.sectionTitle}>{day.promotor.name}</Text>
-        <Muted>{formatLongDate(day.date)}</Muted>
-        <Muted>
-          {day.workDay?.startedAt ? `Jornada iniciada às ${formatTime(day.workDay.startedAt)}` : 'Jornada não iniciada'}
-          {day.workDay?.endedAt ? ` · encerrada às ${formatTime(day.workDay.endedAt)}` : ''}
-        </Muted>
+    <Screen padded={false} refreshing={query.refreshing} onRefresh={query.refresh}>
+      <TopoTela titulo={titulo} onVoltar={voltar}>
+        <Animated.View style={[estilos.resumo, entradaTopo]}>
+          <Text style={estilos.topoTexto}>{formatLongDate(day.date)}</Text>
+          <View style={estilos.contagem}>
+            <Animated.Text key={finished} entering={reduzido ? entradaFade : entradaNumero} exiting={reduzido ? saidaFade : saidaNumero} style={typeScale.numeroTopo}>
+              {finished}
+            </Animated.Text>
+            <Text style={[estilos.topoTexto, tabular]}>
+              de {total} {total === 1 ? 'cliente concluído' : 'clientes concluídos'}
+            </Text>
+          </View>
+          <ProgressBar sobreMarinho done={done} justified={justified} inProgress={inProgress} total={total} />
+          <View style={estilos.legenda}>
+            <ItemLegenda cor={colors.sobreMarinho.feito} texto={`${done} ${done === 1 ? 'feito' : 'feitos'}`} />
+            {justified > 0 ? <ItemLegenda cor={colors.sobreMarinho.justificado} texto={`${justified} ${justified === 1 ? 'justificado' : 'justificados'}`} /> : null}
+            {inProgress > 0 ? <ItemLegenda cor={colors.sobreMarinho.emAtendimento} texto={`${inProgress} em atendimento`} /> : null}
+            <ItemLegenda cor={colors.sobreMarinho.aFazer} texto={`${pending.length} a fazer`} />
+          </View>
+          <Text style={[estilos.topoTexto, tabular]}>{jornada}</Text>
+        </Animated.View>
+      </TopoTela>
+
+      <View style={estilos.corpo}>
         {day.workDay?.routeOrderWaived ? <Banner tone="success" text="Ordem do roteiro liberada no dia inteiro." /> : null}
         {dayGeofenceWaived ? <Banner tone="success" text="Cerca eletrônica liberada no dia inteiro." /> : null}
         {awaitingGeofence > 0 ? (
@@ -204,84 +329,59 @@ export default function PromotorDia() {
             text={`${awaitingGeofence === 1 ? '1 atendimento aberto' : `${awaitingGeofence} atendimentos abertos`} fora da cerca, com o check-out esperando a sua liberação. Toque no cliente para liberar.`}
           />
         ) : null}
-        <Button title="Incluir visita pontual" variant="secondary" small onPress={openScheduling} />
-        {dayOpen && day.workDay && !dayGeofenceWaived && day.visits.length > 0 ? (
-          <Button
-            title="Liberar a cerca eletrônica do dia"
-            variant="secondary"
-            small
-            onPress={() => {
-              setNote('')
-              setError(null)
-              setFreeGeofence(true)
-            }}
-          />
-        ) : null}
-        {orderApplies && pending.length >= 2 ? (
-          <Button
-            title="Liberar o dia sem ordem do roteiro"
-            variant="secondary"
-            small
-            onPress={() => {
-              setNote('')
-              setError(null)
-              setFreeDay(true)
-            }}
-          />
-        ) : null}
-      </Card>
 
-      <SectionTitle
-        right={
-          pending.length >= 2 ? (
-            <Button
-              title="Alterar ordem"
-              variant="text"
-              small
-              onPress={() => {
-                setOrder(original)
-                setNote('')
-                setError(null)
-                setReordering(true)
-              }}
-            />
-          ) : null
-        }
-      >
-        Clientes
-      </SectionTitle>
-      <Muted>Toque num cliente para conceder uma liberação.</Muted>
-      {day.visits.length === 0 ? <EmptyState title="Sem clientes neste dia" /> : null}
-      {day.visits.map((v) => (
-        <VisitCard key={v.id} visit={v} dayOpen={dayOpen} dayGeofenceWaived={dayGeofenceWaived} onPress={() => openVisit(v)} />
-      ))}
+        <CabecalhoSecao semLinha titulo="Clientes" contador={total > 0 ? String(total) : null} />
+        <Text style={typeScale.secundario}>Toque num cliente para conceder uma liberação.</Text>
+        {day.visits.length === 0 ? <EmptyState icone="calendar-outline" title="Sem clientes neste dia" /> : null}
+        {day.visits.map((v, i) => (
+          <SaiSeco key={v.id}>
+            <VisitCard visit={v} dayOpen={dayOpen} dayGeofenceWaived={dayGeofenceWaived} entrada={entrada(i)} onPress={() => openVisit(v)} />
+          </SaiSeco>
+        ))}
 
-      {upcoming.length > 0 ? (
-        <>
-          <SectionTitle>Visitas pontuais agendadas</SectionTitle>
-          {upcoming.map((s) => (
-            <UpcomingCard key={s.id} item={s} today={day.date} onRemove={() => cancelScheduled({ id: s.id, clientName: s.client.name, date: s.date })} />
-          ))}
-        </>
-      ) : null}
+        <Lugar style={estilos.acoes}>
+          <ListaAcoes acoes={acoes} />
+        </Lugar>
+
+        {upcoming.length > 0 ? (
+          <Lugar>
+            <CabecalhoSecao titulo="Visitas pontuais agendadas" contador={String(upcoming.length)} />
+          </Lugar>
+        ) : null}
+        {upcoming.map((s) => (
+          <SaiSeco key={s.id}>
+            <UpcomingCard item={s} today={day.date} onRemove={() => cancelScheduled({ id: s.id, clientName: s.client.name, date: s.date })} />
+          </SaiSeco>
+        ))}
+      </View>
 
       <Sheet visible={!!visit} title={visit ? `Liberar: ${visit.client.name}` : ''} onClose={closeAll}>
         {visit ? (
           <>
             {visit.origin === 'PONTUAL' && visit.scheduled && visit.status === 'PENDENTE' ? (
-              <Button
-                title="Remover esta visita pontual"
-                variant="secondary"
-                small
-                onPress={() => cancelScheduled({ id: visit.scheduled!.id, clientName: visit.client.name, date: visit.date })}
+              <ListaAcoes
+                acoes={[
+                  {
+                    titulo: 'Remover esta visita pontual',
+                    perigo: true,
+                    onPress: () => cancelScheduled({ id: visit.scheduled!.id, clientName: visit.client.name, date: visit.date }),
+                  },
+                ]}
               />
             ) : null}
             {visitTypes.length === 0 ? <Banner tone="info" text="Nenhuma liberação disponível para esta visita no estado atual." /> : null}
             {visitTypes.map((t) => (
-              <Pressable key={t.type} onPress={() => setType(t)} style={[styles.option, type?.type === t.type && styles.optionActive]}>
+              <Pressavel
+                key={t.type}
+                accessibilityRole="button"
+                accessibilityState={{ selected: type?.type === t.type }}
+                escala={motion.escala.cartao}
+                onPress={() => setType(t)}
+                style={[styles.option, type?.type === t.type && styles.optionActive]}
+              >
                 <Text style={styles.optionText}>{t.label}</Text>
                 <Muted>{t.description}</Muted>
-              </Pressable>
+              </Pressavel>
             ))}
             {type?.type === 'SUBSTITUIR_CLIENTE' ? (
               <>
@@ -319,14 +419,14 @@ export default function PromotorDia() {
         <Button title="Aplicar nova ordem" loading={busy} disabled={!orderChanged} onPress={() => grant({ type: 'ALTERAR_ORDEM', payload: { order } })} />
       </Sheet>
 
-      <Sheet visible={freeDay} title="Dia sem ordem do roteiro" onClose={closeAll}>
+      <Sheet visible={freeDay} title="Dia sem ordem do roteiro" flutuante onClose={closeAll}>
         <Muted>{types.find((t) => t.type === 'LIVRE_ORDEM_DIA')?.description}</Muted>
         <Field label="Observação para o promotor" value={note} onChangeText={setNote} multiline placeholder="Opcional" />
         {error ? <Banner tone="danger" text={error} /> : null}
         <Button title="Conceder liberação" loading={busy} onPress={() => grant({ type: 'LIVRE_ORDEM_DIA' })} />
       </Sheet>
 
-      <Sheet visible={freeGeofence} title="Liberar a cerca eletrônica do dia" onClose={closeAll}>
+      <Sheet visible={freeGeofence} title="Liberar a cerca eletrônica do dia" flutuante onClose={closeAll}>
         <Muted>{types.find((t) => t.type === 'CERCA_LIVRE_DIA')?.description}</Muted>
         <Muted>Os pedidos de liberação de cerca deste promotor que estão aguardando ficam resolvidos junto.</Muted>
         <Field label="Observação para o promotor" value={note} onChangeText={setNote} multiline placeholder="Opcional" />
@@ -347,11 +447,13 @@ export default function PromotorDia() {
         </ScrollView>
         <Text style={styles.label}>Cliente</Text>
         {client ? (
-          <Card>
-            <Text style={styles.optionText}>{client.name}</Text>
-            {client.city ? <Muted>{placeOf(client)}</Muted> : null}
-            <Button title="Trocar cliente" variant="text" small onPress={() => setClient(null)} />
-          </Card>
+          <CartaoItem
+            icone="storefront-outline"
+            tomIcone="azul"
+            titulo={client.name}
+            descricao={client.city ? placeOf(client) : null}
+            acao={<LinkAcao titulo="Trocar cliente" onPress={() => setClient(null)} />}
+          />
         ) : (
           <ClientSearch
             fetcher={searchClients}
@@ -400,44 +502,71 @@ export default function PromotorDia() {
   )
 }
 
-function DateChip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
+/** Item da legenda do topo: o ponto na cor clara do status e o texto. */
+function ItemLegenda({ cor, texto }: { cor: string; texto: string }) {
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      onPress={onPress}
-      style={{
-        minHeight: sizes.toque,
-        justifyContent: 'center',
-        paddingHorizontal: space.md,
-        borderRadius: radius.md,
-        borderWidth: borders.campo,
-        borderColor: active ? colors.marinho : colors.bordaCampo,
-        backgroundColor: colors.superficie,
-      }}
-    >
-      <Text style={[typeScale.rotulo, { color: active ? colors.marinho : colors.textoSecundario }]}>{label}</Text>
-    </Pressable>
+    <View style={estilos.legendaItem}>
+      <View style={[estilos.legendaPonto, { backgroundColor: cor }]} />
+      <Text style={[estilos.topoTexto, tabular]}>{texto}</Text>
+    </View>
   )
 }
 
-function UpcomingCard({ item, today, onRemove }: { item: ScheduledVisit; today: string; onRemove: () => void }) {
+/** Dia da visita pontual: a escolhida com a borda marinho. */
+function DateChip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
   return (
-    <Card>
-      <Row style={{ justifyContent: 'space-between' }}>
-        <Text style={styles.optionText}>{formatShortDay(item.date, today)}</Text>
-        <Muted>por {item.createdBy.name}</Muted>
-      </Row>
-      <Text style={styles.sectionTitle} numberOfLines={2}>
-        {item.client.name}
-      </Text>
-      {item.client.city ? <Muted numberOfLines={1}>{placeOf(item.client)}</Muted> : null}
-      {!isDefaultStructure(item.modules) ? <Muted>Estrutura: {structureLabel(item.modules)}</Muted> : null}
-      {item.activity ? <Muted>Atividade: {item.activity.title}</Muted> : null}
-      {item.note ? <Muted>Recado: {item.note}</Muted> : null}
-      <View style={{ alignItems: 'flex-start' }}>
-        <Button title="Remover" variant="text" small onPress={onRemove} />
-      </View>
-    </Card>
+    <Pressavel
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      style={[estilos.chip, active && estilos.chipAtivo]}
+    >
+      <Text style={[typeScale.rotulo, { color: active ? colors.marinho : colors.textoSecundario }]}>{label}</Text>
+    </Pressavel>
   )
 }
+
+/** Visita pontual de outro dia, no card padrão: o dia e quem incluiu em cima, o cliente, os detalhes e "Remover". */
+function UpcomingCard({ item, today, onRemove }: { item: ScheduledVisit; today: string; onRemove: () => void }) {
+  const temDetalhes = !isDefaultStructure(item.modules) || !!item.activity || !!item.note
+  return (
+    <CartaoItem
+      icone="calendar-outline"
+      tomIcone="azul"
+      sobre={`${formatShortDay(item.date, today)} · por ${item.createdBy.name}`}
+      titulo={item.client.name}
+      descricao={item.client.city ? placeOf(item.client) : null}
+      acao={<LinkAcao titulo="Remover" perigo onPress={onRemove} />}
+    >
+      {temDetalhes ? (
+        <>
+          {!isDefaultStructure(item.modules) ? <Text style={typeScale.secundario}>Estrutura: {structureLabel(item.modules)}</Text> : null}
+          {item.activity ? <Text style={typeScale.secundario}>Atividade: {item.activity.title}</Text> : null}
+          {item.note ? <Text style={typeScale.secundario}>Recado: {item.note}</Text> : null}
+        </>
+      ) : null}
+    </CartaoItem>
+  )
+}
+
+const estilos = StyleSheet.create({
+  casca: { flex: 1, backgroundColor: colors.fundo },
+  resumo: { gap: space.sm },
+  topoTexto: { ...typeScale.secundario, color: colors.sobreMarinhoTexto },
+  contagem: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', columnGap: space.sm, marginTop: space.xs },
+  legenda: { flexDirection: 'row', flexWrap: 'wrap', columnGap: space.md, rowGap: space.xs },
+  legendaItem: { flexDirection: 'row', alignItems: 'center', gap: space.xs + space.xs / 2 },
+  legendaPonto: { width: space.sm, height: space.sm, borderRadius: space.xs },
+  corpo: { paddingHorizontal: space.lg, paddingTop: space.lg, gap: space.sm },
+  acoes: { marginTop: space.md },
+  chip: {
+    minHeight: sizes.toque,
+    justifyContent: 'center',
+    paddingHorizontal: space.md,
+    borderRadius: radius.md,
+    borderWidth: borders.campo,
+    borderColor: colors.bordaCampo,
+    backgroundColor: colors.superficie,
+  },
+  chipAtivo: { borderColor: colors.marinho },
+})

@@ -1,12 +1,14 @@
 import { useRouter } from 'expo-router'
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Switch, Text, View } from 'react-native'
-import { Banner, Button, Card, Field, LoadingView, Muted, Row, Screen, styles } from '@/components/ui'
+import { Alert, StyleSheet, Switch, Text, View } from 'react-native'
+import Animated from 'react-native-reanimated'
+import { Banner, BarraFixa, Button, CabecalhoSecao, CartaoItem, EmptyState, Field, LoadingView, Screen } from '@/components/ui'
 import { dayClosed, useDay } from '@/features/promotor/DayContext'
 import { ReasonOptions } from '@/features/promotor/ReasonOptions'
 import { api, ApiError, errorMessage } from '@/lib/api'
 import { getQuickLocation } from '@/lib/location'
-import { borders, colors, elevated, space } from '@/lib/theme'
+import { entradaFade, entradaTroca, saidaFade, saidaTroca, useMovimento } from '@/lib/motion'
+import { borders, colors, radius, sizes, space, type } from '@/lib/theme'
 import { cancelTimeAlerts } from '@/lib/timing'
 import { flushQueue, stopTracking } from '@/lib/tracking'
 
@@ -15,9 +17,14 @@ type Entry = { reasonId: string | null; text: string }
 /**
  * Encerrar o roteiro do dia. Com a regra de roteiro completo, os clientes sem atendimento
  * precisam ser justificados um a um (ou com o mesmo motivo para todos) na mesma ação.
+ *
+ * Visual: o atendimento aberto e cada cliente sem atendimento no card padrão; o contador do bloco mostra quantos já
+ * estão justificados; o botão fica na barra fixa de baixo. Ligar "o mesmo motivo para todos" troca os cards no lugar
+ * (o antigo sai e o novo entra, em fade).
  */
 export default function EncerrarRoteiro() {
   const router = useRouter()
+  const { reduzido } = useMovimento()
   const { day, reload } = useDay()
   const [entries, setEntries] = useState<Record<string, Entry>>({})
   const [same, setSame] = useState(false)
@@ -42,6 +49,9 @@ export default function EncerrarRoteiro() {
   const isStarted = (e: Entry) => !!e.reasonId || e.text.trim().length > 0
   const toSend = pending.filter((v) => (required ? true : isStarted(entryOf(v.id))))
   const ready = toSend.every((v) => isFilled(entryOf(v.id)))
+  // Contador do bloco: quantos já estão justificados (âmbar enquanto falta, verde quando estão todos)
+  const justificados = pending.filter((v) => isFilled(entryOf(v.id))).length
+  const tomContador = justificados === pending.length ? 'feito' : required ? 'pendente' : 'neutro'
 
   async function submit() {
     setBusy(true)
@@ -86,7 +96,7 @@ export default function EncerrarRoteiro() {
   if (dayClosed(day)) {
     return (
       <Screen>
-        <Banner tone="success" text="O roteiro de hoje já está encerrado." />
+        <EmptyState icone="flag-outline" title="O roteiro de hoje já está encerrado" />
       </Screen>
     )
   }
@@ -94,30 +104,37 @@ export default function EncerrarRoteiro() {
   return (
     <Screen
       footer={
-        <View style={{ padding: space.lg, borderTopWidth: borders.fina, borderColor: colors.divisoria, backgroundColor: colors.superficie, ...elevated }}>
+        <BarraFixa>
           <Button
             title={pending.length > 0 ? 'Justificar e encerrar roteiro' : 'Encerrar roteiro'}
+            icone="flag-outline"
             onPress={submit}
             loading={busy}
             disabled={!!inProgress || !ready}
             missing={inProgress ? 'Faça o check-out do atendimento aberto' : 'Escolha o motivo e explique cada cliente sem atendimento'}
           />
-        </View>
+        </BarraFixa>
       }
     >
       {inProgress ? (
-        <Card variant="emAtendimento">
-          <Text style={styles.optionText}>Atendimento em andamento em {inProgress.client.name}</Text>
-          <Muted>Faça o check-out desse cliente antes de encerrar o roteiro.</Muted>
-          <Button title="Ir para o atendimento" onPress={() => router.replace(`/promotor/visita/${inProgress.id}`)} />
-        </Card>
+        <CartaoItem
+          icone="time-outline"
+          sobre="Atendimento em andamento"
+          titulo={inProgress.client.name}
+          descricao="Faça o check-out desse cliente antes de encerrar o roteiro."
+          acao={
+            <Button title="Ir para o atendimento" icone="arrow-forward" iconeDepois small onPress={() => router.replace(`/promotor/visita/${inProgress.id}`)} />
+          }
+        />
       ) : null}
 
       {pending.length === 0 ? (
-        <Card>
-          <Text style={styles.sectionTitle}>Tudo certo</Text>
-          <Muted>Todos os clientes do dia foram atendidos ou justificados. Ao encerrar, o envio da sua localização é interrompido.</Muted>
-        </Card>
+        <CartaoItem
+          icone="checkmark"
+          tomIcone="verde"
+          titulo="Tudo certo"
+          descricao="Todos os clientes do dia foram atendidos ou justificados. Ao encerrar, o envio da sua localização é interrompido."
+        />
       ) : (
         <>
           <Banner
@@ -128,52 +145,89 @@ export default function EncerrarRoteiro() {
                 : `Ainda há ${pending.length} cliente(s) sem atendimento. Os que não forem justificados ficam como "não feito".`
             }
           />
+
+          <CabecalhoSecao titulo="Justificativas" contador={`${justificados} de ${pending.length}`} tom={tomContador} />
+
           {pending.length > 1 ? (
-            <Card>
-              <Row style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}>
-                <Text style={[styles.optionText, { flex: 1 }]}>Usar o mesmo motivo e texto para todos</Text>
-                <Switch value={same} onValueChange={setSame} trackColor={{ true: colors.marinho }} />
-              </Row>
-            </Card>
+            <View style={estilos.mesmo}>
+              <Text style={[type.textoForte, estilos.mesmoTexto]}>Usar o mesmo motivo e texto para todos</Text>
+              <Switch
+                value={same}
+                onValueChange={setSame}
+                accessibilityLabel="Usar o mesmo motivo e texto para todos"
+                trackColor={{ true: colors.marinho, false: colors.desabilitadoFundo }}
+                thumbColor={colors.branco}
+              />
+            </View>
           ) : null}
 
-          {same ? (
-            <Card>
-              <Text style={styles.label}>Motivo para os {pending.length} clientes</Text>
-              <ReasonOptions reasons={day.reasons} value={shared.reasonId} onChange={(reasonId) => setShared({ ...shared, reasonId })} />
-              <Field
-                label="O que aconteceu"
-                value={shared.text}
-                onChangeText={(text) => setShared({ ...shared, text })}
-                multiline
-                hint={`${shared.text.trim().length}/${min} caracteres no mínimo`}
-              />
-              <Muted>Clientes: {pending.map((v) => v.client.name).join(', ')}</Muted>
-            </Card>
-          ) : (
-            pending.map((v) => {
-              const entry = entries[v.id] ?? { reasonId: null, text: '' }
-              const set = (patch: Partial<Entry>) => setEntries((prev) => ({ ...prev, [v.id]: { ...entry, ...patch } }))
-              return (
-                <Card key={v.id} style={errors[v.id] ? { borderColor: colors.naoFeito, borderWidth: borders.campo } : undefined}>
-                  <Text style={styles.optionText}>
-                    {v.position}. {v.client.name}
-                  </Text>
-                  <ReasonOptions reasons={day.reasons} value={entry.reasonId} onChange={(reasonId) => set({ reasonId })} />
-                  <Field
-                    value={entry.text}
-                    onChangeText={(text) => set({ text })}
-                    multiline
-                    placeholder="Explique por que não atendeu"
-                    error={errors[v.id] ?? null}
-                    hint={`${entry.text.trim().length}/${min} caracteres no mínimo`}
-                  />
-                </Card>
-              )
-            })
-          )}
+          {/* Um card para todos ou um por cliente: o antigo sai e o novo entra no lugar */}
+          <Animated.View key={same ? 'todos' : 'cada'} entering={reduzido ? entradaFade : entradaTroca} exiting={reduzido ? saidaFade : saidaTroca} style={estilos.bloco}>
+            {same ? (
+              <CartaoItem
+                icone="chatbubble-outline"
+                tomIcone="ambar"
+                titulo={`Motivo para os ${pending.length} clientes`}
+                descricao={`Clientes: ${pending.map((v) => v.client.name).join(', ')}`}
+              >
+                <ReasonOptions reasons={day.reasons} value={shared.reasonId} onChange={(reasonId) => setShared({ ...shared, reasonId })} />
+                <Field
+                  label="O que aconteceu"
+                  value={shared.text}
+                  onChangeText={(text) => setShared({ ...shared, text })}
+                  multiline
+                  hint={`${shared.text.trim().length}/${min} caracteres no mínimo`}
+                />
+              </CartaoItem>
+            ) : (
+              pending.map((v) => {
+                const entry = entries[v.id] ?? { reasonId: null, text: '' }
+                const set = (patch: Partial<Entry>) => setEntries((prev) => ({ ...prev, [v.id]: { ...entry, ...patch } }))
+                return (
+                  <CartaoItem
+                    key={v.id}
+                    icone="chatbubble-outline"
+                    tomIcone="ambar"
+                    sobre={`${v.position}º do roteiro`}
+                    titulo={v.client.name}
+                    destaque={!!errors[v.id]}
+                  >
+                    <ReasonOptions reasons={day.reasons} value={entry.reasonId} onChange={(reasonId) => set({ reasonId })} />
+                    <Field
+                      accessibilityLabel={`O que aconteceu em ${v.client.name}`}
+                      value={entry.text}
+                      onChangeText={(text) => set({ text })}
+                      multiline
+                      placeholder="Explique por que não atendeu"
+                      error={errors[v.id] ?? null}
+                      hint={`${entry.text.trim().length}/${min} caracteres no mínimo`}
+                    />
+                  </CartaoItem>
+                )
+              })
+            )}
+          </Animated.View>
         </>
       )}
     </Screen>
   )
 }
+
+
+const estilos = StyleSheet.create({
+  bloco: { gap: space.sm },
+  // A chave "o mesmo para todos": uma linha branca com borda fina, o texto encolhe antes da chave
+  mesmo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    minHeight: sizes.toque,
+    backgroundColor: colors.superficie,
+    borderRadius: radius.cartaoAtividade,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
+    paddingVertical: space.sm,
+    paddingHorizontal: space.md + space.xs / 2,
+  },
+  mesmoTexto: { flex: 1, flexShrink: 1 },
+})

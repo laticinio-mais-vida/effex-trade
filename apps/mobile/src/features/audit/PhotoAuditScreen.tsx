@@ -1,16 +1,33 @@
+import Ionicons from '@expo/vector-icons/Ionicons'
 import { Image } from 'expo-image'
 import { useFocusEffect } from 'expo-router'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, FlatList, Keyboard, RefreshControl, Text, View } from 'react-native'
-import { Badge, Banner, Button, Card, CheckOption, DecisionPair, EmptyState, Field, Muted, MultiPickerSheet, Row, Segmented, Sheet, styles } from '@/components/ui'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { ActivityIndicator, FlatList, Keyboard, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
+import Animated, { LayoutAnimationConfig } from 'react-native-reanimated'
+import {
+  Banner,
+  Button,
+  CartaoItem,
+  CheckOption,
+  DecisionPair,
+  EmptyState,
+  Field,
+  MultiPickerSheet,
+  Pressavel,
+  Row,
+  Segmented,
+  Sheet,
+  type ButtonVariant,
+} from '@/components/ui'
 import { FilterChip } from '@/features/audit/FilterChip'
 import { PhotoViewer, useViewerTyping, ViewerFooter, ViewerInfo } from '@/features/PhotoViewer'
 import { api, errorMessage } from '@/lib/api'
 import { resolveUrl } from '@/lib/config'
 import { emitBadgesChanged } from '@/lib/events'
-import { auditStatusInfo, formatDate, formatTime, MIN_JUSTIFICATION, photoPendingInfo, photoTypeLabels, todayLocal } from '@/lib/format'
-import { colors, radius, sizes, space } from '@/lib/theme'
-import type { Audit, AuditPhoto, Paged, PhotoType, Role } from '@/lib/types'
+import { auditStatusInfo, formatDate, formatDateTime, formatTime, MIN_JUSTIFICATION, photoPendingInfo, photoTypeLabels, roleLabels, todayLocal } from '@/lib/format'
+import { entradaFade } from '@/lib/motion'
+import { borders, colors, coresStatus, motion, radius, sizes, space, tabular, type, type TomStatus } from '@/lib/theme'
+import type { Audit, AuditPhoto, Paged, PhotoType } from '@/lib/types'
 
 type Status = 'pendentes' | 'auditadas' | 'todas'
 type Month = 'atual' | 'anterior'
@@ -18,11 +35,12 @@ type Month = 'atual' | 'anterior'
 type Period = { months: Month[]; custom: { from: string; to: string } | null }
 type Filters = { clientIds: string[]; promotorIds: string[]; types: PhotoType[]; period: Period }
 
-const roleLabels: Partial<Record<Role, string>> = { VENDEDOR: 'vendedor', SUPERVISOR: 'supervisor', ADMIN: 'administrador' }
 type FilterOptions = { clients: { id: string; name: string; city: string | null }[]; promotores: { id: string; name: string }[] }
 
 const PAGE_SIZE = 20
 const NO_FILTERS: Filters = { clientIds: [], promotorIds: [], types: [], period: { months: [], custom: null } }
+/** Colunas da grade de fotos */
+const COLUNAS = 2
 
 /** Primeiro e último dia do mês de `today` deslocado de `offset` meses. */
 function monthRange(today: string, offset: number) {
@@ -78,8 +96,13 @@ function parseDate(text: string) {
 /**
  * Auditoria de fotos: o vendedor audita fotos dos seus clientes; o supervisor, as da equipe
  * (e vê a decisão do vendedor em "Outras auditorias").
+ *
+ * As fotos ficam numa grade de cards brancos (a foto em cima, o texto embaixo e o estado da avaliação em texto
+ * colorido). É uma lista longa e infinita: sem entrada nem cascata, só o toque em cada card.
  */
 export function PhotoAuditScreen() {
+  const { width } = useWindowDimensions()
+  const [largura, setLargura] = useState(width)
   const [status, setStatus] = useState<Status>('pendentes')
   const [filters, setFilters] = useState<Filters>(NO_FILTERS)
   const [options, setOptions] = useState<FilterOptions>({ clients: [], promotores: [] })
@@ -168,9 +191,11 @@ export function PhotoAuditScreen() {
   const clientLabel = chipLabel(filters.clientIds, (id) => options.clients.find((c) => c.id === id)?.name, 'Cliente', 'clientes')
   const promotorLabel = chipLabel(filters.promotorIds, (id) => options.promotores.find((p) => p.id === id)?.name, 'Promotor', 'promotores')
   const typeLabel = chipLabel(filters.types, (t) => photoTypeLabels[t as PhotoType], 'Tipo', 'tipos')
+  // Largura de cada card: a da lista sem as margens, dividida pelas colunas (com o vão entre elas)
+  const larguraCartao = Math.floor((largura - space.lg * 2 - space.sm * (COLUNAS - 1)) / COLUNAS)
 
   const header = (
-    <View style={{ gap: space.md, marginBottom: space.md }}>
+    <View style={estilos.cabecalho}>
       <Segmented
         value={status}
         onChange={setStatus}
@@ -186,21 +211,24 @@ export function PhotoAuditScreen() {
         <FilterChip label={promotorLabel} active={filters.promotorIds.length > 0} onPress={() => setPicker('promotor')} />
         <FilterChip label={typeLabel} active={filters.types.length > 0} onPress={() => setPicker('type')} />
       </Row>
-      <Muted>
+      <Text style={[type.secundario, tabular]}>
         {total} foto(s) · {range ? `${formatDate(range.from)} a ${formatDate(range.to)}` : 'últimos 7 dias'}
-      </Muted>
+      </Text>
       {error ? <Banner tone="danger" text={error} /> : null}
     </View>
   )
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.fundo }}>
+    <View style={estilos.tela}>
       <FlatList
         data={items}
         keyExtractor={(p) => p.id}
-        contentContainerStyle={{ padding: space.lg, paddingBottom: space.xxl + space.sm }}
+        numColumns={COLUNAS}
+        onLayout={(e) => setLargura(e.nativeEvent.layout.width)}
+        contentContainerStyle={estilos.lista}
+        columnWrapperStyle={estilos.linhaGrade}
         ListHeaderComponent={header}
-        ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
+        ItemSeparatorComponent={Separador}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(1, 'refresh')} colors={[colors.marinho]} />}
         onEndReachedThreshold={0.4}
         onEndReached={() => {
@@ -208,13 +236,17 @@ export function PhotoAuditScreen() {
         }}
         ListEmptyComponent={
           loading ? (
-            <ActivityIndicator color={colors.marinho} style={{ marginTop: space.xxl + space.sm }} />
+            <ActivityIndicator color={colors.marinho} style={estilos.carregando} />
           ) : (
-            <EmptyState title={status === 'pendentes' ? 'Nenhuma foto para auditar' : 'Nenhuma foto encontrada'} text="Puxe para baixo para atualizar." />
+            <EmptyState
+              icone="images-outline"
+              title={status === 'pendentes' ? 'Nenhuma foto para auditar' : 'Nenhuma foto encontrada'}
+              text="Puxe para baixo para atualizar."
+            />
           )
         }
-        ListFooterComponent={loadingMore ? <ActivityIndicator color={colors.marinho} style={{ marginTop: space.md }} /> : undefined}
-        renderItem={({ item }) => <PhotoRow photo={item} onPress={() => setSelected(item.id)} />}
+        ListFooterComponent={loadingMore ? <ActivityIndicator color={colors.marinho} style={estilos.carregandoMais} /> : undefined}
+        renderItem={({ item }) => <CartaoFoto photo={item} largura={larguraCartao} onPress={() => setSelected(item.id)} />}
       />
 
       <PeriodSheet
@@ -258,8 +290,12 @@ export function PhotoAuditScreen() {
   )
 }
 
+function Separador() {
+  return <View style={estilos.separador} />
+}
+
 /**
- * Período das fotos: mês atual e mês anterior podem ser marcados juntos (os dois meses);
+ * Período das fotos (folha flutuante): mês atual e mês anterior podem ser marcados juntos (os dois meses);
  * o período livre substitui os meses e só vale ao tocar em "Aplicar período".
  */
 function PeriodSheet({ visible, period, onChange, onClose }: { visible: boolean; period: Period; onChange: (p: Period) => void; onClose: () => void }) {
@@ -297,7 +333,7 @@ function PeriodSheet({ visible, period, onChange, onClose }: { visible: boolean;
   }
 
   return (
-    <Sheet visible={visible} title="Filtrar por período" onClose={onClose}>
+    <Sheet visible={visible} title="Filtrar por período" onClose={onClose} flutuante>
       <CheckOption
         label="Últimos 7 dias"
         detail="Padrão"
@@ -312,11 +348,11 @@ function PeriodSheet({ visible, period, onChange, onClose }: { visible: boolean;
       <CheckOption label="Período livre" detail="Escolha a data de início e a de fim" checked={custom} onPress={toggleCustom} />
       {custom ? (
         <>
-          <Row style={{ alignItems: 'flex-start' }}>
-            <View style={{ flex: 1 }}>
+          <Row style={estilos.datas}>
+            <View style={estilos.data}>
               <Field label="De" value={from} onChangeText={(t) => setFrom(maskDate(t))} placeholder="DD/MM/AAAA" keyboardType="number-pad" maxLength={10} error={fromError} />
             </View>
-            <View style={{ flex: 1 }}>
+            <View style={estilos.data}>
               <Field label="Até" value={to} onChangeText={(t) => setTo(maskDate(t))} placeholder="DD/MM/AAAA" keyboardType="number-pad" maxLength={10} error={toError} />
             </View>
           </Row>
@@ -336,50 +372,142 @@ function PeriodSheet({ visible, period, onChange, onClose }: { visible: boolean;
   )
 }
 
-function PhotoRow({ photo, onPress }: { photo: AuditPhoto; onPress: () => void }) {
-  const mine = photo.myAudit ? auditStatusInfo[photo.myAudit.status] : null
+/** Estado de uma auditoria em texto colorido: "Aprovada por você", "Reprovada por Ana". */
+function estadoAuditoria(audit: Audit, quem: string): { texto: string; tom: TomStatus } {
+  return { texto: `${auditStatusInfo[audit.status].label} por ${quem}`, tom: audit.status === 'APROVADA' ? 'feito' : 'naoFeito' }
+}
+
+/** Estado em texto colorido, com o ✓ antes quando é feito (o mesmo do rodapé do card padrão). */
+function LinhaEstado({ texto, tom }: { texto: string; tom: TomStatus }) {
   return (
-    <Card onPress={onPress} style={{ flexDirection: 'row', gap: space.md, padding: space.md }}>
-      <Image
-        source={{ uri: resolveUrl(photo.url) }}
-        style={{ width: sizes.miniatura, height: sizes.miniatura, borderRadius: radius.sm, backgroundColor: colors.neutroSuave }}
-        contentFit="cover"
-      />
-      <View style={{ flex: 1, gap: space.xs }}>
-        <Text style={styles.sectionTitle} numberOfLines={1}>
-          {photo.client.name}
-        </Text>
-        <Muted>
-          {photoTypeLabels[photo.type]} · <Text style={styles.number}>{formatDate(photo.visit.date)} {formatTime(photo.takenAt)}</Text>
-        </Muted>
-        <Muted>Promotor: {photo.promotor.name}</Muted>
-        <Row>
-          {mine ? <Badge label={`Você: ${mine.label}`} tone={mine.tone} /> : <Badge label={photoPendingInfo.label} tone={photoPendingInfo.tone} />}
-          {photo.otherAudits.map((a) => (
-            <Badge key={a.id} label={`${a.auditor.name.split(' ')[0]}: ${auditStatusInfo[a.status].label}`} tone={auditStatusInfo[a.status].tone} />
-          ))}
-        </Row>
-      </View>
-    </Card>
+    <View style={estilos.estado}>
+      {tom === 'feito' ? <Ionicons name="checkmark" size={sizes.iconeComTexto} color={colors.feito} /> : null}
+      <Text style={[type.rotulo, estilos.encolhe, { color: coresStatus[tom] }]}>{texto}</Text>
+    </View>
   )
 }
 
-function AuditLine({ audit, title }: { audit: Audit; title: string }) {
-  const info = auditStatusInfo[audit.status]
+/**
+ * Card da grade: a foto em cima, o tipo e a hora, o cliente, o promotor e, no pé, o estado da sua avaliação (Pendente
+ * em âmbar, Aprovada em verde, Reprovada em vermelho) e o de quem mais avaliou. Tocar abre a foto.
+ */
+function CartaoFoto({ photo, largura, onPress }: { photo: AuditPhoto; largura: number; onPress: () => void }) {
+  const principal = photo.myAudit ? estadoAuditoria(photo.myAudit, 'você') : { texto: photoPendingInfo.label, tom: 'pendente' as const }
+  const outros = photo.otherAudits.map((a) => ({ id: a.id, ...estadoAuditoria(a, a.auditor.name.split(' ')[0] || a.auditor.name) }))
+  // Só dia e mês, porque o card é estreito (a data inteira aparece ao abrir a foto)
+  const quando = `${formatDate(photo.visit.date).slice(0, 5)} ${formatTime(photo.takenAt)}`
+  const rotulo = [photo.client.name, photoTypeLabels[photo.type], quando, photo.promotor.name, principal.texto, ...outros.map((o) => o.texto)].join(', ')
   return (
-    <Card style={{ padding: space.md }}>
-      <Row>
-        <Text style={styles.optionText}>{title}</Text>
-        <Badge label={info.label} tone={info.tone} />
-      </Row>
-      {audit.justification ? <Text style={styles.text}>"{audit.justification}"</Text> : null}
-      {audit.review ? (
-        <Muted>
-          Conferida por {audit.review.supervisor.name}: {audit.review.verdict === 'CORRETA' ? 'correta' : 'incorreta'}
-          {audit.review.comment ? ` - ${audit.review.comment}` : ''}
-        </Muted>
+    <Pressavel accessibilityRole="button" accessibilityLabel={rotulo} onPress={onPress} escala={motion.escala.cartao} style={[estilos.cartaoFoto, { width: largura }]}>
+      <Image source={{ uri: resolveUrl(photo.url) }} style={estilos.fotoGrade} contentFit="cover" transition={motion.duracao.rapida} />
+      <View style={estilos.cartaoFotoTextos}>
+        <Text style={[type.sobretitulo, tabular]}>
+          {photoTypeLabels[photo.type]} · {quando}
+        </Text>
+        <Text style={type.tituloAtividade}>{photo.client.name}</Text>
+        <Text style={type.secundario}>{photo.promotor.name}</Text>
+        <View style={estilos.cartaoFotoPe}>
+          <LinhaEstado texto={principal.texto} tom={principal.tom} />
+          {outros.map((o) => (
+            <LinhaEstado key={o.id} texto={o.texto} tom={o.tom} />
+          ))}
+        </View>
+      </View>
+    </Pressavel>
+  )
+}
+
+// Peças do painel do visualizador de fotos, usadas também na conferência dos vendedores, nas contestações e nas
+// recusadas do promotor.
+
+/**
+ * Conteúdo do painel de uma foto. O que já está lá quando a foto abre (ou quando passa para a próxima) não anima; só
+ * o que surge depois (a caixa do motivo, um aviso de erro). Um bloco só, para o "não animar" valer também na saída.
+ */
+export function ConteudoPainel({ children }: { children: ReactNode }) {
+  return (
+    <LayoutAnimationConfig skipEntering skipExiting>
+      <View style={estilos.painel}>{children}</View>
+    </LayoutAnimationConfig>
+  )
+}
+
+/** Topo do painel: o cliente (título de bloco) e a linha com o tipo, a data e quem tirou. */
+export function CabecalhoFoto({ titulo, detalhe }: { titulo: string; detalhe: string }) {
+  return (
+    <View style={estilos.cabecalhoFoto}>
+      <Text style={type.tituloBloco} accessibilityRole="header">
+        {titulo}
+      </Text>
+      <Text style={[type.secundario, tabular]}>{detalhe}</Text>
+    </View>
+  )
+}
+
+/** Uma auditoria da foto no card padrão: quem e quando, a justificativa e, no rodapé, Aprovada ou Reprovada. */
+export function CartaoAuditoria({ audit, titulo }: { audit: Audit; titulo: string }) {
+  const r = audit.review
+  return (
+    <CartaoItem
+      sobre={formatDateTime(audit.createdAt)}
+      titulo={titulo}
+      descricao={audit.justification ? `"${audit.justification}"` : null}
+      status={{ texto: auditStatusInfo[audit.status].label, tom: audit.status === 'APROVADA' ? 'feito' : 'naoFeito' }}
+    >
+      {r ? (
+        <Text style={type.secundario}>
+          Conferida por {r.supervisor.name}: {r.verdict === 'CORRETA' ? 'correta' : 'incorreta'}
+          {r.comment ? ` - ${r.comment}` : ''}
+        </Text>
       ) : null}
-    </Card>
+    </CartaoItem>
+  )
+}
+
+/**
+ * Caixa de escrever o motivo (reprovar, marcar incorreta, negar, contestar), no desenho da folha flutuante: título
+ * forte, o campo e, embaixo, "Voltar" em texto e o botão cheio. Sem o X da folha, porque o X do visualizador (fechar a
+ * foto) fica logo acima. Fica no alto do painel do visualizador, e não numa folha por cima dele, porque no Android o
+ * teclado cobriria a folha (o visualizador encolhe a foto para o teclado abrir embaixo da caixa; ver useViewerTyping).
+ * Aparece em fade de 200 ms.
+ */
+export function CaixaMotivo({
+  titulo,
+  valor,
+  onChange,
+  placeholder,
+  dica,
+  acao,
+  onVoltar,
+}: {
+  titulo: string
+  valor: string
+  onChange: (texto: string) => void
+  placeholder?: string
+  dica: string
+  acao: { titulo: string; variante: ButtonVariant; loading: boolean; onPress: () => void }
+  onVoltar: () => void
+}) {
+  const curto = valor.trim().length < MIN_JUSTIFICATION
+  return (
+    <Animated.View entering={entradaFade} style={estilos.caixa}>
+      <Text style={type.tituloBloco} accessibilityRole="header">
+        {titulo}
+      </Text>
+      <Field value={valor} onChangeText={onChange} multiline autoFocus placeholder={placeholder} hint={dica} accessibilityLabel={titulo} />
+      <View style={estilos.caixaAcoes}>
+        <Button variant="text" title="Voltar" onPress={onVoltar} />
+        <Button
+          title={acao.titulo}
+          variant={acao.variante}
+          onPress={acao.onPress}
+          loading={acao.loading}
+          disabled={curto}
+          missing={`Escreva pelo menos ${MIN_JUSTIFICATION} caracteres`}
+          style={estilos.caixaBotao}
+        />
+      </View>
+    </Animated.View>
   )
 }
 
@@ -414,50 +542,35 @@ function AuditPanel({ photo, onAudited }: { photo: AuditPhoto; onAudited: (p: Au
     setRejecting(false)
   }
 
-  // Escrevendo a justificativa: caixa e botões no alto da folha. Senão, decisão no rodapé fixo.
-  const rejectForm = (
-    <>
-      <Field
-        label="Por que a foto está reprovada?"
-        value={justification}
-        onChangeText={setJustification}
-        multiline
-        autoFocus
-        placeholder="Ex.: foto escura, gôndola desorganizada"
-        hint={`Mínimo de ${MIN_JUSTIFICATION} caracteres`}
-      />
-      <Row style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-        <Button title="Voltar" variant="secondary" onPress={stopRejecting} style={{ flex: 1 }} />
-        <Button
-          title="Reprovar"
-          variant="reject"
-          onPress={() => submit('REPROVADA')}
-          loading={busy === 'REPROVADA'}
-          disabled={justification.trim().length < MIN_JUSTIFICATION}
-          missing={`Escreva pelo menos ${MIN_JUSTIFICATION} caracteres`}
-          style={{ flex: 1 }}
-        />
-      </Row>
-    </>
-  )
-
   return (
     <>
       <ViewerInfo>
-        {rejecting ? rejectForm : null}
-        {error ? <Banner tone="danger" text={error} /> : null}
-        <Text style={styles.sectionTitle}>{photo.client.name}</Text>
-        <Muted>
-          {photoTypeLabels[photo.type]} · {formatDate(photo.visit.date)} às {formatTime(photo.takenAt)} · {photo.promotor.name}
-        </Muted>
-        {meta ? <Muted>{meta}</Muted> : null}
-        {photo.notes ? <Text style={styles.text}>{photo.notes}</Text> : null}
-        {photo.products?.length ? <Muted>Produtos marcados pelo promotor: {photo.products.map((p) => p.name).join(', ')}</Muted> : null}
-        {photo.otherAudits.map((a) => (
-          <AuditLine key={a.id} audit={a} title={`${a.auditor.name} (${roleLabels[a.auditor.role] ?? a.auditor.role})`} />
-        ))}
-        {photo.myAudit ? <AuditLine audit={photo.myAudit} title="Sua auditoria" /> : null}
-        {locked ? <Banner tone="info" text="Sua auditoria já foi conferida pelo supervisor e não pode mais ser alterada." /> : null}
+        <ConteudoPainel>
+          {rejecting ? (
+            <CaixaMotivo
+              titulo="Por que a foto está reprovada?"
+              valor={justification}
+              onChange={setJustification}
+              placeholder="Ex.: foto escura, gôndola desorganizada"
+              dica={`Mínimo de ${MIN_JUSTIFICATION} caracteres`}
+              acao={{ titulo: 'Reprovar', variante: 'reject', loading: busy === 'REPROVADA', onPress: () => void submit('REPROVADA') }}
+              onVoltar={stopRejecting}
+            />
+          ) : null}
+          {error ? <Banner tone="danger" text={error} /> : null}
+          <CabecalhoFoto
+            titulo={photo.client.name}
+            detalhe={`${photoTypeLabels[photo.type]} · ${formatDate(photo.visit.date)} às ${formatTime(photo.takenAt)} · ${photo.promotor.name}`}
+          />
+          {meta ? <Text style={type.secundario}>{meta}</Text> : null}
+          {photo.notes ? <Text style={type.texto}>{photo.notes}</Text> : null}
+          {photo.products?.length ? <Text style={type.secundario}>Produtos marcados pelo promotor: {photo.products.map((p) => p.name).join(', ')}</Text> : null}
+          {photo.otherAudits.map((a) => (
+            <CartaoAuditoria key={a.id} audit={a} titulo={`${a.auditor.name} (${roleLabels[a.auditor.role] ?? a.auditor.role})`} />
+          ))}
+          {photo.myAudit ? <CartaoAuditoria audit={photo.myAudit} titulo="Sua auditoria" /> : null}
+          {locked ? <Banner tone="info" text="Sua auditoria já foi conferida pelo supervisor e não pode mais ser alterada." /> : null}
+        </ConteudoPainel>
       </ViewerInfo>
       {locked || rejecting ? null : (
         <ViewerFooter>
@@ -470,3 +583,49 @@ function AuditPanel({ photo, onAudited }: { photo: AuditPhoto; onAudited: (p: Au
     </>
   )
 }
+
+const estilos = StyleSheet.create({
+  tela: { flex: 1, backgroundColor: colors.fundo },
+  lista: { padding: space.lg, paddingBottom: space.xxl + space.sm },
+  linhaGrade: { gap: space.sm },
+  separador: { height: space.sm },
+  cabecalho: { gap: space.md, marginBottom: space.md },
+  carregando: { marginTop: space.xxl + space.sm },
+  carregandoMais: { marginTop: space.md },
+  datas: { alignItems: 'flex-start' },
+  data: { flex: 1 },
+  encolhe: { flexShrink: 1 },
+  // Card da grade: branco, borda fina, a foto quadrada encostada nas bordas de cima
+  cartaoFoto: {
+    backgroundColor: colors.superficie,
+    borderRadius: radius.cartaoAtividade,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
+    overflow: 'hidden',
+  },
+  fotoGrade: { width: '100%', aspectRatio: 1, backgroundColor: colors.neutroSuave },
+  cartaoFotoTextos: { flex: 1, padding: space.md, gap: space.xs / 2 },
+  // O estado fica no pé do card, depois de uma linha fina: na mesma altura nos dois cards de uma linha da grade
+  cartaoFotoPe: {
+    marginTop: 'auto',
+    paddingTop: space.sm,
+    borderTopWidth: borders.fina,
+    borderTopColor: colors.divisoria,
+    gap: space.xs / 2,
+  },
+  estado: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
+  painel: { gap: space.sm },
+  cabecalhoFoto: { gap: space.xs / 2 },
+  // Caixa do motivo: a folha flutuante dentro do painel (sem sombra, porque não flutua sobre nada)
+  caixa: {
+    backgroundColor: colors.superficie,
+    borderRadius: radius.folhaFlutuante,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
+    padding: space.lg,
+    gap: space.sm,
+  },
+  // "Voltar" à esquerda e o botão cheio ocupando o resto; o aviso do que falta fica embaixo só do botão
+  caixaAcoes: { flexDirection: 'row', alignItems: 'flex-start', gap: space.sm },
+  caixaBotao: { flex: 1 },
+})

@@ -1,18 +1,26 @@
-import { Image } from 'expo-image'
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Alert, FlatList, Keyboard, RefreshControl, Text, View } from 'react-native'
-import { Badge, Banner, Button, Card, DecisionPair, EmptyState, Field, Muted, Row, Segmented, styles } from '@/components/ui'
+import { ActivityIndicator, Alert, FlatList, Keyboard, RefreshControl, StyleSheet, Text, View } from 'react-native'
+import { LayoutAnimationConfig, type CSSAnimationProperties } from 'react-native-reanimated'
+import { Banner, Button, CartaoItem, DecisionPair, EmptyState, LinkAcao, PhotoThumb, Segmented } from '@/components/ui'
+import { CabecalhoFoto, CaixaMotivo, CartaoAuditoria, ConteudoPainel } from '@/features/audit/PhotoAuditScreen'
 import { PhotoViewer, useViewerTyping, ViewerFooter, ViewerInfo } from '@/features/PhotoViewer'
 import { api, errorMessage } from '@/lib/api'
-import { resolveUrl } from '@/lib/config'
 import { emitBadgesChanged } from '@/lib/events'
-import { auditStatusInfo, contestStatusInfo, formatDate, formatDateTime, formatTime, MIN_JUSTIFICATION, photoTypeLabels, roleLabels } from '@/lib/format'
-import { borders, colors, radius, sizes, space } from '@/lib/theme'
-import type { Paged, SupervisorContest } from '@/lib/types'
+import { formatDate, formatDateTime, formatTime, MIN_JUSTIFICATION, photoTypeLabels, roleLabels } from '@/lib/format'
+import { sentir, useCascataLista } from '@/lib/motion'
+import { colors, sizes, space, tabular, type, type TomStatus } from '@/lib/theme'
+import type { ContestStatus, Paged, SupervisorContest } from '@/lib/types'
 
 type State = 'pendentes' | 'decididas' | 'todas'
 const PAGE_SIZE = 20
+
+/** Estado da contestação em texto: esperando em âmbar, aceita em verde (com ✓), negada em vermelho. */
+const estadoContestacao: Record<ContestStatus, { texto: string; tom: TomStatus }> = {
+  PENDENTE: { texto: 'Aguardando decisão', tom: 'pendente' },
+  ACEITA: { texto: 'Aceita', tom: 'feito' },
+  NEGADA: { texto: 'Negada', tom: 'naoFeito' },
+}
 
 /** Supervisor decide as contestações dos promotores da equipe sobre fotos reprovadas. */
 export function ContestScreen() {
@@ -26,6 +34,8 @@ export function ContestScreen() {
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const requestId = useRef(0)
+  // Primeira abertura na sessão: as primeiras linhas sobem uma a uma
+  const entrada = useCascataLista('contestacoes', !loading)
 
   const load = useCallback(
     async (targetPage: number, mode: 'reset' | 'more' | 'refresh' | 'silent') => {
@@ -87,7 +97,7 @@ export function ContestScreen() {
   }
 
   const header = (
-    <View style={{ gap: space.md, marginBottom: space.md }}>
+    <View style={estilos.cabecalho}>
       <Segmented
         value={state}
         onChange={setState}
@@ -97,21 +107,19 @@ export function ContestScreen() {
           { value: 'todas', label: 'Todas' },
         ]}
       />
-      <Muted>
-        {total} contestação(ões). O promotor contesta até 2 fotos reprovadas por dia. Aceitar aprova a foto; negar exige uma resposta para ele.
-      </Muted>
+      <Text style={[type.secundario, tabular]}>{total} contestação(ões)</Text>
       {error ? <Banner tone="danger" text={error} /> : null}
     </View>
   )
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.fundo }}>
+    <View style={estilos.tela}>
       <FlatList
         data={items}
         keyExtractor={(c) => c.id}
-        contentContainerStyle={{ padding: space.lg, paddingBottom: space.xxl + space.sm }}
+        contentContainerStyle={estilos.lista}
         ListHeaderComponent={header}
-        ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
+        ItemSeparatorComponent={Separador}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(1, 'refresh')} colors={[colors.marinho]} />}
         onEndReachedThreshold={0.4}
         onEndReached={() => {
@@ -119,13 +127,13 @@ export function ContestScreen() {
         }}
         ListEmptyComponent={
           loading ? (
-            <ActivityIndicator color={colors.marinho} style={{ marginTop: space.xxl + space.sm }} />
+            <ActivityIndicator color={colors.marinho} style={estilos.carregando} />
           ) : (
-            <EmptyState title={state === 'pendentes' ? 'Nenhuma contestação esperando' : 'Nenhuma contestação'} />
+            <EmptyState icone="chatbubbles-outline" title={state === 'pendentes' ? 'Nenhuma contestação esperando' : 'Nenhuma contestação'} />
           )
         }
-        ListFooterComponent={loadingMore ? <ActivityIndicator color={colors.marinho} style={{ marginTop: space.md }} /> : undefined}
-        renderItem={({ item }) => <ContestRow contest={item} onPress={() => setSelected(item.id)} />}
+        ListFooterComponent={loadingMore ? <ActivityIndicator color={colors.marinho} style={estilos.carregandoMais} /> : undefined}
+        renderItem={({ item, index }) => <ContestRow contest={item} entrada={entrada(index)} onPress={() => setSelected(item.id)} />}
       />
 
       <PhotoViewer url={current?.photo.url ?? null} visible={!!current} onClose={() => setSelected(null)} slots>
@@ -135,30 +143,35 @@ export function ContestScreen() {
   )
 }
 
-function ContestRow({ contest, onPress }: { contest: SupervisorContest; onPress: () => void }) {
-  const info = contestStatusInfo[contest.status]
+function Separador() {
+  return <View style={estilos.separador} />
+}
+
+/**
+ * Contestação no card padrão: o ícone de conversa em âmbar, quem contestou, o cliente, a explicação do promotor, a
+ * foto e, no rodapé, o estado e a ação. Linha de lista virtualizada: nada entra animando quando ela monta na rolagem
+ * (a cascata da primeira abertura vem pela `entrada`, que é animação CSS).
+ */
+function ContestRow({ contest, entrada, onPress }: { contest: SupervisorContest; entrada: CSSAnimationProperties | null; onPress: () => void }) {
+  const estado = estadoContestacao[contest.status]
+  const pendente = contest.status === 'PENDENTE'
   return (
-    <Card onPress={onPress} style={{ flexDirection: 'row', gap: space.md, padding: space.md }}>
-      <Image
-        source={{ uri: resolveUrl(contest.photo.url) }}
-        style={{ width: sizes.miniatura, height: sizes.miniatura, borderRadius: radius.sm, backgroundColor: colors.neutroSuave }}
-        contentFit="cover"
-      />
-      <View style={{ flex: 1, gap: space.xs }}>
-        <Text style={styles.sectionTitle} numberOfLines={1}>
-          {contest.promotor.name}
-        </Text>
-        <Muted numberOfLines={1}>
-          {contest.client.name} · {photoTypeLabels[contest.photo.type]} · {formatDate(contest.visit.date)}
-        </Muted>
-        <Text style={styles.text} numberOfLines={2}>
-          "{contest.reason}"
-        </Text>
-        <Row>
-          <Badge label={contest.status === 'PENDENTE' ? 'Aguardando decisão' : info.label} tone={info.tone} />
-        </Row>
-      </View>
-    </Card>
+    <LayoutAnimationConfig skipEntering skipExiting>
+      <CartaoItem
+        entrada={entrada}
+        icone="chatbubbles-outline"
+        tomIcone="ambar"
+        sobre={`${contest.promotor.name} · ${photoTypeLabels[contest.photo.type]} · ${formatDate(contest.visit.date)}`}
+        titulo={contest.client.name}
+        descricao={`"${contest.reason}"`}
+        status={estado}
+        acao={pendente ? <Button title="Decidir" icone="arrow-forward" iconeDepois small onPress={onPress} /> : <LinkAcao titulo="Ver foto" onPress={onPress} />}
+        onPress={onPress}
+        rotulo={`${contest.promotor.name}, ${contest.client.name}, ${estado.texto}`}
+      >
+        <PhotoThumb url={contest.photo.url} size={sizes.miniatura} onPress={onPress} />
+      </CartaoItem>
+    </LayoutAnimationConfig>
   )
 }
 
@@ -180,9 +193,12 @@ function DecidePanel({ contest, onDecided }: { contest: SupervisorContest; onDec
       const updated = await api<SupervisorContest>(`/supervisor/contests/${contest.id}/decide`, {
         body: { decision, response: decision === 'NEGADA' ? response.trim() : undefined },
       })
+      // A decisão vale: o retorno tátil no instante em que a API responde
+      sentir.sucesso()
       setDenying(false)
       onDecided(updated)
     } catch (e) {
+      sentir.erro()
       setError(errorMessage(e))
     } finally {
       setBusy(null)
@@ -201,72 +217,48 @@ function DecidePanel({ contest, onDecided }: { contest: SupervisorContest; onDec
     setDenying(false)
   }
 
-  const denyForm = (
-    <>
-      <Field
-        label="Por que a reprovação continua?"
-        value={response}
-        onChangeText={setResponse}
-        multiline
-        autoFocus
-        placeholder="Ex.: a foto não mostra os preços; tire de mais longe"
-        hint={`Mínimo de ${MIN_JUSTIFICATION} caracteres. O promotor vê esta resposta.`}
-      />
-      <Row style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-        <Button title="Voltar" variant="secondary" onPress={stop} style={{ flex: 1 }} />
-        <Button
-          title="Negar"
-          variant="reject"
-          onPress={() => decide('NEGADA')}
-          loading={busy === 'NEGADA'}
-          disabled={response.trim().length < MIN_JUSTIFICATION}
-          missing={`Escreva pelo menos ${MIN_JUSTIFICATION} caracteres`}
-          style={{ flex: 1 }}
-        />
-      </Row>
-    </>
-  )
+  // Decidida: quem decidiu e quando, no rodapé do card da contestação
+  const decisao = pending
+    ? estadoContestacao.PENDENTE
+    : {
+        texto: `${contest.status === 'ACEITA' ? 'Aceita' : 'Negada'} por ${contest.decidedBy?.name ?? '—'} em ${formatDateTime(contest.decidedAt)}`,
+        tom: estadoContestacao[contest.status].tom,
+      }
 
   return (
     <>
       <ViewerInfo>
-        {denying ? denyForm : null}
-        {error ? <Banner tone="danger" text={error} /> : null}
-        <Text style={styles.sectionTitle}>{contest.client.name}</Text>
-        <Muted>
-          {photoTypeLabels[contest.photo.type]} · {formatDate(contest.visit.date)} às {formatTime(contest.photo.takenAt)} · {contest.promotor.name}
-        </Muted>
-        {contest.audits.map((a) => {
-          const info = auditStatusInfo[a.status]
-          return (
-            <Card key={a.id} style={{ padding: space.md }}>
-              <Row>
-                <Text style={styles.optionText}>
-                  {a.auditor.name} ({roleLabels[a.auditor.role]})
-                </Text>
-                <Badge label={info.label} tone={info.tone} />
-              </Row>
-              {a.justification ? <Text style={styles.text}>"{a.justification}"</Text> : null}
-              {a.review ? (
-                <Muted>
-                  Conferida por {a.review.supervisor.name}: {a.review.verdict === 'CORRETA' ? 'correta' : 'incorreta'}
-                  {a.review.comment ? ` - ${a.review.comment}` : ''}
-                </Muted>
-              ) : null}
-            </Card>
-          )
-        })}
-        <Card style={{ padding: space.md, borderColor: colors.marinho, borderWidth: borders.campo }}>
-          <Text style={styles.optionText}>Contestação de {contest.promotor.name}</Text>
-          <Text style={styles.text}>"{contest.reason}"</Text>
-          <Muted>Enviada em {formatDateTime(contest.createdAt)}</Muted>
-        </Card>
-        {!pending ? (
-          <Banner
-            tone={contest.status === 'ACEITA' ? 'success' : 'danger'}
-            text={`${contest.status === 'ACEITA' ? 'Aceita' : 'Negada'} por ${contest.decidedBy?.name ?? '—'} em ${formatDateTime(contest.decidedAt)}.${contest.response ? `\n${contest.response}` : ''}`}
+        <ConteudoPainel>
+          {denying ? (
+            <CaixaMotivo
+              titulo="Por que a reprovação continua?"
+              valor={response}
+              onChange={setResponse}
+              placeholder="Ex.: a foto não mostra os preços; tire de mais longe"
+              dica={`Mínimo de ${MIN_JUSTIFICATION} caracteres. O promotor vê esta resposta.`}
+              acao={{ titulo: 'Negar', variante: 'reject', loading: busy === 'NEGADA', onPress: () => void decide('NEGADA') }}
+              onVoltar={stop}
+            />
+          ) : null}
+          {error ? <Banner tone="danger" text={error} /> : null}
+          <CabecalhoFoto
+            titulo={contest.client.name}
+            detalhe={`${photoTypeLabels[contest.photo.type]} · ${formatDate(contest.visit.date)} às ${formatTime(contest.photo.takenAt)} · ${contest.promotor.name}`}
           />
-        ) : null}
+          {contest.audits.map((a) => (
+            <CartaoAuditoria key={a.id} audit={a} titulo={`${a.auditor.name} (${roleLabels[a.auditor.role]})`} />
+          ))}
+          <CartaoItem
+            icone="chatbubbles-outline"
+            tomIcone="ambar"
+            sobre={`Enviada em ${formatDateTime(contest.createdAt)}`}
+            titulo={`Contestação de ${contest.promotor.name}`}
+            descricao={`"${contest.reason}"`}
+            status={decisao}
+          >
+            {!pending && contest.response ? <Text style={type.texto}>{contest.response}</Text> : null}
+          </CartaoItem>
+        </ConteudoPainel>
       </ViewerInfo>
       {pending && !denying ? (
         <ViewerFooter>
@@ -279,3 +271,12 @@ function DecidePanel({ contest, onDecided }: { contest: SupervisorContest; onDec
     </>
   )
 }
+
+const estilos = StyleSheet.create({
+  tela: { flex: 1, backgroundColor: colors.fundo },
+  lista: { padding: space.lg, paddingBottom: space.xxl + space.sm },
+  separador: { height: space.sm },
+  cabecalho: { gap: space.md, marginBottom: space.md },
+  carregando: { marginTop: space.xxl + space.sm },
+  carregandoMais: { marginTop: space.md },
+})

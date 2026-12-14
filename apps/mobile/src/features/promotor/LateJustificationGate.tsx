@@ -1,14 +1,28 @@
-import { Ionicons } from '@expo/vector-icons'
 import { useEffect, useState, type ReactNode } from 'react'
-import { Alert, Modal, Pressable, Text, View } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Banner, Button, Card, ErrorView, Field, LoadingView, Muted, Screen, SectionTitle, styles, TextAction } from '@/components/ui'
+import { Alert, Modal, StyleSheet, Text, View } from 'react-native'
+import Animated, { LayoutAnimationConfig } from 'react-native-reanimated'
+import {
+  Banner,
+  BarraFixa,
+  Button,
+  CabecalhoSecao,
+  CheckOption,
+  ErrorView,
+  Field,
+  LinkAcao,
+  ListaAcoes,
+  LoadingView,
+  Screen,
+  TextAction,
+  TopoTela,
+} from '@/components/ui'
 import { useDay } from '@/features/promotor/DayContext'
 import { ReasonOptions } from '@/features/promotor/ReasonOptions'
 import { api, ApiError, errorMessage } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { formatLongDate } from '@/lib/format'
-import { borders, colors, elevated, sizes, space, type } from '@/lib/theme'
+import { entradaFade, entradaPelaDireita, entradaPelaEsquerda, saidaFade, sentir, transicaoPasso, useMovimento } from '@/lib/motion'
+import { colors, space, tabular, type } from '@/lib/theme'
 import { useQuery } from '@/lib/useQuery'
 
 type LateVisit = { id: string; position: number; client: { id: string; name: string; city: string | null } }
@@ -21,6 +35,10 @@ type LateList = {
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+// Troca de etapa (plano de motion, 2A.4 item 7): a etapa nova entra com opacidade e 24 dp vindo da direita (ao voltar,
+// da esquerda), em 200 ms, curva de saída (entradaPelaDireita/entradaPelaEsquerda). A antiga sai na hora. Com
+// movimento reduzido, só o fade.
 
 /**
  * Trava da justificativa: enquanto houver cliente de dia anterior sem atendimento e sem justificativa, o app do promotor
@@ -37,9 +55,12 @@ export function LateJustificationGate() {
  * Em duas etapas: o promotor marca os clientes que ficaram sem atendimento pelo mesmo motivo (um só, o dia inteiro ou
  * todos de uma vez, ex.: ficou sem celular a semana toda) e escreve o motivo e o texto, que valem para os marcados. Cada
  * envio grava só os marcados; a lista diminui até esvaziar e o app ser liberado.
+ *
+ * Visual: o topo marinho (na etapa do motivo, com o voltar), os clientes na seleção padrão do app e a barra branca de
+ * decisão embaixo. A barra fica parada na troca de etapa: só o rótulo do botão troca.
  */
 function LateJustificationScreen() {
-  const insets = useSafeAreaInsets()
+  const { reduzido } = useMovimento()
   const { reload: reloadDay } = useDay()
   const { logout } = useAuth()
   const query = useQuery(() => api<LateList>('/promotor/late-justifications'))
@@ -65,35 +86,11 @@ function LateJustificationScreen() {
     setSelected((prev) => prev.filter((id) => ids.has(id)))
   }, [data])
 
-  // Modal em tela cheia: cobre as abas e segura o botão voltar do Android, que só volta da etapa do motivo para a lista
-  const frame = (content: ReactNode) => (
-    <Modal visible animationType="fade" statusBarTranslucent onRequestClose={() => setWriting(false)}>
-      <View style={{ flex: 1, backgroundColor: colors.fundo }}>
-        <View style={{ paddingTop: insets.top + space.md, paddingHorizontal: space.lg, paddingBottom: space.sm, backgroundColor: colors.fundo }}>
-          <Text style={type.titulo}>Justificativas pendentes</Text>
-        </View>
-        {content}
-      </View>
-    </Modal>
-  )
-
-  if (query.loading && !data) return frame(<LoadingView text="Carregando os clientes pendentes..." />)
-  if (query.error && !data) return frame(<ErrorView message={query.error} onRetry={query.refresh} />)
-  if (!data || emptied) return frame(<LoadingView />)
-
-  const min = data.justificationMinLength
-  const chosen = new Set(selected)
-  const allIds = data.days.flatMap((d) => d.visits.map((v) => v.id))
-  const allChosen = allIds.every((id) => chosen.has(id))
-  const mark = (ids: string[], on: boolean) => {
-    const set = new Set(ids)
-    setSelected((prev) => (on ? [...prev.filter((id) => !set.has(id)), ...ids] : prev.filter((id) => !set.has(id))))
-  }
-  const footer = (children: ReactNode) => (
-    <View style={{ padding: space.lg, paddingBottom: space.lg + insets.bottom, borderTopWidth: borders.fina, borderColor: colors.divisoria, backgroundColor: colors.superficie, ...elevated }}>
-      {children}
-    </View>
-  )
+  const ready = !!data && !emptied
+  const etapa = ready && writing && selected.length > 0 ? 'motivo' : 'clientes'
+  const voltar = () => setWriting(false)
+  // Linhas que saem da lista depois de um envio: esmaecem e as de baixo sobem (com movimento reduzido, só o fade)
+  const lugar = reduzido ? undefined : transicaoPasso
 
   async function submit() {
     if (!reasonId) return
@@ -110,6 +107,8 @@ function LateJustificationScreen() {
       setSent(res)
       if (res.remaining === 0) {
         await reloadDay()
+        // O retorno tátil sai junto com o aviso de que o app está liberado
+        sentir.sucesso()
         Alert.alert('Pronto', 'Justificativas enviadas. O app está liberado.')
       } else {
         await query.reload()
@@ -130,30 +129,36 @@ function LateJustificationScreen() {
     }
   }
 
-  if (writing && selected.length > 0) {
-    const ok = !!reasonId && text.trim().length >= min
-    const byDay = data.days.map((d) => ({ date: d.date, count: d.visits.filter((v) => chosen.has(v.id)).length })).filter((d) => d.count > 0)
-    return frame(
-      <Screen
-        footer={footer(
-          <Button
-            title={`Enviar justificativa (${plural(selected.length, 'cliente', 'clientes')})`}
-            onPress={submit}
-            loading={busy}
-            disabled={!ok}
-            missing={!reasonId ? 'Escolha o motivo' : `Explique com pelo menos ${min} caracteres`}
-          />,
-        )}
-      >
-        <Text style={styles.sectionTitle}>Justificar {plural(selected.length, 'cliente', 'clientes')}</Text>
-        {byDay.map((d) => (
-          <Muted key={d.date}>
-            {formatLongDate(d.date)}: {plural(d.count, 'cliente', 'clientes')}
-          </Muted>
-        ))}
-        <Muted>O motivo e o texto valem para todos os clientes marcados.</Muted>
-        <Card>
-          <Text style={styles.label}>Motivo</Text>
+  let conteudo: ReactNode
+  let rodape: ReactNode = null
+  if (query.loading && !data) conteudo = <LoadingView text="Carregando os clientes pendentes..." />
+  else if (query.error && !data) conteudo = <ErrorView message={query.error} onRetry={query.refresh} />
+  else if (!data || emptied) conteudo = <LoadingView />
+  else {
+    const min = data.justificationMinLength
+    const chosen = new Set(selected)
+    const allIds = data.days.flatMap((d) => d.visits.map((v) => v.id))
+    const allChosen = allIds.every((id) => chosen.has(id))
+    const mark = (ids: string[], on: boolean) => {
+      const set = new Set(ids)
+      setSelected((prev) => (on ? [...prev.filter((id) => !set.has(id)), ...ids] : prev.filter((id) => !set.has(id))))
+    }
+
+    if (etapa === 'motivo') {
+      const ok = !!reasonId && text.trim().length >= min
+      const byDay = data.days.map((d) => ({ date: d.date, count: d.visits.filter((v) => chosen.has(v.id)).length })).filter((d) => d.count > 0)
+      conteudo = (
+        <Screen>
+          <CabecalhoSecao semLinha titulo={`Justificar ${plural(selected.length, 'cliente', 'clientes')}`} />
+          <View style={estilos.dias}>
+            {byDay.map((d) => (
+              <Text key={d.date} style={[type.secundario, tabular]}>
+                {formatLongDate(d.date)}: {plural(d.count, 'cliente', 'clientes')}
+              </Text>
+            ))}
+          </View>
+          <Text style={type.secundario}>O motivo e o texto valem para todos os clientes marcados.</Text>
+          <Text style={[type.rotulo, estilos.rotuloMotivo]}>Motivo</Text>
           <ReasonOptions reasons={data.reasons} value={reasonId} onChange={setReasonId} />
           <Field
             label="O que aconteceu"
@@ -164,93 +169,115 @@ function LateJustificationScreen() {
             error={error}
             hint={`${text.trim().length}/${min} caracteres no mínimo`}
           />
-        </Card>
-        <TextAction title="Voltar e mudar os clientes marcados" onPress={() => setWriting(false)} style={{ alignSelf: 'center' }} />
-      </Screen>,
-    )
-  }
+        </Screen>
+      )
+      rodape = (
+        <Button
+          title={`Enviar justificativa (${plural(selected.length, 'cliente', 'clientes')})`}
+          onPress={submit}
+          loading={busy}
+          disabled={!ok}
+          missing={!reasonId ? 'Escolha o motivo' : `Explique com pelo menos ${min} caracteres`}
+        />
+      )
+    } else {
+      conteudo = (
+        <Screen refreshing={query.refreshing} onRefresh={query.refresh}>
+          <Banner
+            tone="danger"
+            text={`${data.count === 1 ? '1 cliente de dia anterior ficou' : `${data.count} clientes de dias anteriores ficaram`} sem atendimento e sem justificativa. Justifique para continuar usando o app.`}
+          />
+          {sent ? (
+            <Banner tone="success" text={`${plural(sent.justified, 'justificativa enviada', 'justificativas enviadas')}. Faltam ${plural(sent.remaining, 'cliente', 'clientes')}.`} />
+          ) : null}
+          <Text style={type.secundario}>
+            Marque os clientes que ficaram sem atendimento pelo mesmo motivo: um só, o dia inteiro ou todos. Os de outro motivo você justifica em seguida.
+          </Text>
+          {allIds.length > 1 ? (
+            <TextAction title={allChosen ? 'Desmarcar todos' : `Marcar todos (${allIds.length})`} onPress={() => setSelected(allChosen ? [] : allIds)} style={estilos.marcarTodos} />
+          ) : null}
 
-  return frame(
-    <Screen
-      refreshing={query.refreshing}
-      onRefresh={query.refresh}
-      footer={footer(
+          {data.days.map((d, i) => {
+            const dayIds = d.visits.map((v) => v.id)
+            const dayChosen = dayIds.every((id) => chosen.has(id))
+            return (
+              <Animated.View key={d.date} layout={lugar} exiting={saidaFade} style={estilos.dia}>
+                {/* O cabeçalho de bloco do app, com "Marcar o dia" no lugar do contador */}
+                <CabecalhoSecao
+                  semLinha={i === 0}
+                  sobre={plural(d.visits.length, 'cliente', 'clientes')}
+                  titulo={formatLongDate(d.date)}
+                  acao={
+                    data.days.length > 1 && d.visits.length > 1 ? (
+                      <LinkAcao titulo={dayChosen ? 'Desmarcar o dia' : 'Marcar o dia'} onPress={() => mark(dayIds, !dayChosen)} />
+                    ) : null
+                  }
+                />
+                {d.visits.map((v) => (
+                  <Animated.View key={v.id} layout={lugar} exiting={saidaFade}>
+                    <CheckOption
+                      label={`${v.position}. ${v.client.name}`}
+                      detail={v.client.city ?? undefined}
+                      checked={chosen.has(v.id)}
+                      onPress={() => mark([v.id], !chosen.has(v.id))}
+                    />
+                  </Animated.View>
+                ))}
+              </Animated.View>
+            )
+          })}
+
+          <Animated.View layout={lugar} style={estilos.sair}>
+            <ListaAcoes acoes={[{ titulo: 'Sair da conta', icone: 'log-out-outline', perigo: true, onPress: () => void logout() }]} />
+          </Animated.View>
+        </Screen>
+      )
+      rodape = (
         <Button
           title={selected.length > 0 ? `Justificar ${plural(selected.length, 'cliente marcado', 'clientes marcados')}` : 'Justificar os clientes marcados'}
+          icone="arrow-forward"
+          iconeDepois
           onPress={() => {
             setError(null)
             setWriting(true)
           }}
           disabled={selected.length === 0}
-          missing="Toque nos clientes para marcar os que ficaram sem atendimento pelo mesmo motivo"
-        />,
-      )}
-    >
-      <Banner
-        tone="danger"
-        text={`${data.count === 1 ? '1 cliente de dia anterior ficou' : `${data.count} clientes de dias anteriores ficaram`} sem atendimento e sem justificativa. Justifique para continuar usando o app.`}
-      />
-      {sent ? (
-        <Banner tone="success" text={`${plural(sent.justified, 'justificativa enviada', 'justificativas enviadas')}. Faltam ${plural(sent.remaining, 'cliente', 'clientes')}.`} />
-      ) : null}
-      <Muted>
-        Marque os clientes que ficaram sem atendimento pelo mesmo motivo e toque em Justificar: pode ser um só, o dia inteiro ou todos de uma vez. Os
-        que tiveram outro motivo você justifica em seguida, separado.
-      </Muted>
-      {allIds.length > 1 ? (
-        <TextAction
-          title={allChosen ? 'Desmarcar todos' : `Marcar todos (${allIds.length})`}
-          onPress={() => setSelected(allChosen ? [] : allIds)}
-          style={{ alignSelf: 'flex-start' }}
+          missing="Marque ao menos um cliente"
         />
-      ) : null}
+      )
+    }
+  }
 
-      {data.days.map((d) => {
-        const dayIds = d.visits.map((v) => v.id)
-        const dayChosen = dayIds.every((id) => chosen.has(id))
-        return (
-          <View key={d.date} style={{ gap: space.sm }}>
-            <SectionTitle
-              right={
-                data.days.length > 1 && d.visits.length > 1 ? (
-                  <TextAction title={dayChosen ? 'Desmarcar o dia' : 'Marcar o dia'} onPress={() => mark(dayIds, !dayChosen)} />
-                ) : undefined
-              }
-            >
-              {formatLongDate(d.date)} · {plural(d.visits.length, 'cliente', 'clientes')}
-            </SectionTitle>
-            {d.visits.map((v) => (
-              <LateRow key={v.id} visit={v} checked={chosen.has(v.id)} onPress={() => mark([v.id], !chosen.has(v.id))} />
-            ))}
-          </View>
-        )
-      })}
-
-      <TextAction title="Sair da conta" onPress={() => void logout()} style={{ alignSelf: 'center', marginTop: space.lg }} />
-    </Screen>,
-  )
-}
-
-function LateRow({ visit, checked, onPress }: { visit: LateVisit; checked: boolean; onPress: () => void }) {
   return (
-    <Pressable
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked }}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.card,
-        { flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md },
-        checked && { borderColor: colors.marinho, borderWidth: borders.campo },
-        pressed && styles.pressed,
-      ]}
-    >
-      <Ionicons name={checked ? 'checkbox' : 'square-outline'} size={sizes.icone} color={colors.marinho} />
-      <View style={{ flex: 1, gap: space.xs / 2 }}>
-        <Text style={styles.optionText}>
-          {visit.position}. {visit.client.name}
-        </Text>
-        {visit.client.city ? <Muted>{visit.client.city}</Muted> : null}
+    // Modal em tela cheia: cobre as abas e segura o botão voltar do Android, que só volta da etapa do motivo para a lista
+    <Modal visible animationType="fade" statusBarTranslucent onRequestClose={voltar}>
+      <View style={estilos.tela}>
+        <TopoTela titulo="Justificativas pendentes" onVoltar={etapa === 'motivo' ? voltar : undefined} />
+        {/* Ao abrir, a primeira etapa não anima (o Modal já entra em fade); só a troca de etapa */}
+        <LayoutAnimationConfig skipEntering>
+          <Animated.View
+            key={etapa}
+            entering={reduzido ? entradaFade : etapa === 'motivo' ? entradaPelaDireita : entradaPelaEsquerda}
+            style={estilos.etapa}
+          >
+            {/* A etapa que sai some na hora: as linhas não esmaecem por cima da que entra */}
+            <LayoutAnimationConfig skipExiting>{conteudo}</LayoutAnimationConfig>
+          </Animated.View>
+        </LayoutAnimationConfig>
+        {rodape ? <BarraFixa>{rodape}</BarraFixa> : null}
       </View>
-    </Pressable>
+    </Modal>
   )
 }
+
+const estilos = StyleSheet.create({
+  tela: { flex: 1, backgroundColor: colors.fundo },
+  etapa: { flex: 1 },
+  dias: { gap: space.xs / 2 },
+  // "Motivo" com o mesmo respiro de um rótulo de campo em relação ao que vem antes
+  rotuloMotivo: { marginTop: space.sm },
+  // O texto do link alinhado com a margem da tela
+  marcarTodos: { alignSelf: 'flex-start', marginLeft: -space.xs },
+  dia: { gap: space.sm },
+  sair: { marginTop: space.lg },
+})
