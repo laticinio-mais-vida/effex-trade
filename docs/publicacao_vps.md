@@ -36,7 +36,7 @@ O que acontece no site:
 |---|---|
 | Cliente novo | Aparece em Clientes, sem localização |
 | Nome fantasia, razão social, cidade, UF ou situação mudou | Muda igual |
-| Cliente inativado (ou apagado) | Fica inativo: sai dos roteiros dos próximos dias |
+| Cliente inativado (ou apagado) | Fica inativo, mas continua no roteiro e nos dias do promotor (a loja pode comprar pelo CNPJ de outra da rede). Para deixar de atender, tire-o do roteiro |
 | Cliente reativado | Volta a ficar ativo |
 | Latitude e longitude (campos LATITUDADE e LONGITUDE do cadastro do cliente; sem elas, as de entrega) | Viram a localização do cliente, enquanto ninguém a corrigir no EFFEX |
 | Vendas dos últimos 2 meses (notas de venda a cliente não canceladas, com os produtos) | Aparecem no cadastro do cliente, em Clientes; a cada sincronização o período inteiro é trocado |

@@ -11,7 +11,7 @@ import { pausedMinutesWithin, travelLegs } from '../src/services/reports'
 import { ensureWorkDay } from '../src/services/workdays'
 import { prisma } from '../src/db'
 import { env } from '../src/env'
-import { addDays, todayIn, toDbDate } from '../src/lib/dates'
+import { addDays, hourIn, todayIn, toDbDate } from '../src/lib/dates'
 import { HttpError } from '../src/lib/errors'
 import { distanceMeters } from '../src/lib/geo'
 import { signSync } from '../src/routes/sync'
@@ -73,6 +73,9 @@ await call(admin, 'POST', '/admin/users', { name: 'Supervisor Dois', login: 'tes
 const supervisor2 = await login('teste.supervisor2')
 const promotorId = (await call(promotor, 'GET', '/auth/me')).data.id
 check('promotor não acessa painel', (await call(promotor, 'GET', '/admin/dashboard')).status === 403)
+// O almoço automático no check-out depende do relógio: fica desligado no teste e é testado com a hora controlada
+// (promotor de teste, na seção do almoço)
+check('almoço automático desligado para o teste', (await call(admin, 'PUT', '/admin/settings', { values: { autoLunchHour: 0 } })).status === 200)
 
 console.log('Roteiro do dia')
 const day = await call(promotor, 'GET', '/promotor/day')
@@ -396,10 +399,38 @@ const [t1, t2, t3] = tDay.visits
 r = await call(tester, 'POST', `/promotor/visits/${t1.id}/checkin`, checkinForm(near(t1.client)))
 check('teste: primeiro atendimento aberto', r.status === 200, r.data)
 await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: testId, type: 'DISPENSA_FOTOS', visitId: t1.id, note: 'teste' })
-r = await call(tester, 'POST', `/promotor/visits/${t1.id}/checkout`, near(t1.client))
-check('teste: primeiro atendimento encerrado', r.status === 200, r.data)
-r = await call(tester, 'POST', '/promotor/lunch/start', near(t1.client))
-check('teste: almoço aberto', r.status === 200, r.data)
+// Almoço automático: depois do horário da regra, o check-out de quem ainda não abriu o almoço abre o almoço (t2 e t3
+// pendentes). A hora da regra é escolhida em volta da hora atual
+const hourNow = hourIn(env.timezone)
+const setAutoLunch = (hour: number) => call(admin, 'PUT', '/admin/settings', { values: { autoLunchHour: hour }, promotorIds: [testId] })
+if (hourNow < 23) {
+  await setAutoLunch(hourNow + 1)
+  r = await call(tester, 'POST', `/promotor/visits/${t1.id}/checkout`, near(t1.client))
+  const wdBefore = (await call(tester, 'GET', '/promotor/day')).data.workDay
+  check('antes do horário da regra, o check-out não abre o almoço', r.status === 200 && !r.data.lunchStartedAt && !wdBefore.lunchStartedAt, { r: r.data, wdBefore })
+  r = await call(tester, 'POST', `/promotor/visits/${t1.id}/reopen`, checkinForm(near(t1.client)))
+  check('teste: atendimento reaberto', r.status === 200 && r.data.status === 'EM_ATENDIMENTO', r.data)
+}
+if (hourNow >= 1) {
+  await setAutoLunch(hourNow)
+  r = await call(tester, 'POST', `/promotor/visits/${t1.id}/checkout`, near(t1.client))
+  const wdAuto = (await call(tester, 'GET', '/promotor/day')).data.workDay
+  check(
+    'depois do horário da regra, o check-out abre o almoço no horário do check-out',
+    r.status === 200 && !!r.data.lunchStartedAt && r.data.lunchStartedAt === r.data.checkoutAt && wdAuto.lunchStartedAt === r.data.lunchStartedAt && !wdAuto.lunchEndedAt,
+    { r: r.data, wdAuto },
+  )
+  const lunchPlace = await prisma.workDay.findUniqueOrThrow({ where: { id: wdAuto.id }, select: { lunchLat: true } })
+  check('almoço automático guarda o local do check-out', lunchPlace.lunchLat === near(t1.client).latitude, lunchPlace)
+  r = await call(tester, 'POST', '/promotor/lunch/start', near(t1.client))
+  check('almoço automático é o almoço do dia', r.status === 409 && r.data.code === 'ALMOCO_JA_FEITO', r.data)
+} else {
+  r = await call(tester, 'POST', `/promotor/visits/${t1.id}/checkout`, near(t1.client))
+  check('teste: primeiro atendimento encerrado', r.status === 200, r.data)
+  r = await call(tester, 'POST', '/promotor/lunch/start', near(t1.client))
+  check('teste: almoço aberto', r.status === 200, r.data)
+}
+await call(admin, 'POST', '/admin/settings/overrides/clear', { promotorIds: [testId] })
 
 // Almoço passando de 2h: o servidor confere a cada minuto; aqui simula o relógio 2h01 depois
 await checkLunchAlerts(new Date(Date.now() + 119 * 60_000))
@@ -571,6 +602,10 @@ check('semanal tirado só numa data não entra nela', clientIds(await generatedD
 check('e continua na semana seguinte', clientIds(await generatedDay(addDays(d1, 7))) === [fa.id, fb.id].join())
 check('de X em X dias tirado no dia em que cai fora do dia da semana', clientIds(await generatedDay('2027-01-13')) === '')
 await prisma.routeSkip.deleteMany({ where: { promotorId: testId, date: { in: skipDates } } })
+// Inativo no ERP (loja que compra pelo CNPJ de outra da mesma rede) continua nos dias do promotor
+await prisma.client.update({ where: { id: fd.id }, data: { active: false } })
+check('cliente inativo no ERP continua entrando no dia do roteiro', clientIds(await generatedDay(d1)) === [fa.id, fc.id, fd.id].join())
+await prisma.client.update({ where: { id: fd.id }, data: { active: true } })
 
 console.log('Visita pontual incluída pelo supervisor')
 const [pontualClient, pontualClient2] = allClients.filter((c) => !tDay.visits.some((v: any) => v.client.id === c.id) && ![fa.id, fb.id, fc.id, fd.id].includes(c.id))
@@ -619,6 +654,14 @@ check('supervisor vê as pontuais de hoje e as agendadas', [todayPontual.id, fut
 check('no dia agendado a pontual entra no roteiro', (await generatedDay(d2)).some((v) => v.clientId === pontualClient.id && v.origin === 'PONTUAL'))
 r = await call(supervisor, 'DELETE', `/supervisor/scheduled-visits/${futurePontual.id}`)
 check('agendamento futuro removido', r.status === 200, r.data)
+await prisma.client.update({ where: { id: pontualClient.id }, data: { active: false } })
+r = await call(supervisor, 'GET', `/supervisor/clients?promotorId=${testId}&search=${encodeURIComponent(pontualClient.name)}`)
+check('busca da visita pontual mostra o cliente inativo no ERP', r.status === 200 && r.data.some((c: any) => c.id === pontualClient.id && c.active === false), r.data)
+r = await call(supervisor, 'POST', `/supervisor/promotores/${testId}/scheduled-visits`, { clientId: pontualClient.id, date: d2 })
+check('visita pontual de cliente inativo no ERP aceita', r.status === 200, r.data)
+check('e entra no dia agendado', (await generatedDay(d2)).some((v) => v.clientId === pontualClient.id && v.origin === 'PONTUAL'))
+if (r.status === 200) await call(supervisor, 'DELETE', `/supervisor/scheduled-visits/${r.data.id}`)
+await prisma.client.update({ where: { id: pontualClient.id }, data: { active: true } })
 
 console.log('Visita pontual incluída pelo admin (painel, Roteiros > Só em uma data)')
 const d3 = addDays(today, 3)
@@ -830,6 +873,34 @@ if (gpsRow) {
   r = await call(admin, 'GET', `/admin/km/day?promotorId=${gpsDay.promotorId}&date=2020-01-01`)
   check('quilometragem: dia sem jornada responde 404', r.status === 404, r.data)
 
+  // A mesma quilometragem no app do supervisor: só a equipe dele, os mesmos números do painel, sem os pontos brutos
+  r = await call(supervisor, 'GET', `/supervisor/km/day?promotorId=${gpsDay.promotorId}&date=${gpsRow.date}`)
+  const appLeg = r.data.legs?.find((l: any) => l.id === gpsLeg.to.id)
+  check(
+    'app do supervisor: trajeto do dia com o km de cada trecho, sem os pontos brutos',
+    r.status === 200 && appLeg?.gpsKm === kmLeg?.gpsKm && appLeg?.runs.length === kmLeg?.runs.length && !('pings' in r.data) && r.data.fakePings === 0,
+    { status: r.status, trecho: appLeg && { gpsKm: appLeg.gpsKm }, painel: kmLeg?.gpsKm, fakePings: r.data.fakePings },
+  )
+  check('app do supervisor: trajeto de promotor de outra equipe não abre', (await call(supervisor2, 'GET', `/supervisor/km/day?promotorId=${gpsDay.promotorId}&date=${gpsRow.date}`)).status === 404)
+  const panelDay = (await call(admin, 'GET', `/admin/reports/visits?from=${gpsRow.date}&to=${gpsRow.date}&promotorId=${gpsDay.promotorId}`)).data.days[0]
+  r = await call(supervisor, 'GET', `/supervisor/km?from=${gpsRow.date}&to=${gpsRow.date}`)
+  const appDay = r.data.days?.find((d: any) => d.promotor.id === gpsDay.promotorId)
+  check(
+    'app do supervisor: km do dia igual ao do relatório do painel',
+    r.status === 200 &&
+      !!appDay &&
+      appDay.totalKm === panelDay.totalKm &&
+      appDay.routeKm === panelDay.travelKm &&
+      appDay.gpsKm === panelDay.gpsKm &&
+      appDay.homeKm === panelDay.homeKm &&
+      appDay.legs > 0 &&
+      appDay.routeKm != null,
+    { app: appDay, painel: panelDay && { totalKm: panelDay.totalKm, travelKm: panelDay.travelKm, gpsKm: panelDay.gpsKm, homeKm: panelDay.homeKm } },
+  )
+  check('app do supervisor: quilometragem sem promotores de outra equipe', (await call(supervisor2, 'GET', `/supervisor/km?from=${gpsRow.date}&to=${gpsRow.date}`)).data.days?.length === 0)
+  check('app do supervisor: quilometragem de até 31 dias', (await call(supervisor, 'GET', `/supervisor/km?from=${addDays(today, -31)}&to=${today}`)).status === 400)
+  check('promotor não abre a quilometragem do supervisor', (await call(promotor, 'GET', '/supervisor/km')).status === 403)
+
   // Almoço aberto logo depois do check-out e terminado por uma justificativa antes de sair: só conta o caminho depois
   const lunchSaved = await prisma.workDay.findUniqueOrThrow({ where: { id: gpsDay.id }, select: { lunchStartedAt: true, lunchEndedAt: true, lunchLat: true, lunchLng: true } })
   await prisma.workDay.update({
@@ -843,6 +914,49 @@ if (gpsRow) {
   const wholeLunch = await legMeters()
   check('almoço até a abertura do próximo cliente: o trecho fica com 0 km', wholeLunch < 1, { metros: wholeLunch })
   await prisma.workDay.update({ where: { id: gpsDay.id }, data: lunchSaved })
+
+  // Saída por coisa pessoal no meio do trecho (~5,5 km para o lado e de volta ao caminho): o GPS registra o desvio, mas
+  // o km do dia é o caminho mais curto entre os clientes
+  const dayReport = async () => (await call(admin, 'GET', `/admin/reports/visits?from=${gpsRow.date}&to=${gpsRow.date}&promotorId=${gpsDay.promotorId}`)).data
+  await legMeters()
+  const beforeDetour = await dayReport()
+  await prisma.locationPing.deleteMany({ where: { promotorId: gpsDay.promotorId, recordedAt: { gt: gpsLeg.start, lt: gpsLeg.to.checkinAt } } })
+  const errand = { latitude: exit.latitude + 0.05, longitude: exit.longitude }
+  const lerp = (a: typeof exit, b: typeof exit, k: number) => ({ latitude: a.latitude + (b.latitude - a.latitude) * k, longitude: a.longitude + (b.longitude - a.longitude) * k })
+  const detour = []
+  for (let t = gpsLeg.start.getTime() + 30_000; t < arriveAt; t += 30_000) {
+    const k = (t - gpsLeg.start.getTime()) / (arriveAt - gpsLeg.start.getTime())
+    detour.push({ ...(k < 0.5 ? lerp(exit, errand, k * 2) : lerp(errand, arrival, (k - 0.5) * 2)), at: t })
+  }
+  await prisma.locationPing.createMany({
+    data: detour.map((p) => ({ promotorId: gpsDay.promotorId, latitude: p.latitude, longitude: p.longitude, accuracy: 10, recordedAt: new Date(p.at) })),
+  })
+  const detoured = await legMeters()
+  const afterDetour = await dayReport()
+  const [dayBefore, dayAfter] = [beforeDetour.days[0], afterDetour.days[0]]
+  const detourRow = afterDetour.rows.find((x: any) => x.id === gpsRow.id)
+  check(
+    'saída por coisa pessoal no meio do trecho: o GPS registra o desvio, o km do dia continua pela rota',
+    detoured > straightM + 5000 &&
+      detourRow?.gpsKm > detourRow.travelKm + 5 &&
+      !!dayAfter &&
+      dayAfter.totalKm === dayBefore?.totalKm &&
+      Math.abs(dayAfter.totalKm - (dayAfter.travelKm + (dayAfter.homeKm ?? 0))) < 0.06 &&
+      dayAfter.gpsKm > dayBefore.gpsKm + 5,
+    { gpsMetros: detoured, reta: straightM, antes: dayBefore && { total: dayBefore.totalKm, gps: dayBefore.gpsKm }, depois: dayAfter && { total: dayAfter.totalKm, rota: dayAfter.travelKm, gps: dayAfter.gpsKm } },
+  )
+  await prisma.locationPing.deleteMany({ where: { promotorId: gpsDay.promotorId, recordedAt: { gt: gpsLeg.start, lt: gpsLeg.to.checkinAt } } })
+  await legMeters()
+
+  // Cliente sem localização cadastrada: o trecho vai pela posição do check-in, em vez de ficar sem km
+  const legClient = await prisma.client.findFirstOrThrow({ where: { visits: { some: { id: gpsRow.id } } }, select: { id: true, latitude: true, longitude: true } })
+  await prisma.client.update({ where: { id: legClient.id }, data: { latitude: null, longitude: null } })
+  const unlocated = (await dayReport()).rows.find((x: any) => x.id === gpsRow.id)
+  await prisma.client.update({ where: { id: legClient.id }, data: { latitude: legClient.latitude, longitude: legClient.longitude } })
+  check('cliente sem localização: o km pela rota do trecho vai até o check-in', unlocated?.travelKm != null && Math.abs(unlocated.travelKm - gpsRow.travelKm) < 0.5, {
+    semLocalizacao: unlocated?.travelKm,
+    antes: gpsRow.travelKm,
+  })
 }
 r = await call(admin, 'GET', '/admin/settings')
 check('regras de envio no deslocamento no painel', r.data.values.trackingMovingSeconds === 30 && r.data.values.trackingMovingMeters === 200 && !!r.data.meta.trackingMovingMeters, r.data.values)
@@ -979,14 +1093,17 @@ check(
 await prisma.client.update({ where: { id: moveVisit.client.id }, data: movePoint })
 
 console.log('Fotos recusadas e contestações')
-const vendedorUserId = (await call(vendedor, 'GET', '/auth/me')).data.id
+// Os clientes do promotor3 são da carteira do vendedor2 no ERP (102): é ele quem audita as fotos deles
+const vendedorP3 = await login('vendedor2')
+const vendedorUserId = (await call(vendedorP3, 'GET', '/auth/me')).data.id
 r = await call(admin, 'GET', `/admin/photos?promotorId=${promotorId}&status=todas&pageSize=200`)
-// Fotos de Salvador (o vendedor1 audita) sem reprovação e sem conferência, para o teste começar do zero
-const clean = (r.data.items as any[]).filter((p) => p.client.city === 'Salvador' && p.audits.every((a: any) => a.status === 'APROVADA' && !a.review))
+// Fotos da carteira do vendedor2 no ERP (102: só elas ele audita) sem reprovação e sem conferência, para o teste começar do zero
+const carteiraVendedor2 = new Set((await prisma.client.findMany({ where: { erpSellerId: 102 }, select: { id: true } })).map((c) => c.id))
+const clean = (r.data.items as any[]).filter((p) => carteiraVendedor2.has(p.client.id) && p.audits.every((a: any) => a.status === 'APROVADA' && !a.review))
 check('fotos para o teste de contestação', clean.length >= 4, clean.length)
 const [photoA, photoB, photoV, photoOk] = clean
 for (const p of [photoA, photoB]) await call(admin, 'POST', `/admin/photos/${p.id}/audit`, { status: 'REPROVADA', justification: 'Gôndola desorganizada' })
-r = await call(vendedor, 'POST', `/audit/photos/${photoV.id}`, { status: 'REPROVADA', justification: 'Foto tirada muito de perto' })
+r = await call(vendedorP3, 'POST', `/audit/photos/${photoV.id}`, { status: 'REPROVADA', justification: 'Foto tirada muito de perto' })
 check('vendedor reprova foto do promotor', r.status === 200 && r.data.myAudit.status === 'REPROVADA', r.data)
 r = await call(promotor, 'GET', '/promotor/rejected')
 const rejectedIds = new Set((r.data.items as any[]).map((p) => p.id))
@@ -1028,7 +1145,7 @@ check('contestação decidida não muda', r.status === 409 && r.data.code === 'C
 r = await call(supervisor, 'POST', `/supervisor/contests/${contestV.id}/decide`, { decision: 'ACEITA' })
 const vendorAuditV = r.data.audits?.find((a: any) => a.auditor.id === vendedorUserId)
 check('supervisor aceita: reprovação do vendedor fica incorreta', r.status === 200 && r.data.status === 'ACEITA' && vendorAuditV?.review?.verdict === 'INCORRETA', r.data)
-r = await call(vendedor, 'POST', `/audit/photos/${photoV.id}`, { status: 'APROVADA' })
+r = await call(vendedorP3, 'POST', `/audit/photos/${photoV.id}`, { status: 'APROVADA' })
 check('vendedor não muda a auditoria depois da contestação aceita', r.status === 409 && r.data.code === 'AUDITORIA_CONFERIDA', r.data)
 r = await call(admin, 'GET', `/admin/audit-errors?vendedorId=${vendedorUserId}`)
 check('contestação aceita entra nas correções do vendedor', r.status === 200 && r.data.items.some((x: any) => x.auditId === vendorAuditV.id && /contestação/.test(x.supervisorComment ?? '')), r.data.stats)
@@ -1053,21 +1170,53 @@ check(
   r.data.audits,
 )
 
-console.log('Usuários de cada perfil e cidades atendidas')
+console.log('Usuários de cada perfil, cidades atendidas e carteira do vendedor no ERP')
+const SALVADOR_AREA = { state: 'BA', city: 'Salvador' }
 for (const role of ['PROMOTOR', 'VENDEDOR', 'SUPERVISOR', 'ADMIN']) {
   const login = `teste.${role.toLowerCase()}`
   const areas = role === 'ADMIN' ? [] : [{ state: 'BA', city: 'Lauro de Freitas' }]
   r = await call(admin, 'POST', '/admin/users', { name: `Teste ${role}`, login, password: '123456', role, areas })
   check(`administrador cria ${role.toLowerCase()}`, r.status === 200 || r.status === 409, r.data)
 }
-r = await call(admin, 'POST', '/admin/users', { name: 'Sem Cidade', login: 'teste.semcidade', password: '123456', role: 'VENDEDOR' })
-check('vendedor sem cidade recusado', r.status === 400 && r.data.code === 'CIDADE_OBRIGATORIA', r.data)
+r = await call(admin, 'POST', '/admin/users', { name: 'Sem Cidade', login: 'teste.semcidade', password: '123456', role: 'PROMOTOR' })
+check('promotor sem cidade recusado', r.status === 400 && r.data.code === 'CIDADE_OBRIGATORIA', r.data)
+r = await call(admin, 'POST', '/admin/users', { name: 'Sem Carteira', login: 'teste.semcarteira', password: '123456', role: 'VENDEDOR', areas: [SALVADOR_AREA] })
+check('vendedor não usa cidades (as enviadas são ignoradas) e pode ficar sem vendedor do ERP', r.status === 200 && r.data.areas.length === 0 && r.data.erpSellerId === null, r.data)
+const semCarteiraId = r.data.id
+r = await call(admin, 'POST', '/admin/users', { name: 'Vendedor X', login: 'teste.vendx', password: '123456', role: 'VENDEDOR', erpSellerId: 999 })
+check('vendedor do ERP fora da lista recusado', r.status === 400 && r.data.code === 'VENDEDOR_ERP_INVALIDO', r.data)
+r = await call(admin, 'PATCH', `/admin/users/${semCarteiraId}`, { erpSellerId: 101 })
+check('vendedor do ERP já ligado a outro usuário recusado', r.status === 409 && r.data.code === 'VENDEDOR_ERP_EM_USO' && /Carlos Menezes/.test(r.data.error), r.data)
+const testePromotorId = (await call(admin, 'GET', '/admin/users?search=teste.promotor')).data[0].id
+r = await call(admin, 'PATCH', `/admin/users/${testePromotorId}`, { erpSellerId: 102 })
+check('vendedor do ERP só fica no cadastro do vendedor', r.status === 200 && r.data.erpSellerId === null && r.data.areas.length === 1, r.data)
+r = await call(admin, 'GET', '/admin/users?role=VENDEDOR')
+const carlos = (r.data as any[]).find((u) => u.login === 'vendedor1')
+check('lista de usuários traz o vendedor do ERP', carlos?.erpSellerId === 101 && carlos.erpSeller?.name === 'CARLOS', carlos)
+r = await call(admin, 'GET', '/admin/erp-sellers')
+const seller101 = (r.data as any[]).find((v) => v.erpId === 101)
+check(
+  'vendedores do ERP com a carteira e o usuário ligado',
+  r.status === 200 && seller101?.clients === 9 && seller101.user?.name === 'Carlos Menezes' && (r.data as any[]).find((v) => v.erpId === 103)?.clients === 0 &&
+    (r.data as any[]).find((v) => v.erpId === 103)?.user === null,
+  r.data,
+)
+r = await call(admin, 'PATCH', `/admin/users/${carlos.id}`, { active: false })
+r = await call(admin, 'PATCH', `/admin/users/${semCarteiraId}`, { erpSellerId: 101 })
+check('vendedor do ERP de usuário inativo pode ir para outro', r.status === 200 && r.data.erpSellerId === 101, r.data)
+r = await call(admin, 'PATCH', `/admin/users/${carlos.id}`, { active: true })
+check('reativar vendedor cujo vendedor do ERP foi para outro recusado', r.status === 409 && r.data.code === 'VENDEDOR_ERP_EM_USO', r.data)
+await call(admin, 'PATCH', `/admin/users/${semCarteiraId}`, { erpSellerId: null })
+r = await call(admin, 'PATCH', `/admin/users/${carlos.id}`, { active: true })
+check('vendedor reativado com a carteira', r.status === 200 && r.data.active === true && r.data.erpSellerId === 101, r.data)
+r = await call(admin, 'PATCH', `/admin/users/${semCarteiraId}`, { role: 'SUPERVISOR', areas: [SALVADOR_AREA], erpSellerId: 102 })
+check('quem deixa de ser vendedor perde o vendedor do ERP', r.status === 200 && r.data.erpSellerId === null, r.data)
+await call(admin, 'PATCH', `/admin/users/${semCarteiraId}`, { role: 'VENDEDOR' })
 r = await call(supervisor, 'POST', '/admin/users', { name: 'X', login: 'teste.x', password: '123456', role: 'ADMIN' })
 check('supervisor não cria usuários', r.status === 403, r.data)
 r = await call(admin, 'GET', '/admin/users?search=promotor1')
 check('usuário vem com as cidades', r.data[0]?.areas?.some((a: any) => a.city === 'Salvador'), r.data[0])
 
-const lauroOnly = await login('teste.vendedor')
 const p1 = promotor1
 const p1Id = (await call(p1, 'GET', '/auth/me')).data.id
 const cityOf = (list: any[]) => new Set(list.map((c) => c.city))
@@ -1090,8 +1239,30 @@ r = await call(supervisor, 'GET', `/supervisor/clients?promotorId=${p1Id}&search
 check('supervisor só vê clientes das cidades do promotor escolhido', r.status === 200 && r.data.length === 0, r.data)
 r = await call(admin, 'GET', `/admin/clients?promotorId=${p1Id}&located=true&pageSize=200`)
 check('busca do roteiro só com clientes das cidades do promotor', r.data.items.length > 0 && r.data.items.every((c: any) => c.city === 'Salvador'), r.data.total)
-check('vendedor de outra cidade não vê as fotos de Salvador', (await call(lauroOnly, 'GET', '/audit/summary')).data.pending === 0)
-check('vendedor de Salvador vê as fotos de Salvador', (await call(vendedor, 'GET', '/audit/summary')).data.pending > 0)
+// A vendedor2 (carteira 102) passa um tempo no 103 do ERP, que não tem clientes, e depois sem vendedor do ERP
+r = await call(admin, 'PATCH', `/admin/users/${vendedorUserId}`, { erpSellerId: 103 })
+check('vendedor com a carteira vazia no ERP não vê fotos', r.status === 200 && (await call(vendedorP3, 'GET', '/audit/summary')).data.pending === 0, r.data)
+r = await call(admin, 'PATCH', `/admin/users/${vendedorUserId}`, { erpSellerId: null })
+check(
+  'vendedor sem vendedor do ERP não vê fotos',
+  r.status === 200 && (await call(vendedorP3, 'GET', '/audit/summary')).data.pending === 0 && (await call(vendedorP3, 'GET', '/audit/filters')).data.clients.length === 0,
+  r.data,
+)
+r = await call(admin, 'PATCH', `/admin/users/${vendedorUserId}`, { erpSellerId: 102 })
+check('vendedor volta a ver a carteira dele', r.status === 200 && (await call(vendedorP3, 'GET', '/audit/filters')).data.clients.length > 0, r.data)
+// Fica no 103 para a sincronização abaixo tirar o 103 da lista do ERP
+const testeVendedorId = (await call(admin, 'GET', '/admin/users?search=teste.vendedor')).data[0].id
+r = await call(admin, 'PATCH', `/admin/users/${testeVendedorId}`, { erpSellerId: 103 })
+check('vendedor ligado a um vendedor do ERP sem clientes', r.status === 200 && r.data.erpSeller?.name === 'MARCOS', r.data)
+check('vendedor vê as fotos pendentes da carteira dele', (await call(vendedor, 'GET', '/audit/summary')).data.pending > 0)
+const carteiraVendedor1 = new Set((await prisma.client.findMany({ where: { erpSellerId: 101 }, select: { id: true } })).map((c) => c.id))
+r = await call(vendedor, 'GET', '/audit/photos?status=todas&pageSize=200')
+check('vendedor vê só as fotos dos clientes da carteira dele no ERP', r.data.items.length > 0 && (r.data.items as any[]).every((p) => carteiraVendedor1.has(p.client.id)), r.data.items.length)
+r = await call(vendedor, 'GET', '/audit/filters')
+check('filtros do vendedor só com os clientes da carteira dele', r.data.clients.length > 0 && (r.data.clients as any[]).every((c) => carteiraVendedor1.has(c.id)), r.data.clients.length)
+const fotoDoCarlos = (await call(vendedor, 'GET', '/audit/photos?status=todas')).data.items[0]
+r = await call(vendedorP3, 'POST', `/audit/photos/${fotoDoCarlos.id}`, { status: 'APROVADA' })
+check('vendedor não audita foto de cliente de outra carteira', r.status === 404, r.data)
 
 console.log('Cadastro e importação de clientes')
 r = await call(admin, 'POST', '/admin/clients', { name: 'Mercado Teste', legalName: 'Teste Ltda', city: 'Salvador', state: 'BA', latitude: -12.97 })
@@ -1339,6 +1510,32 @@ else {
   check('inativação em massa pede confirmação', r.status === 409 && r.data.code === 'MUITOS_INATIVADOS', r.data)
   r = await sync({ clients: base, force: true })
   check('inativação em massa confirmada', r.status === 200 && r.data.inactivated === 60, r.data)
+
+  // Vendedor do cliente (carteira) e lista de vendedores do ERP
+  const seller = async (erpId: number) => (await prisma.client.findFirst({ where: { erpId }, select: { erpSellerId: true } }))?.erpSellerId
+  const vendedoresErp = [
+    { erpId: 101, name: ' CARLOS ', fullName: 'CARLOS MENEZES', active: true },
+    { erpId: 102, name: 'PATRICIA', fullName: null, active: true },
+    { erpId: 105, name: null, fullName: 'VENDEDOR NOVO', active: false },
+  ]
+  const comVendedor = (sellerOf: Record<number, number | null>) => base.map((c) => ({ ...c, sellerErpId: sellerOf[c.erpId] ?? null }))
+  r = await syncDirect({ clients: comVendedor({ 900001: 102, 900002: 101, 900004: 555 }), sellers: vendedoresErp })
+  const listaErp = await prisma.erpSeller.findMany({ orderBy: { id: 'asc' } })
+  check(
+    'vendedor do cliente e lista de vendedores chegam do ERP (a lista é trocada inteira)',
+    r.status === 200 && r.data.sellers?.total === 3 && r.data.sellers.active === 2 && (await seller(900002)) === 101 && (await seller(900001)) === 102 &&
+      listaErp.map((v) => `${v.id}:${v.name}`).join(',') === '101:CARLOS,102:PATRICIA,105:VENDEDOR NOVO',
+    { r: r.data, listaErp },
+  )
+  check('vendedor de cliente fora da lista de vendedores vira aviso', r.data.warnings.some((w: string) => w.includes('555')), r.data.warnings)
+  r = await syncDirect({ clients: base })
+  check('envio sem o vendedor (versão anterior) mantém a carteira e a lista', r.status === 200 && r.data.sellers === null && (await seller(900002)) === 101 && (await prisma.erpSeller.count()) === 3, r.data)
+  r = await syncDirect({ clients: comVendedor({ 900001: 102 }) })
+  check('cliente sem vendedor no ERP sai da carteira', r.status === 200 && (await seller(900002)) === null && (await seller(900001)) === 102, r.data)
+  r = await syncDirect({ clients: base, sellers: [vendedoresErp[0]!, vendedoresErp[0]!] })
+  check('vendedor repetido no envio recusado', r.status === 400 && r.data.code === 'VENDEDOR_REPETIDO', r.data)
+  r = await call(admin, 'GET', '/admin/users?role=VENDEDOR')
+  check('usuário ligado a vendedor que saiu da lista do ERP fica com o código', (r.data as any[]).some((u) => u.erpSellerId === 103 && u.erpSeller === null), r.data)
 }
 
 console.log('Trava da justificativa (cliente de dia anterior sem justificativa)')
@@ -1872,7 +2069,7 @@ console.log('Ida e volta de casa no km')
   // Valendo daqui para frente: o dia já calculado não ganha a ida e a volta
   await computePendingGpsKm(new Date(Date.now() + 10 * 60_000))
   const kept = (await reportOf()).days.find((d: any) => d.promotor.id === pid && d.date === earlier?.date)
-  check('dia calculado antes de marcar a casa continua sem a ida e a volta', !!kept && kept.homeKm === null && kept.totalKm === kept.gpsKm, kept)
+  check('dia calculado antes de marcar a casa continua sem a ida e a volta', !!kept && kept.homeKm === null && kept.totalKm === kept.travelKm, kept)
 
   // O mesmo dia calculado de novo (como numa reabertura), agora com a casa: sem servidor de rotas, em linha reta
   const wd = await prisma.workDay.findUniqueOrThrow({
@@ -1894,7 +2091,7 @@ console.log('Ida e volta de casa no km')
     !!day && Math.abs(day.homeToFirstKm - fromHomeKm(first.client)) < 0.06 && Math.abs(day.lastToHomeKm - fromHomeKm(last.client)) < 0.06,
     { dia: day && { ida: day.homeToFirstKm, volta: day.lastToHomeKm }, esperado: { ida: fromHomeKm(first.client), volta: fromHomeKm(last.client) } },
   )
-  check('km total do dia = entre clientes (GPS) + ida e volta de casa', day?.homeKm > 0 && Math.abs(day.totalKm - (day.gpsKm + day.homeKm)) < 0.06, day)
+  check('km total do dia = entre clientes (rota) + ida e volta de casa', day?.homeKm > 0 && Math.abs(day.totalKm - (day.travelKm + day.homeKm)) < 0.06, day)
   const summary = report.summary.find((s: any) => s.promotor.id === pid)
   check('resumo por promotor soma a ida e a volta de casa', summary?.totalHomeKm >= day?.homeKm && summary.totalKm >= day.totalKm, summary)
 

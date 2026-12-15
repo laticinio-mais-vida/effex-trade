@@ -84,7 +84,9 @@ export default function MeuDia() {
     if (!v || v.status !== 'CONCLUIDA') return
     limparCheckout()
     sentir.sucesso()
-    showToast('Check-out feito', `${v.client.name} · ${formatMinutes(visitMinutes(v))}`)
+    // Depois do horário das regras, o check-out de quem não almoçou abre o almoço (o dia já chega "em almoço")
+    if (onLunch(day)) showToast('Check-out feito: hora do almoço', `Almoço desde ${formatTime(day.workDay?.lunchStartedAt)}. A volta é a abertura do próximo cliente.`)
+    else showToast('Check-out feito', `${v.client.name} · ${formatMinutes(visitMinutes(v))}`)
   }, [day, focado])
 
   if (loading && !day) return <LoadingView text="Carregando seu roteiro..." />

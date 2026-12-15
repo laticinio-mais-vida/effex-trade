@@ -50,7 +50,7 @@ import { shrinkPhoto } from '@/lib/photo'
 import { cascata, transicaoPasso, useMovimento } from '@/lib/motion'
 import { colors, motion, sizes, space, type } from '@/lib/theme'
 import { applyTiming } from '@/lib/timing'
-import type { CheckinResult, Photo, PhotoType, Timing, Visit, VisitStep, VisitTask } from '@/lib/types'
+import type { CheckinResult, CheckoutResult, Photo, PhotoType, Visit, VisitStep, VisitTask } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
 import { remainingLine, stepTitles, visitSteps, type StepKey } from '@/lib/visitSteps'
 
@@ -227,6 +227,15 @@ export default function VisitaScreen() {
   const geofenceRequest = pendingRequests.find((r) => r.type === 'CHECKIN_FORA_CERCA')
   // Entrou fora da cerca: o atendimento segue, mas o check-out espera a liberação
   const awaitingGeofence = visit.status === 'EM_ATENDIMENTO' && !!visit.checkinOutsideGeofence && !geofenceOpen
+  // Depois do horário das regras, sem almoço no dia e com cliente pendente, o check-out abre o almoço sozinho
+  const autoLunchHour = rules.autoLunchHour ?? 0
+  const lunchOnCheckout =
+    visit.status === 'EM_ATENDIMENTO' &&
+    rules.lunchBreakEnabled &&
+    autoLunchHour > 0 &&
+    !day.workDay?.lunchStartedAt &&
+    new Date().getHours() >= autoLunchHour &&
+    day.visits.some((v) => v.status === 'PENDENTE')
   // Pedido de cerca feito pelo promotor antes do check-in: avisa que o check-out depende da liberação
   const requestedGeofence = visit.status === 'PENDENTE' && !!geofenceRequest && !geofenceOpen
   const needsFacade = rules.requireFacadePhotoOnCheckin && !visit.photosWaived
@@ -448,7 +457,7 @@ export default function VisitaScreen() {
     try {
       // GPS falhando não trava o check-out; a API recusa se a regra exigir a cerca no check-out
       const loc = await getPreciseLocation().catch(() => getQuickLocation())
-      const out = await api<{ timing?: Timing }>(`/promotor/visits/${visit!.id}/checkout`, { body: { ...(loc ?? {}), notes: notes.trim() || undefined } })
+      const out = await api<CheckoutResult>(`/promotor/visits/${visit!.id}/checkout`, { body: { ...(loc ?? {}), notes: notes.trim() || undefined } })
       void applyTiming(out.timing, 'checkout')
       // Volta na hora: o Meu dia recarrega ao aparecer e mostra o momento do check-out (aviso, ✓ e o próximo cliente)
       avisarCheckout(visit!.id)
@@ -856,6 +865,9 @@ export default function VisitaScreen() {
           instrucaoSempre: true,
           controles: (
             <>
+              {lunchOnCheckout ? (
+                <Banner tone="warning" text={`Já passou das ${autoLunchHour}h e você ainda não saiu para o almoço: o check-out abre o almoço sozinho.`} />
+              ) : null}
               <Field label="Observações do atendimento" value={notes} onChangeText={setNotes} multiline placeholder="Opcional" />
               {ownButton('CHECKOUT') ? (
                 <Button

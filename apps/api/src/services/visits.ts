@@ -1,6 +1,6 @@
 import { prisma, Prisma, type PhotoType, type Visit, type VisitModule } from '../db'
 import { nameKey } from '../lib/cities'
-import { fromDbDate, minutesBetween, toDbDate, todayIn } from '../lib/dates'
+import { fromDbDate, hourIn, minutesBetween, toDbDate, todayIn } from '../lib/dates'
 import { badRequest, conflict, forbidden, HttpError, notFound, ruleViolation } from '../lib/errors'
 import { distanceMeters, formatDistance } from '../lib/geo'
 import type { UploadedImage } from '../lib/multipart'
@@ -270,6 +270,7 @@ export async function getDayForPromotor(promotorId: string, date: string) {
       afterPhotoWarningMinutes: settings.afterPhotoWarningMinutes,
       lunchBreakEnabled: settings.lunchBreakEnabled,
       lunchAlertMinutes: settings.lunchAlertMinutes,
+      autoLunchHour: settings.autoLunchHour,
       requireCompleteRouteToEnd: settings.requireCompleteRouteToEnd,
       autoCloseForgottenVisit: settings.autoCloseForgottenVisit,
       requireGeofenceOnCheckout: settings.requireGeofenceOnCheckout,
@@ -407,6 +408,23 @@ export async function startLunch(promotorId: string, loc: LocationInput | null) 
     where: { id: workDay.id },
     data: { lunchStartedAt: new Date(), lunchLat: loc?.latitude, lunchLng: loc?.longitude },
   })
+}
+
+/**
+ * Almoço automático: depois do horário das regras (padrão 12h), o check-out de quem ainda não abriu o almoço abre o
+ * almoço no horário do check-out. Só com cliente pendente no roteiro, porque a volta do almoço é a abertura do próximo.
+ * Devolve o início do almoço, ou null se não abriu.
+ */
+async function autoStartLunch(tx: Tx, settings: Settings, visit: Visit & { workDay: LunchState }, at: Date, loc: LocationInput | null) {
+  if (!settings.lunchBreakEnabled || settings.autoLunchHour === 0 || visit.workDay.lunchStartedAt) return null
+  if (fromDbDate(visit.date) !== todayIn() || hourIn(undefined, at) < settings.autoLunchHour) return null
+  const pending = await tx.visit.count({ where: { workDayId: visit.workDayId, status: 'PENDENTE' } })
+  if (pending === 0) return null
+  const { count } = await tx.workDay.updateMany({
+    where: { id: visit.workDayId, lunchStartedAt: null, closedAt: null, endedAt: null },
+    data: { lunchStartedAt: at, lunchLat: loc?.latitude, lunchLng: loc?.longitude },
+  })
+  return count > 0 ? at : null
 }
 
 /** Roteiros de dias anteriores que ficaram abertos: o ponto final é a última atividade daquele dia. */
@@ -760,15 +778,20 @@ export async function checkout(promotorId: string, visitId: string, loc: Locatio
   }
 
   const checkoutData = { checkoutAt: now, checkoutLat: loc?.latitude, checkoutLng: loc?.longitude, checkoutDistance: distance == null ? null : Math.round(distance) }
-  const updated = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     if (session) await tx.visitSession.update({ where: { id: session.id }, data: checkoutData })
-    return tx.visit.update({
+    const updated = await tx.visit.update({
       where: { id: visitId },
       data: { status: 'CONCLUIDA', ...checkoutData, notes: notes ?? visit.notes },
       include: visitInclude,
     })
+    return { updated, lunchStartedAt: await autoStartLunch(tx, settings, visit, now, loc) }
   })
-  return serializeFull(updated, settings, taskCtx)
+  return {
+    ...serializeFull(result.updated, settings, taskCtx),
+    /** Preenchido quando este check-out abriu o almoço sozinho (depois do horário das regras) */
+    lunchStartedAt: result.lunchStartedAt,
+  }
 }
 
 /** Precisão mínima do GPS para gravar a localização do cliente quando a regra de precisão está desligada. */

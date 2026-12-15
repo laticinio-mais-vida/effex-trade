@@ -268,6 +268,9 @@ export default function PromotorDia() {
 
   // Ações do dia (as raras): as mesmas regras de quando eram botões no topo da tela
   const acoes: Parameters<typeof ListaAcoes>[0]['acoes'] = []
+  if (day.workDay?.startedAt) {
+    acoes.push({ titulo: 'Ver trajeto e km do dia', onPress: () => router.push(`/supervisor/trajeto/${day.promotor.id}?date=${day.date}`) })
+  }
   if (pending.length >= 2) {
     acoes.push({
       titulo: 'Alterar ordem',

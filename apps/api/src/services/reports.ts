@@ -46,9 +46,27 @@ export function pausedMinutesWithin(pauses: Pause[], start: Date, end: Date) {
 }
 
 const round = (n: number) => Math.round(n * 10) / 10
-/** Ponto do cliente; sem localização, o trecho fica sem quilometragem. */
 const pointOf = (c: { latitude: number | null; longitude: number | null }): LatLng | null =>
   c.latitude != null && c.longitude != null ? { latitude: c.latitude, longitude: c.longitude } : null
+const at = (latitude: number | null, longitude: number | null) => pointOf({ latitude, longitude })
+
+type LegSession = {
+  checkinLat: number | null
+  checkinLng: number | null
+  checkoutLat: number | null
+  checkoutLng: number | null
+  client: { latitude: number | null; longitude: number | null }
+}
+
+/**
+ * As pontas de um trecho para o km pela rota: a localização cadastrada de cada cliente, que é a mesma todo dia. Sem
+ * ela, onde foi a saída (check-out, ou o check-in) do anterior e o check-in do seguinte. null: nenhuma posição.
+ */
+export function legPoints(from: LegSession, to: LegSession): [LatLng, LatLng] | null {
+  const a = pointOf(from.client) ?? at(from.checkoutLat, from.checkoutLng) ?? at(from.checkinLat, from.checkinLng)
+  const b = pointOf(to.client) ?? at(to.checkinLat, to.checkinLng)
+  return a && b ? [a, b] : null
+}
 
 /** Quanto do km percorrido veio do rastro de GPS: tudo, parte (o resto é rota estimada) ou nada. */
 export type GpsCoverage = 'completo' | 'parcial' | 'estimado'
@@ -82,8 +100,10 @@ export function travelLegs<S extends { checkinAt: Date; checkoutAt: Date | null 
  * o primeiro cliente do dia não tem deslocamento) e justificativas de não atendimento.
  * Atendimento encerrado automaticamente tem saída na última foto, então o deslocamento seguinte
  * conta dessa foto até a próxima abertura. Os km pela rota são pelas ruas quando há servidor de rotas (OSRM);
- * travelKmSource diz se vieram das ruas, em linha reta ou misturados. O km percorrido (GPS) é o gravado em cada
- * abertura depois que o dia é encerrado (services/gps-km.ts); gpsKmSource diz como os pontos foram ligados.
+ * travelKmSource diz se vieram das ruas, em linha reta ou misturados. É o caminho mais curto entre os clientes que
+ * conta no km do dia: um desvio no meio do expediente (uma volta para resolver coisa pessoal) não entra. O km percorrido
+ * (GPS) é o gravado em cada abertura depois que o dia é encerrado (services/gps-km.ts), para comparar com a rota e
+ * mostrar os desvios; gpsKmSource diz como os pontos foram ligados.
  */
 export async function visitReport(filter: { from: string; to: string; promotorIds?: string[] }) {
   const visits = await prisma.visit.findMany({
@@ -130,8 +150,9 @@ export async function visitReport(filter: { from: string; to: string; promotorId
     notDone: number
     clientMin: number
     travelMin: number
+    /** Km pela rota entre os clientes: o caminho mais curto de um cliente ao seguinte, em todos os trechos */
     travelKm: number | null
-    /** Km percorrido (GPS); vazio enquanto o dia não foi calculado */
+    /** Km percorrido (GPS), para comparar com a rota; vazio enquanto o dia não foi calculado */
     gpsKm: number | null
     /** Parte do km percorrido que é rota estimada (faltou GPS) */
     gpsEstimatedKm: number | null
@@ -143,7 +164,10 @@ export async function visitReport(filter: { from: string; to: string; promotorId
     lastToHomeKm: number | null
     /** Ida + volta de casa */
     homeKm: number | null
-    /** Km do dia: o percorrido entre clientes (GPS) mais a ida e a volta de casa */
+    /**
+     * Km do dia: o caminho mais curto entre os clientes (rota) mais a ida e a volta de casa. Vazio enquanto o dia não foi
+     * calculado (encerrado há poucos minutos ou ainda aberto), porque a ida e a volta de casa saem nesse cálculo
+     */
     totalKm: number | null
   }[] = []
 
@@ -169,6 +193,7 @@ export async function visitReport(filter: { from: string; to: string; promotorId
     const homeToFirstKm = homeLeg(wd.homeToFirstMeters)
     const lastToHomeKm = homeLeg(wd.lastToHomeMeters)
     const homeKm = sumOrNull([homeToFirstKm, lastToHomeKm])
+    const travelKm = sumOrNull(dayRows.map((r) => r.travelKm))
     days.push({
       date: fromDbDate(first.date),
       promotor: first.promotor,
@@ -189,7 +214,7 @@ export async function visitReport(filter: { from: string; to: string; promotorId
       notDone: dayRows.filter((r) => r.status === 'PENDENTE').length,
       clientMin: round(dayRows.reduce((s, r) => s + (r.durationMin ?? 0), 0)),
       travelMin: round(dayRows.reduce((s, r) => s + (r.travelMin ?? 0), 0)),
-      travelKm: sumOrNull(dayRows.map((r) => r.travelKm)),
+      travelKm,
       gpsKm,
       gpsEstimatedKm,
       gpsCoverage: coverage(gpsKm, gpsEstimatedKm),
@@ -197,7 +222,7 @@ export async function visitReport(filter: { from: string; to: string; promotorId
       homeToFirstKm,
       lastToHomeKm,
       homeKm,
-      totalKm: sumOrNull([gpsKm, homeKm]),
+      totalKm: wd.gpsKmAt ? sumOrNull([travelKm, homeKm]) : null,
     })
   }
 
@@ -241,9 +266,9 @@ async function computeTravel(dayVisits: ReportVisit[]) {
       gpsMeters: gps ? (prev?.gpsMeters ?? 0) + to.gpsMeters! : (prev?.gpsMeters ?? null),
       gpsEstimatedMeters: gps ? (prev?.gpsEstimatedMeters ?? 0) + (to.gpsEstimatedMeters ?? 0) : (prev?.gpsEstimatedMeters ?? null),
     })
-    const there = pointOf(from.visit.client)
-    const here = pointOf(v.client)
-    if (there && here) legs.push({ visitId: v.id, from: there, to: here })
+    // O trecho inteiro, de cliente a cliente, mesmo com o almoço no meio: o desvio até o almoço não conta
+    const ends = legPoints({ ...from, client: from.visit.client }, { ...to, client: v.client })
+    if (ends) legs.push({ visitId: v.id, from: ends[0], to: ends[1] })
   }
 
   const distances = await legDistances(legs.map((l) => [l.from, l.to]))

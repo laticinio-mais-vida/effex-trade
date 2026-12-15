@@ -13,14 +13,15 @@ export type PlannedVisit = { clientId: string; modules: VisitModule[] }
  * Clientes do roteiro fixo que caem na data, na ordem de atendimento (dia da semana, frequência e estrutura de cada
  * cliente). Os do próprio dia vêm na ordem do roteiro; os "de X em X dias" cadastrados em outro dia, no fim.
  * Cliente que cai mais de uma vez no dia vira uma visita só, com as etapas somadas. Cliente tirado só desta data
- * (RouteSkip) fica de fora.
+ * (RouteSkip) fica de fora. Cliente inativo no ERP entra como qualquer outro: a loja pode ser atendida e comprar pelo
+ * CNPJ de outra loja da mesma rede.
  */
 export async function planRouteDay(db: Tx | typeof prisma, promotorId: string, date: string): Promise<PlannedVisit[]> {
   const day = toDbDate(date)
   const weekday = day.getUTCDay()
   // Em sequência: db pode ser a transação, que roda uma consulta por vez
   const items = await db.routeItem.findMany({
-    where: { promotorId, client: { active: true }, OR: [{ weekday }, { frequency: 'DIAS' }] },
+    where: { promotorId, OR: [{ weekday }, { frequency: 'DIAS' }] },
     orderBy: { position: 'asc' },
   })
   const skips = await db.routeSkip.findMany({ where: { promotorId, date: day }, select: { clientId: true } })
@@ -63,7 +64,7 @@ export async function ensureWorkDay(promotorId: string, date: string) {
       const generated = await tx.workDay.findUnique({ where: { promotorId_date: { promotorId, date: day } } })
       if (generated) return generated
       const routeClients = await planRouteDay(tx, promotorId, date)
-      const scheduled = await tx.scheduledVisit.findMany({ where: { promotorId, date: day, client: { active: true } }, orderBy: { createdAt: 'asc' } })
+      const scheduled = await tx.scheduledVisit.findMany({ where: { promotorId, date: day }, orderBy: { createdAt: 'asc' } })
       const workDay = await tx.workDay.create({
         data: {
           promotorId,

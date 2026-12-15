@@ -1,7 +1,7 @@
-"""Sincroniza os clientes do ERP com o EFFEX Trade, com as vendas dos últimos 2 meses de cada um.
+"""Sincroniza os clientes do ERP com o EFFEX Trade, com as vendas dos últimos 2 meses de cada um e os vendedores.
 
-Lê a tabela CLIENTES e as vendas (VENDAS e LISTAVENDA) da cópia do banco do ERP (Firebird 2.1, só leitura) e manda
-tudo para o servidor num pacote só, compactado e assinado com HMAC-SHA256 da hora do envio e do hash do conteúdo (o
+Lê a tabela CLIENTES, os vendedores (VENDEDORES) e as vendas (VENDAS e LISTAVENDA) da cópia do banco do ERP (Firebird
+2.1, só leitura) e manda tudo para o servidor num pacote só, compactado e assinado com HMAC-SHA256 da hora do envio e do hash do conteúdo (o
 mesmo esquema do BI Mais Vida). A chave fica no config.ini e na SYNC_KEY do servidor e nunca trafega.
 
 O servidor cadastra os clientes novos, atualiza os que mudaram e inativa os que saíram do ERP. A localização
@@ -11,6 +11,9 @@ banco, com os produtos de cada uma; a cada envio o servidor troca o período int
 catálogo de produtos (código e nome do ERP) e o mix de cada cliente: os produtos que ele comprou no período, que o
 promotor procura nas fotos de depois para apontar a ruptura. Se a leitura das vendas falhar, os clientes vão assim
 mesmo e o servidor fica com as vendas, o catálogo e o mix do envio anterior.
+Cada cliente vai com o vendedor dele no ERP (CLIENTES.ID_VENDEDOR): é a carteira que diz quais fotos cada vendedor avalia
+no app. A lista de vendedores vai junto para o painel escolher qual vendedor do ERP é cada usuário; se a leitura dela
+falhar, o servidor fica com a lista do envio anterior.
 
 Uso: dois cliques em sincronizar-clientes.bat, ou: python sincronizar.py [--forcar]
 """
@@ -35,7 +38,11 @@ PASTA = Path(__file__).resolve().parent
 ROTA = "/sync/clientes"
 # LATITUDADE (assim mesmo, no ERP) e LONGITUDE são a localização do cliente; a de entrega só entra quando ela falta
 CONSULTA = ("SELECT ID_CLIENTE, NOME, RAZAOSOCIAL, CIDADE, ESTADO, INATIVO, LATITUDADE, LONGITUDE, "
-            "LATITUDEENTREGA, LONGITUDEENTREGA{documento} FROM CLIENTES")
+            "LATITUDEENTREGA, LONGITUDEENTREGA{extras} FROM CLIENTES")
+# Vendedor do cliente (a carteira de cada vendedor). Se a coluna sumir do ERP, os clientes vão sem ele e o servidor
+# mantém o que já tinha
+COLUNA_VENDEDOR = "ID_VENDEDOR"
+CONSULTA_VENDEDORES = "SELECT ID_VENDEDOR, NOME, NOMECOMPLETO, INATIVO FROM VENDEDORES"
 # O CPF/CNPJ é a chave do cliente no relatório de tempos. O nome da coluna em CLIENTES é descoberto no próprio banco (a
 # primeira que combina, nesta ordem); sem nenhuma, os clientes vão sem o documento e o envio segue com um aviso
 COLUNAS_DOCUMENTO = ("CNPJ", "CPFCNPJ", "CNPJCPF", "CNPJ_CPF", "CPF_CNPJ", "CGC", "CPF")
@@ -157,18 +164,33 @@ def ler_vendas(bd, hoje: dt.date) -> dict:
             "list": list(vendas.values())}
 
 
-def achar_coluna_documento(bd) -> str | None:
-    """Coluna de CPF/CNPJ da tabela CLIENTES: uma das conhecidas ou, na falta, a primeira com CNPJ no nome."""
-    nomes = [str(n).strip().upper() for (n,) in bd.consulta(
+def colunas_clientes(bd) -> list[str]:
+    return [str(n).strip().upper() for (n,) in bd.consulta(
         "SELECT RDB$FIELD_NAME FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME = 'CLIENTES'")]
+
+
+def ler_vendedores(bd) -> list[dict]:
+    """Os vendedores do ERP (ativos e inativos): o painel escolhe deles qual vendedor do ERP é cada usuário."""
+    vendedores = []
+    for id_vendedor, nome, nome_completo, inativo in bd.consulta(CONSULTA_VENDEDORES):
+        if id_vendedor is None or int(id_vendedor) <= 0:
+            continue
+        vendedores.append({"erpId": int(id_vendedor), "name": texto(nome, 120), "fullName": texto(nome_completo, 200),
+                           "active": ativo(inativo)})
+    return vendedores
+
+
+def achar_coluna_documento(nomes: list[str]) -> str | None:
+    """Coluna de CPF/CNPJ da tabela CLIENTES: uma das conhecidas ou, na falta, a primeira com CNPJ no nome."""
     for candidata in COLUNAS_DOCUMENTO:
         if candidata in nomes:
             return candidata
     return next((n for n in nomes if "CNPJ" in n), None)
 
 
-def ler_banco(ini: configparser.ConfigParser) -> tuple[list[dict], dict | None, str | None, dt.datetime]:
-    """Clientes e vendas da cópia do banco, na mesma transação. Sem as vendas (None), vem o erro da leitura delas."""
+def ler_banco(ini: configparser.ConfigParser) -> tuple[list[dict], dict | None, str | None, list[dict] | None, str | None, dt.datetime]:
+    """Clientes, vendas e vendedores da cópia do banco, na mesma transação. Sem as vendas ou sem os vendedores (None),
+    vem o erro da leitura deles."""
     from fb import BancoSomenteLeitura  # só aqui: o fdb e o Firebird só são necessários para ler o banco
 
     b = ini["banco"]
@@ -183,36 +205,53 @@ def ler_banco(ini: configparser.ConfigParser) -> tuple[list[dict], dict | None, 
     st = arquivo.stat()
     copia = dt.datetime.fromtimestamp(getattr(st, "st_birthtime", st.st_ctime)).astimezone()
     vendas, erro_vendas = None, None
+    vendedores, erro_vendedores = None, None
     try:
         with BancoSomenteLeitura(str(arquivo), b.get("usuario", "SYSDBA"), senha, host=b.get("host", "localhost"),
                                  fbclient=b.get("fbclient") or None, codificacao=b.get("codificacao", "cp1252")) as bd:
-            coluna_documento = achar_coluna_documento(bd)
+            nomes = colunas_clientes(bd)
+            coluna_documento = achar_coluna_documento(nomes)
             if coluna_documento:
                 print(f"CPF/CNPJ dos clientes lido de CLIENTES.{coluna_documento}")
             else:
                 print("AVISO: não achei a coluna de CPF/CNPJ em CLIENTES: os clientes vão sem o documento.")
-            linhas = bd.consulta(CONSULTA.format(documento=f", {coluna_documento}" if coluna_documento else ""))
-            # À parte: se a leitura das vendas falhar (ex.: uma tabela mudou no ERP), os clientes vão assim mesmo
+            com_vendedor = COLUNA_VENDEDOR in nomes
+            if not com_vendedor:
+                print(f"AVISO: não achei CLIENTES.{COLUNA_VENDEDOR}: os clientes vão sem o vendedor (o site mantém o que já tinha).")
+            extras = [c for c in (coluna_documento, COLUNA_VENDEDOR if com_vendedor else None) if c]
+            linhas = bd.consulta(CONSULTA.format(extras="".join(f", {c}" for c in extras)))
+            # À parte: se a leitura das vendas ou dos vendedores falhar (ex.: uma tabela mudou no ERP), os clientes vão
+            # assim mesmo
             try:
                 vendas = ler_vendas(bd, dt.date.today())
             except Exception as e:
                 erro_vendas = " ".join(str(e).split()) or type(e).__name__
+            try:
+                vendedores = ler_vendedores(bd)
+            except Exception as e:
+                erro_vendedores = " ".join(str(e).split()) or type(e).__name__
     except Exception as e:
         raise Problema(f"falha ao ler o banco: {e}\n  Confira se o serviço 'Firebird Server - DefaultInstance' está rodando "
                        "e se a cópia do banco terminou de ser gravada.") from None
     clientes = []
     for linha in linhas:
         id_cliente, nome, razao, cidade, uf, inativo, lat, lng, lat_entrega, lng_entrega = linha[:10]
-        documento = texto(linha[10], 30) if len(linha) > 10 else None
+        extra = dict(zip(extras, linha[10:]))
         if id_cliente is None or int(id_cliente) <= 0:
             continue
         p = ponto(lat, lng) or ponto(lat_entrega, lng_entrega)
-        clientes.append({"erpId": int(id_cliente), "name": texto(nome, 200), "legalName": texto(razao, 200),
-                         "city": texto(cidade, 120), "state": texto(uf, 20), "active": ativo(inativo), "document": documento,
-                         "latitude": p[0] if p else None, "longitude": p[1] if p else None})
+        cliente = {"erpId": int(id_cliente), "name": texto(nome, 200), "legalName": texto(razao, 200),
+                   "city": texto(cidade, 120), "state": texto(uf, 20), "active": ativo(inativo),
+                   "document": texto(extra.get(coluna_documento), 30) if coluna_documento else None,
+                   "latitude": p[0] if p else None, "longitude": p[1] if p else None}
+        if com_vendedor:
+            # Sem vendedor (vazio ou 0) vai como null: o cliente fica fora da carteira de todos
+            vendedor = extra[COLUNA_VENDEDOR]
+            cliente["sellerErpId"] = int(vendedor) if vendedor is not None and int(vendedor) > 0 else None
+        clientes.append(cliente)
     if not clientes:
         raise Problema("a tabela CLIENTES veio vazia: a cópia do banco está completa?")
-    return clientes, vendas, erro_vendas, copia
+    return clientes, vendas, erro_vendas, vendedores, erro_vendedores, copia
 
 
 def enviar(destino: str, chave: str, corpo: bytes) -> dict:
@@ -251,8 +290,8 @@ def main() -> int:
         chave = ini.get("envio", "chave", fallback="").strip()
         conferir_destino(destino, chave)
 
-        print("Lendo os clientes e as vendas da cópia do banco...")
-        clientes, vendas, erro_vendas, copia = ler_banco(ini)
+        print("Lendo os clientes, as vendas e os vendedores da cópia do banco...")
+        clientes, vendas, erro_vendas, vendedores, erro_vendedores, copia = ler_banco(ini)
         ativos = sum(c["active"] for c in clientes)
         com_ponto = sum(1 for c in clientes if c["active"] and c["latitude"] is not None)
         print(f"  {len(clientes)} clientes no ERP ({ativos} ativos, {com_ponto} deles com localização). "
@@ -267,10 +306,19 @@ def main() -> int:
         else:
             print(f"  Atenção: as vendas não foram lidas ({erro_vendas}).\n"
                   "  Os clientes vão assim mesmo, e o site continua com as vendas do último envio.")
+        if vendedores is not None:
+            com_vendedor = sum(1 for c in clientes if c["active"] and c.get("sellerErpId"))
+            print(f"  {len(vendedores)} vendedores no ERP ({sum(v['active'] for v in vendedores)} ativos); "
+                  f"{com_vendedor} clientes ativos com vendedor.")
+        else:
+            print(f"  Atenção: os vendedores não foram lidos ({erro_vendedores}).\n"
+                  "  Os clientes vão assim mesmo, e o site continua com a lista de vendedores do último envio.")
 
         pacote = {"sourceModifiedAt": copia.isoformat(timespec="seconds"), "clients": clientes}
         if vendas is not None:
             pacote["sales"] = vendas
+        if vendedores is not None:
+            pacote["sellers"] = vendedores
         if args.forcar:
             pacote["force"] = True
         corpo = gzip.compress(json.dumps(pacote, ensure_ascii=False).encode("utf-8"))
@@ -317,6 +365,16 @@ def main() -> int:
         resumo_vendas = "vendas não guardadas pelo servidor"
     else:
         resumo_vendas = f"vendas não lidas: {erro_vendas}"
+    v = r.get("sellers")
+    if v:
+        print(f"  Vendedores do ERP guardados: {v['total']} ({v['active']} ativos); {v['clients']} clientes ativos com vendedor")
+        resumo_vendas += f"; {v['total']} vendedores, {v['clients']} clientes com vendedor"
+    elif vendedores is not None:
+        # Servidor ainda na versão anterior: ele aceita o pacote e ignora os vendedores
+        print("  Aviso: o servidor não guardou os vendedores. Ele ainda está na versão anterior: publique a versão nova da API.")
+        resumo_vendas += "; vendedores não guardados pelo servidor"
+    else:
+        resumo_vendas += f"; vendedores não lidos: {erro_vendedores}"
     for aviso in r.get("warnings", []):
         print(f"  Aviso: {aviso}")
     registrar(f"OK    {r['total']} clientes: {r['created']} novos, {r['updated']} alterados, {r['inactivated']} inativados, "

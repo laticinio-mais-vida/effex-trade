@@ -166,6 +166,13 @@ export interface CheckinResult extends Visit {
   timing?: Timing
 }
 
+/** Resposta do check-out. */
+export interface CheckoutResult extends Visit {
+  /** Preenchido quando o check-out abriu o almoço sozinho (depois do horário das regras, sem almoço no dia). */
+  lunchStartedAt?: string | null
+  timing?: Timing
+}
+
 export interface DayRules {
   geofenceRadiusMeters: number
   enforceRouteOrder: boolean
@@ -176,6 +183,8 @@ export interface DayRules {
   lunchBreakEnabled: boolean
   /** Almoço acima deste tempo (min) gera alerta ao supervisor (0 = desligado). Não há tempo mínimo. */
   lunchAlertMinutes?: number
+  /** A partir desta hora, o check-out de quem não abriu o almoço abre o almoço sozinho (0 = desligado). */
+  autoLunchHour?: number
   requireCompleteRouteToEnd: boolean
   autoCloseForgottenVisit: boolean
   requireGeofenceOnCheckout: boolean
@@ -532,4 +541,94 @@ export interface PromotorTimeView {
   generatedAt: string
   warnings: string[]
   day: TimePromotorDay | null
+}
+
+/** Quanto do km percorrido veio do rastro de GPS: tudo, parte (o resto é rota estimada) ou nada. */
+export type GpsCoverage = 'completo' | 'parcial' | 'estimado'
+
+/** Quilometragem do supervisor: um dia de um promotor com deslocamento (GET /supervisor/km). */
+export interface KmSummaryDay {
+  date: string
+  promotor: { id: string; name: string }
+  /** Trechos de deslocamento (da saída de um cliente até a chegada no seguinte) */
+  legs: number
+  /** Km do dia: rota entre clientes + ida e volta de casa; vazio enquanto o dia não foi calculado */
+  totalKm: number | null
+  /** Km pela rota entre clientes: o caminho mais curto de um cliente ao seguinte, em todos os trechos */
+  routeKm: number | null
+  /** Ida da casa até o primeiro cliente e volta do último até a casa, pela rota */
+  homeKm: number | null
+  /** Km percorrido entre clientes (GPS), para comparar; vazio enquanto o dia não foi calculado */
+  gpsKm: number | null
+  /** Parte do km percorrido que é rota estimada (faltou GPS) */
+  gpsEstimatedKm: number | null
+  gpsCoverage: GpsCoverage | null
+  /** O dia ainda não teve o km calculado (fica fora dos totais) */
+  gpsPending: boolean
+  /** GPS e rota só dos trechos sem almoço, para a diferença entre os dois (o almoço não conta no GPS) */
+  compareGpsKm: number | null
+  compareRouteKm: number | null
+}
+
+export interface KmSummary {
+  from: string
+  to: string
+  days: KmSummaryDay[]
+}
+
+/** [latitude, longitude] */
+export type Coord = [number, number]
+
+/** Trecho do trajeto: da saída de um cliente até a chegada no seguinte. */
+export interface KmDayLeg {
+  /** Abertura que fecha o trecho (onde o km fica gravado) */
+  id: string
+  from: { visitId: string; position: number; name: string }
+  to: { visitId: string; position: number; name: string }
+  start: string
+  end: string
+  /** O almoço caiu no trecho: o tempo de almoço não conta no km percorrido (a rota conta o trecho inteiro) */
+  crossesLunch: boolean
+  /** Caminho mais curto entre os dois clientes: é o que conta no km do dia */
+  routeKm: number | null
+  routeSource: 'ruas' | 'linha_reta' | null
+  /** Km percorrido (GPS) gravado; vazio enquanto o dia não foi calculado */
+  gpsKm: number | null
+  gpsEstimatedKm: number | null
+  /** Pedaços com pontos do caminho registrado (já sem GPS falso, impreciso, saltos e paradas) */
+  runs: Coord[][]
+  /** Pedaços sem GPS, completados pela rota estimada */
+  gaps: [Coord, Coord][]
+}
+
+export interface KmDayHomeEnd {
+  visitId: string
+  position: number
+  name: string
+  at: string
+  /** Onde fica: só para o administrador */
+  point: Coord | null
+}
+
+/** Trajeto de um dia de um promotor da equipe (GET /supervisor/km/day). */
+export interface KmDay {
+  date: string
+  promotor: { id: string; name: string }
+  /** Ida e volta de casa (pela rota). null: sem casa marcada quando o dia foi calculado */
+  home: { point: Coord | null; toFirstKm: number | null; toHomeKm: number | null; first: KmDayHomeEnd; last: KmDayHomeEnd } | null
+  /** Quando o km do dia foi gravado (vazio: ainda a calcular) */
+  calculatedAt: string | null
+  closedAt: string | null
+  lunch: { start: string; end: string | null; latitude: number | null; longitude: number | null } | null
+  visits: {
+    id: string
+    position: number
+    status: VisitStatus
+    checkinAt: string | null
+    checkoutAt: string | null
+    client: { name: string; latitude: number | null; longitude: number | null }
+  }[]
+  legs: KmDayLeg[]
+  /** Pontos do dia com GPS falso (não contam) */
+  fakePings: number
 }

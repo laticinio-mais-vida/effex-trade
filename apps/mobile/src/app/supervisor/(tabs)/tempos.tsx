@@ -1,5 +1,4 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { DateTimePickerAndroid } from '@react-native-community/datetimepicker'
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useState } from 'react'
 import { Alert, StyleSheet, Text, View, type ViewStyle } from 'react-native'
@@ -11,6 +10,7 @@ import { formatDate, formatDiff, formatHms, formatLongDate, formatShort, formatT
 import { curvasCss, entradaRotulo, saidaRotulo, useCascataLista, useMovimento } from '@/lib/motion'
 import { borders, colors, coresStatus, motion, radius, sizes, space, tabular, type } from '@/lib/theme'
 import type { TimeOccurrence, TimePromotorDay, TimeReport } from '@/lib/types'
+import { pickDate } from '@/lib/pickDate'
 import { useQuery } from '@/lib/useQuery'
 
 const kindLabel = (o: TimeOccurrence) => (o.kind === 'DESLOCAMENTO' ? 'Deslocamento longo' : o.direction === 'ACIMA' ? 'Tempo longo na loja' : 'Tempo curto na loja')
@@ -23,20 +23,6 @@ const transicaoSeta: CSSTransitionProperties<ViewStyle> = {
   transitionProperty: 'transform',
   transitionDuration: motion.duracao.padrao,
   transitionTimingFunction: curvasCss.movimento,
-}
-
-/** Abre o seletor de data do Android; devolve AAAA-MM-DD (não deixa passar de hoje). */
-function pickDate(current: string, onPick: (date: string) => void) {
-  DateTimePickerAndroid.open({
-    value: new Date(`${current}T12:00:00`),
-    maximumDate: new Date(),
-    mode: 'date',
-    onChange: (event, picked) => {
-      if (event.type !== 'set' || !picked) return
-      const d = `${picked.getFullYear()}-${String(picked.getMonth() + 1).padStart(2, '0')}-${String(picked.getDate()).padStart(2, '0')}`
-      onPick(d > todayLocal() ? todayLocal() : d)
-    },
-  })
 }
 
 /**

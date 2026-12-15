@@ -59,8 +59,9 @@ export async function scheduleVisit(user: AuthUser, input: ScheduleInput) {
   const today = todayIn()
   if (input.date < today) throw badRequest('Escolha hoje ou um dia futuro.')
   if (input.date > addDays(today, SCHEDULE_DAYS_AHEAD)) throw badRequest(`Agende com até ${SCHEDULE_DAYS_AHEAD} dias de antecedência.`)
+  // Inativo no ERP também pode: como no roteiro fixo, a loja pode comprar pelo CNPJ de outra da mesma rede
   const client = await prisma.client.findUnique({ where: { id: input.clientId } })
-  if (!client || !client.active) throw notFound('Cliente')
+  if (!client) throw notFound('Cliente')
   // O cliente precisa estar nas cidades de quem agenda e nas do promotor
   await assertClientInArea({ id: user.sub, role: user.role }, client, 'você')
   await assertClientInArea(promotor, client)

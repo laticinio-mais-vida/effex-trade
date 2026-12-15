@@ -67,7 +67,10 @@ async function run(promotorId: string, event: 'checkin' | 'checkout'): Promise<T
     }
   } else {
     const remaining = await prisma.visit.count({ where: { promotorId, date: toDbDate(today), status: { in: ['PENDENTE', 'EM_ATENDIMENTO'] } } })
-    const ref = remaining > 0 ? travelRef(baseline, userKey(promotorId), null) : null
+    // O almoço (aberto pelo check-out, depois do horário das regras) não conta no deslocamento: sem aviso de deslocamento
+    const wd = await prisma.workDay.findUnique({ where: { promotorId_date: { promotorId, date: toDbDate(today) } }, select: { lunchStartedAt: true, lunchEndedAt: true } })
+    const onLunch = !!wd?.lunchStartedAt && !wd.lunchEndedAt
+    const ref = remaining > 0 && !onLunch ? travelRef(baseline, userKey(promotorId), null) : null
     if (ref && ref.level !== 'GERAL') travelLimit = { afterSeconds: Math.round(limitSeconds(ref.base)), baseSeconds: Math.round(ref.base) }
   }
   return { flags, stayLimit, travelLimit }

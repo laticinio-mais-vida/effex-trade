@@ -320,7 +320,8 @@ export function ClientPicker({
     queryKey: ['client-search', debounced, forPromotorId],
     queryFn: () =>
       api<Paged<Client>>('/admin/clients', {
-        query: { search: debounced, active: true, pageSize: 20, ...(forPromotorId ? { promotorId: forPromotorId, located: true } : {}) },
+        // No roteiro entram também os inativos no ERP (loja que compra pelo CNPJ de outra da mesma rede)
+        query: { search: debounced, pageSize: 20, ...(forPromotorId ? { promotorId: forPromotorId, located: true } : { active: true }) },
       }),
     enabled: open,
   })
@@ -367,7 +368,11 @@ export function ClientPicker({
                   </span>
                 )}
                 <strong>{c.name}</strong>
-                <span className="muted"> {[c.city, c.state].filter(Boolean).join(' - ')}</span>
+                <span className="muted">
+                  {' '}
+                  {[c.city, c.state].filter(Boolean).join(' - ')}
+                  {!c.active && ` · ${c.erpId != null ? 'inativo no ERP' : 'inativo'}`}
+                </span>
               </button>
             )
           })}

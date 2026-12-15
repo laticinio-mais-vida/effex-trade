@@ -44,7 +44,24 @@ export type User = {
   areas: Area[]
   /** Só do promotor; null sem endereço preenchido */
   address?: Address | null
+  /** Só do vendedor: qual vendedor do ERP ele é (a carteira de clientes cujas fotos ele avalia) */
+  erpSellerId: number | null
+  /** Nome do vendedor do ERP; null sem vendedor ou com um código que saiu da lista do ERP */
+  erpSeller: { erpId: number; name: string; active: boolean } | null
   createdAt: string
+}
+
+/** Vendedor do ERP (vem na sincronização), para ligar ao usuário vendedor */
+export type ErpSeller = {
+  erpId: number
+  name: string
+  fullName: string | null
+  /** Situação no ERP */
+  active: boolean
+  /** Clientes ativos com este vendedor no ERP (a carteira) */
+  clients: number
+  /** Usuário vendedor ativo já ligado a ele */
+  user: Ref | null
 }
 
 export type Client = {
@@ -197,9 +214,10 @@ export type ReportRow = {
   checkoutAt: string | null
   durationMin: number | null
   travelMin: number | null
+  /** Km pela rota do cliente anterior até este (o caminho mais curto: é o que conta no km do dia) */
   travelKm: number | null
   afterLunch: boolean
-  /** Km percorrido (GPS) até esta visita; vazio enquanto o dia não foi calculado */
+  /** Km percorrido (GPS) até esta visita, para comparar com a rota; vazio enquanto o dia não foi calculado */
   gpsKm: number | null
   /** Parte do km percorrido que é rota estimada (faltou GPS) */
   gpsEstimatedKm: number | null
@@ -242,7 +260,7 @@ export type ReportSummary = {
   gpsPendingDays: number
   /** Ida e volta de casa no período (pela rota) */
   totalHomeKm: number | null
-  /** Km percorrido entre clientes (GPS) mais a ida e a volta de casa */
+  /** Km pela rota entre clientes mais a ida e a volta de casa (só os dias calculados) */
   totalKm: number | null
   geofenceWaivers: number
   checkinsWithoutGeofence: number
@@ -273,7 +291,9 @@ export type ReportDay = {
   notDone: number
   clientMin: number
   travelMin: number
+  /** Km pela rota entre os clientes: o caminho mais curto de um cliente ao seguinte, em todos os trechos */
   travelKm: number | null
+  /** Km percorrido (GPS), para comparar com a rota */
   gpsKm: number | null
   gpsEstimatedKm: number | null
   gpsCoverage: GpsCoverage | null
@@ -283,7 +303,7 @@ export type ReportDay = {
   lastToHomeKm: number | null
   /** Ida + volta de casa */
   homeKm: number | null
-  /** Km do dia: o percorrido entre clientes (GPS) mais a ida e a volta de casa */
+  /** Km do dia: a rota entre os clientes mais a ida e a volta de casa; vazio enquanto o dia não foi calculado */
   totalKm: number | null
 }
 
@@ -314,14 +334,15 @@ export type KmDayLeg = {
   to: { visitId: string; position: number; name: string }
   start: string
   end: string
-  /** O almoço caiu no trecho: o tempo de almoço não conta no km percorrido */
+  /** O almoço caiu no trecho: o tempo de almoço não conta no km percorrido (a rota conta o trecho inteiro) */
   crossesLunch: boolean
+  /** Caminho mais curto entre os dois clientes: é o que conta no km do dia */
   routeKm: number | null
   routeSource: 'ruas' | 'linha_reta' | null
   /** Km percorrido (GPS) gravado; vazio enquanto o dia não foi calculado */
   gpsKm: number | null
   gpsEstimatedKm: number | null
-  /** Pedaços com pontos que entraram na conta (já sem GPS falso, impreciso, saltos e paradas) */
+  /** Pedaços com pontos do caminho registrado (já sem GPS falso, impreciso, saltos e paradas) */
   runs: Coord[][]
   /** Pedaços sem GPS, completados pela rota estimada */
   gaps: [Coord, Coord][]

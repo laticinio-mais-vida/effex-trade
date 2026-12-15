@@ -6,7 +6,7 @@ import { useAuth } from '../auth'
 import { areaLabel, fmtCep, roleLabel, UFS } from '../format'
 import { homeIcon } from '../mapIcons'
 import { PickLocation, Recenter } from '../mapPick'
-import type { Address, Area, ClientCity, Role, User } from '../types'
+import type { Address, Area, ClientCity, ErpSeller, Role, User } from '../types'
 import { Empty, ErrorBox, Field, Loading, Modal, PageHead, Segmented, useLookups } from '../ui'
 
 type RoleFilter = Role | 'todos'
@@ -31,7 +31,7 @@ const ROLES: Role[] = ['PROMOTOR', 'VENDEDOR', 'SUPERVISOR', 'ADMIN']
 const newLabel: Record<Role, string> = { PROMOTOR: 'Novo promotor', VENDEDOR: 'Novo vendedor', SUPERVISOR: 'Novo supervisor', ADMIN: 'Novo administrador' }
 const roleHelp: Record<Role, string> = {
   PROMOTOR: 'Faz o roteiro no app. Só pode ter no roteiro clientes das cidades dele.',
-  VENDEDOR: 'Audita no app as fotos dos clientes das cidades dele.',
+  VENDEDOR: 'Audita no app as fotos dos clientes da carteira dele: os que têm ele como vendedor no cadastro do ERP.',
   SUPERVISOR: 'Libera os pedidos dos promotores da equipe, audita fotos e confere as auditorias dos vendedores. Vê os clientes das cidades dele.',
   ADMIN: 'Acesso completo ao painel: cadastros, regras e usuários. Vê todos os clientes.',
 }
@@ -47,7 +47,7 @@ export function UsersPage() {
     <div>
       <PageHead
         title="Usuários"
-        description="Promotores, vendedores e supervisores só veem os clientes das cidades do seu cadastro. Promotores e vendedores ficam ligados a um supervisor, que recebe os pedidos de liberação e confere as auditorias deles."
+        description="Promotores e supervisores só veem os clientes das cidades do seu cadastro; o vendedor audita as fotos dos clientes da carteira dele no ERP. Promotores e vendedores ficam ligados a um supervisor, que recebe os pedidos de liberação e confere as auditorias deles."
         actions={
           isAdmin && (
             <button className="btn primary" onClick={() => setEditing(role === 'todos' ? 'PROMOTOR' : role)}>
@@ -80,7 +80,7 @@ export function UsersPage() {
                 <th>Nome</th>
                 <th>Login</th>
                 <th>Perfil</th>
-                <th>Cidades</th>
+                <th>Atende</th>
                 <th>Supervisor</th>
                 <th>Telefone</th>
                 <th>Situação</th>
@@ -96,7 +96,9 @@ export function UsersPage() {
                   <td>{roleLabel[u.role]}</td>
                   <td>
                     {u.role === 'ADMIN' ? (
-                      <span className="muted">Todas</span>
+                      <span className="muted">Todas as cidades</span>
+                    ) : u.role === 'VENDEDOR' ? (
+                      <SellerCell user={u} />
                     ) : u.areas.length ? (
                       u.areas.map(areaLabel).join(', ')
                     ) : (
@@ -117,6 +119,18 @@ export function UsersPage() {
   )
 }
 
+/** Carteira do vendedor na lista: o vendedor do ERP ligado a ele. */
+function SellerCell({ user }: { user: User }) {
+  if (user.erpSellerId == null) return <span style={{ color: 'var(--nao-feito)' }}>Sem vendedor do ERP: não vê fotos</span>
+  if (!user.erpSeller) return <span style={{ color: 'var(--nao-feito)' }}>Vendedor {user.erpSellerId} do ERP (saiu da lista do ERP)</span>
+  return (
+    <>
+      Carteira de {user.erpSeller.name} <span className="muted">· cód. {user.erpSeller.erpId} no ERP</span>
+      {!user.erpSeller.active && <span className="muted"> · inativo no ERP</span>}
+    </>
+  )
+}
+
 function UserForm({ user, initialRole, onClose }: { user: User | null; initialRole: Role; onClose: () => void }) {
   const qc = useQueryClient()
   const lookups = useLookups()
@@ -129,13 +143,16 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
     phone: user?.phone ?? '',
     password: '',
     active: user?.active ?? true,
+    erpSellerId: user?.erpSellerId ?? null,
   })
   const [areas, setAreas] = useState<Area[]>(user?.areas ?? [])
   const [address, setAddress] = useState(() => addressForm(user?.address))
   const saved = user?.address
   const [home, setHome] = useState<Point | null>(saved?.latitude != null && saved.longitude != null ? { latitude: saved.latitude, longitude: saved.longitude } : null)
   const needsSupervisor = form.role === 'PROMOTOR' || form.role === 'VENDEDOR'
-  const needsAreas = form.role !== 'ADMIN'
+  // O administrador vê todos os clientes e o vendedor, os da carteira dele no ERP: cidades só para promotor e supervisor
+  const needsAreas = form.role === 'PROMOTOR' || form.role === 'SUPERVISOR'
+  const isSeller = form.role === 'VENDEDOR'
   // Só o promotor tem endereço: nos outros perfis o campo some e o endereço é apagado ao salvar
   const hasAddress = form.role === 'PROMOTOR'
   const zipDigits = address.zip.replace(/\D/g, '').length
@@ -151,6 +168,7 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
         email: form.email || null,
         phone: form.phone || null,
         areas: needsAreas ? areas : [],
+        erpSellerId: isSeller ? form.erpSellerId : null,
         address: hasAddress ? { ...address, latitude: home?.latitude ?? null, longitude: home?.longitude ?? null } : null,
         ...(form.password ? { password: form.password } : {}),
         ...(user ? { active: form.active } : {}),
@@ -160,6 +178,7 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['users'] })
       qc.invalidateQueries({ queryKey: ['lookups'] })
+      qc.invalidateQueries({ queryKey: ['erp-sellers'] })
       onClose()
     },
   })
@@ -222,6 +241,7 @@ function UserForm({ user, initialRole, onClose }: { user: User | null; initialRo
           <input className="input" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
         </Field>
         {needsAreas && <AreasField areas={areas} onChange={setAreas} />}
+        {isSeller && <ErpSellerField value={form.erpSellerId} userId={user?.id ?? null} onChange={(erpSellerId) => setForm({ ...form, erpSellerId })} />}
         {/* Atualização em função: a resposta do CEP chega depois e não pode desfazer o que foi digitado enquanto isso */}
         {hasAddress && <AddressFields address={address} onChange={(patch) => setAddress((a) => ({ ...a, ...patch }))} />}
         {hasAddress && <HomeMap address={address} home={home} onHome={setHome} />}
@@ -485,6 +505,62 @@ function HomeMap({ address, home, onHome }: { address: AddressForm; home: Point 
           )}
         </span>
       </div>
+    </div>
+  )
+}
+
+/**
+ * Qual vendedor do ERP o usuário vendedor é: ele audita as fotos dos clientes que têm esse vendedor no cadastro do ERP. A
+ * lista vem da sincronização com o ERP; vendedor já ligado a outro usuário ativo não pode ser escolhido.
+ */
+function ErpSellerField({ value, userId, onChange }: { value: number | null; userId: string | null; onChange: (erpSellerId: number | null) => void }) {
+  const sellers = useQuery({ queryKey: ['erp-sellers'], queryFn: () => api<ErpSeller[]>('/admin/erp-sellers') })
+  // Inativos no ERP só entram se ainda têm carteira ou se são o escolhido
+  const options = (sellers.data ?? []).filter((v) => v.active || v.clients > 0 || v.erpId === value)
+  const selected = sellers.data?.find((v) => v.erpId === value)
+  const takenBy = (v: ErpSeller) => (v.user && v.user.id !== userId ? v.user : null)
+
+  return (
+    <div className="field full" style={{ minWidth: 0 }}>
+      <span>Vendedor no ERP</span>
+      <span className="small muted" style={{ fontWeight: 400, whiteSpace: 'normal' }}>
+        O vendedor audita no app só as fotos dos clientes que têm este vendedor no cadastro do ERP. A lista e a carteira de cada um vêm da sincronização com o ERP.
+      </span>
+      <select
+        className="input"
+        value={value ?? ''}
+        disabled={sellers.isLoading}
+        onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
+      >
+        <option value="">{sellers.isLoading ? 'Carregando os vendedores do ERP…' : 'Nenhum (não vê fotos)'}</option>
+        {value != null && sellers.data && !selected && <option value={value}>Vendedor {value} (não está mais na lista do ERP)</option>}
+        {options.map((v) => {
+          const other = takenBy(v)
+          return (
+            <option key={v.erpId} value={v.erpId} disabled={!!other}>
+              {v.name} · cód. {v.erpId} · {v.clients} {v.clients === 1 ? 'cliente' : 'clientes'}
+              {!v.active ? ' · inativo no ERP' : ''}
+              {other ? ` · já ligado a ${other.name}` : ''}
+            </option>
+          )
+        })}
+      </select>
+      <ErrorBox error={sellers.error} />
+      {sellers.data?.length === 0 && (
+        <span className="small field-error" style={{ fontWeight: 400, whiteSpace: 'normal' }}>
+          A lista de vendedores do ERP ainda não chegou: rode a sincronização com o ERP no computador da empresa.
+        </span>
+      )}
+      {value == null && sellers.data && sellers.data.length > 0 && (
+        <span className="small field-error" style={{ fontWeight: 400, whiteSpace: 'normal' }}>
+          Sem o vendedor do ERP, ele não vê nenhuma foto para auditar.
+        </span>
+      )}
+      {selected && selected.clients === 0 && (
+        <span className="small field-error" style={{ fontWeight: 400, whiteSpace: 'normal' }}>
+          Este vendedor não tem nenhum cliente ativo no ERP: não vai aparecer foto para auditar.
+        </span>
+      )}
     </div>
   )
 }

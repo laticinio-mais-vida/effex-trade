@@ -388,7 +388,7 @@ function ClientForm({ client, onClose }: { client: Client | null; onClose: () =>
           {removingPoint && <span className="small full" style={{ color: 'var(--nao-feito)' }}>A localização não pode ser apagada: corrija os números ou marque no mapa.</span>}
           <label className="check full">
             <input type="checkbox" checked={form.active} disabled={fromErp} onChange={(e) => set({ active: e.target.checked })} />
-            Cliente ativo (inativos saem dos roteiros dos próximos dias)
+            Cliente ativo (o inativo continua no roteiro: para deixar de atender, tire-o em Roteiros)
           </label>
           <label className="check full">
             <input type="checkbox" checked={form.geofenceExempt} onChange={(e) => set({ geofenceExempt: e.target.checked })} />

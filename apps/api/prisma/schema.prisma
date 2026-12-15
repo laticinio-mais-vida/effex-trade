@@ -113,6 +113,10 @@ model User {
   /// soma a ida da casa até o primeiro cliente e a volta do último cliente até a casa (services/gps-km.ts)
   addressLat        Float?
   addressLng        Float?
+  /// Qual vendedor do ERP (VENDEDORES.ID_VENDEDOR, lista em ErpSeller) este usuário é. Só vendedores guardam: o vendedor
+  /// avalia as fotos dos clientes da carteira dele no ERP (Client.erpSellerId); sem ele, não vê nenhuma foto.
+  /// Um vendedor do ERP fica ligado a um só usuário ativo
+  erpSellerId       Int?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -177,6 +181,9 @@ model Client {
   erpId     Int?     @unique
   /// CPF/CNPJ só com dígitos. Identifica o cliente no relatório de tempos (as medianas do TradePro casam por ele)
   document  String?
+  /// Vendedor do cliente no ERP (CLIENTES.ID_VENDEDOR), atualizado pela sincronização: a carteira de cada vendedor. O
+  /// usuário vendedor ligado a esse código (User.erpSellerId) avalia as fotos deste cliente
+  erpSellerId Int?
   /// Dispensado da cerca eletrônica (painel: administrador, ou supervisor nas cidades dele): check-in, check-out e volta do
   /// almoço nele valem de qualquer lugar. Guarda quem dispensou e quando; a sincronização com o ERP não mexe nisso
   geofenceExempt     Boolean   @default(false)
@@ -196,6 +203,20 @@ model Client {
 
   @@index([state, cityKey])
   @@index([document])
+  @@index([erpSellerId])
+}
+
+/// Vendedor do ERP (tabela VENDEDORES). Chega com os clientes na sincronização e a lista inteira é trocada a cada envio
+/// (cópia só leitura do ERP): é dela que o painel escolhe qual vendedor do ERP o usuário vendedor é (User.erpSellerId).
+/// Sem ligação no banco com clientes e usuários: o código fica neles mesmo se o vendedor sair da lista
+model ErpSeller {
+  /// VENDEDORES.ID_VENDEDOR
+  id       Int      @id
+  name     String
+  fullName String?
+  /// Situação no ERP (VENDEDORES.INATIVO)
+  active   Boolean  @default(true)
+  syncedAt DateTime @default(now())
 }
 
 /// Venda do ERP dos últimos 2 meses (VENDAS: nota de venda a cliente, não cancelada). Chega junto com os clientes na

@@ -16,7 +16,7 @@ import { visitReport } from '../../services/reports'
 import { rangeFromQuery, timeReportRange, timeScopeFor } from '../../services/time-report'
 import { acknowledgeFlag } from '../../services/time-flags'
 import { timeReportFile } from '../../services/time-report-file'
-import { assertAdmin, inAreas, promotorScope } from '../../services/scope'
+import { assertAdmin, promotorScope } from '../../services/scope'
 import { serializePhoto } from '../../services/serializers'
 import {
   clearPromotorSettings,
@@ -88,17 +88,17 @@ export async function adminOperacaoRoutes(app: FastifyInstance) {
   // ---------------- Regras ----------------
   /**
    * Regras gerais, exceções por promotor e, para o atalho "promotores de um vendedor", quais vendedores
-   * cada promotor atende (clientes do roteiro fixo nas cidades do vendedor).
+   * cada promotor atende (clientes do roteiro fixo na carteira do vendedor no ERP).
    */
   app.get('/settings', async () => {
     const [routes, sellers] = await Promise.all([
-      prisma.routeItem.findMany({ select: { promotorId: true, client: { select: { state: true, cityKey: true } } } }),
-      prisma.user.findMany({ where: { role: 'VENDEDOR' }, select: { id: true, areas: { select: { state: true, city: true } } } }),
+      prisma.routeItem.findMany({ where: { client: { erpSellerId: { not: null } } }, select: { promotorId: true, client: { select: { erpSellerId: true } } } }),
+      prisma.user.findMany({ where: { role: 'VENDEDOR', erpSellerId: { not: null } }, select: { id: true, erpSellerId: true } }),
     ])
     const promotorSellers: Record<string, string[]> = {}
     for (const r of routes) {
       for (const seller of sellers) {
-        if (!inAreas(r.client, seller.areas)) continue
+        if (r.client.erpSellerId !== seller.erpSellerId) continue
         const list = (promotorSellers[r.promotorId] ??= [])
         if (!list.includes(seller.id)) list.push(seller.id)
       }

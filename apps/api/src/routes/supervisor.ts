@@ -4,7 +4,7 @@ import { requireRole, type AuthUser } from '../auth'
 import { prisma, Prisma, RequestStatus, ReviewVerdict } from '../db'
 import { photoToEvaluate } from '../services/photo-audits'
 import { addDays, fromDbDate, localDayRange, toDbDate, todayIn } from '../lib/dates'
-import { conflict, forbidden, notFound } from '../lib/errors'
+import { badRequest, conflict, forbidden, notFound } from '../lib/errors'
 import { parse, zDate, zId, zIdParam, zPage } from '../lib/validate'
 import {
   createPermissionRequest,
@@ -26,6 +26,8 @@ import { acknowledgeFlag, pendingTimeFlags } from '../services/time-flags'
 import { rangeFromQuery, timeReportRange, timeScopeFor } from '../services/time-report'
 import { timeReportFile } from '../services/time-report-file'
 import { ensureWorkDay } from '../services/workdays'
+import { kmDay } from '../services/km-day'
+import { kmSummary } from '../services/km-summary'
 
 /** Vendedores visíveis para o supervisor (admin vê todos). */
 function vendedorScope(user: AuthUser): Prisma.UserWhereInput {
@@ -221,6 +223,30 @@ export async function supervisorRoutes(app: FastifyInstance) {
     }
   })
 
+  // ---------------- Quilometragem (a mesma tela do painel, no app) ----------------
+  /** Km de cada dia dos promotores da equipe no período (até 31 dias): rota entre clientes e ida e volta de casa, com o GPS para comparar. */
+  app.get('/km', async (req) => {
+    const q = parse(z.object({ from: zDate.optional(), to: zDate.optional() }), req.query)
+    const to = q.to ?? todayIn()
+    const from = q.from ?? addDays(to, -6)
+    if (from > to) throw badRequest('A data inicial precisa ser anterior à final.')
+    if (from < addDays(to, -30)) throw badRequest('Período máximo de 31 dias.')
+    const promotores = await prisma.user.findMany({ where: promotorScope(req.user), select: { id: true } })
+    return kmSummary({ from, to, promotorIds: promotores.map((p) => p.id) })
+  })
+
+  /**
+   * Trajeto de um dia de um promotor da equipe: o km de cada trecho e o caminho que o GPS registrou. Os pontos brutos do
+   * celular não vão (o app não os desenha), só quantos tinham GPS falso. Onde fica a casa só vai para o administrador.
+   */
+  app.get('/km/day', async (req) => {
+    const q = parse(z.object({ promotorId: zId, date: zDate }), req.query)
+    const promotor = await prisma.user.findFirst({ where: { id: q.promotorId, ...promotorScope(req.user) }, select: { id: true } })
+    if (!promotor) throw notFound('Promotor')
+    const { pings, ...day } = await kmDay(q.promotorId, q.date, { showHome: req.user.role === 'ADMIN' })
+    return { ...day, fakePings: pings.filter((p) => p.mocked).length }
+  })
+
   /** Visita pontual: inclui um cliente num único dia do promotor (hoje ou futuro), fora do roteiro fixo. */
   app.post('/promotores/:id/scheduled-visits', async (req) => {
     const { id } = parse(zIdParam, req.params)
@@ -243,7 +269,10 @@ export async function supervisorRoutes(app: FastifyInstance) {
     return { ok: true }
   })
 
-  /** Clientes das cidades do supervisor (e, com promotorId, também das cidades do promotor), com localização. */
+  /**
+   * Clientes das cidades do supervisor (e, com promotorId, também das cidades do promotor), com localização, para a
+   * visita pontual. Inclui os inativos no ERP, que também entram no roteiro.
+   */
   app.get('/clients', async (req) => {
     const q = parse(z.object({ search: z.string().trim().optional(), promotorId: zId.optional() }), req.query)
     let promotorArea: Prisma.ClientWhereInput = {}
@@ -253,7 +282,7 @@ export async function supervisorRoutes(app: FastifyInstance) {
       promotorArea = areaWhere(await loadAreas(promotor.id))
     }
     const clients = await prisma.client.findMany({
-      where: { AND: [await clientScope(req.user), promotorArea, located, { active: true }, q.search ? clientSearch(q.search) : {}] },
+      where: { AND: [await clientScope(req.user), promotorArea, located, q.search ? clientSearch(q.search) : {}] },
       orderBy: { name: 'asc' },
       take: 50,
     })

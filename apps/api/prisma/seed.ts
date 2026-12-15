@@ -21,6 +21,7 @@ const between = (a: number, b: number) => a + Math.floor(rand() * (b - a + 1))
 
 async function clear() {
   await prisma.erpSync.deleteMany()
+  await prisma.erpSeller.deleteMany()
   await prisma.justificationDiscard.deleteMany()
   await prisma.premiacaoClosing.deleteMany()
   await prisma.photoContest.deleteMany()
@@ -389,31 +390,44 @@ async function main() {
 
   const passwordHash = await bcrypt.hash('123456', 10)
   type Area = { state: string; city: string | null }
-  const mk = (login: string, name: string, role: 'ADMIN' | 'SUPERVISOR' | 'VENDEDOR' | 'PROMOTOR', areas: Area[], supervisorId?: string) =>
+  const mk = (login: string, name: string, role: 'ADMIN' | 'SUPERVISOR' | 'VENDEDOR' | 'PROMOTOR', areas: Area[], supervisorId?: string, erpSellerId?: number) =>
     prisma.user.create({
-      data: { login, name, role, passwordHash, supervisorId, phone: '(71) 9' + between(1000, 9999) + '-' + between(1000, 9999), areas: { create: areas } },
+      data: { login, name, role, passwordHash, supervisorId, erpSellerId, phone: '(71) 9' + between(1000, 9999) + '-' + between(1000, 9999), areas: { create: areas } },
     })
 
-  // Cidades atendidas: a supervisora vê a Bahia inteira; Patrícia e Lucas também atendem Lauro de Freitas
+  // Vendedores do ERP (no real, vêm da sincronização): 101 e 102 têm usuário; 103 não tem carteira; 104 saiu (inativo)
+  await prisma.erpSeller.createMany({
+    data: [
+      { id: 101, name: 'CARLOS', fullName: 'CARLOS MENEZES', active: true },
+      { id: 102, name: 'PATRICIA', fullName: 'PATRICIA LIMA', active: true },
+      { id: 103, name: 'MARCOS', fullName: 'MARCOS ALVES', active: true },
+      { id: 104, name: 'ANTIGO', fullName: 'VENDEDOR ANTIGO', active: false },
+    ],
+  })
+
+  // Cidades atendidas: a supervisora vê a Bahia inteira; Lucas também atende Lauro de Freitas. Os vendedores não têm
+  // cidades: cada um audita a carteira dele no ERP (Carlos é o 101, Patrícia o 102)
   const admin = await mk('admin', 'Administrador', 'ADMIN', [])
   const supervisor = await mk('supervisor', 'Renata Moura', 'SUPERVISOR', [{ state: 'BA', city: null }])
-  const vend1 = await mk('vendedor1', 'Carlos Menezes', 'VENDEDOR', [SALVADOR], supervisor.id)
-  const vend2 = await mk('vendedor2', 'Patrícia Lima', 'VENDEDOR', [SALVADOR, LAURO], supervisor.id)
+  const vend1 = await mk('vendedor1', 'Carlos Menezes', 'VENDEDOR', [], supervisor.id, 101)
+  const vend2 = await mk('vendedor2', 'Patrícia Lima', 'VENDEDOR', [], supervisor.id, 102)
   const promotores = [
     await mk('promotor1', 'João Santos', 'PROMOTOR', [SALVADOR], supervisor.id),
     await mk('promotor2', 'Ana Ribeiro', 'PROMOTOR', [SALVADOR], supervisor.id),
     await mk('promotor3', 'Lucas Oliveira', 'PROMOTOR', [SALVADOR, LAURO], supervisor.id),
   ]
 
+  // Carteira no ERP: os 9 primeiros clientes de Salvador são do Carlos (101); os outros e os de Lauro, da Patrícia (102)
   const clients = []
-  for (const [name, legalName, latitude, longitude] of CLIENTS) {
-    clients.push(await prisma.client.create({ data: { name, legalName, ...SALVADOR, cityKey: cityKey(SALVADOR.city), latitude, longitude } }))
+  for (const [i, [name, legalName, latitude, longitude]] of CLIENTS.entries()) {
+    const erpSellerId = i < 9 ? 101 : 102
+    clients.push(await prisma.client.create({ data: { name, legalName, ...SALVADOR, cityKey: cityKey(SALVADOR.city), latitude, longitude, erpSellerId } }))
   }
   for (const [name, legalName, latitude, longitude] of LAURO_CLIENTS) {
-    await prisma.client.create({ data: { name, legalName, ...LAURO, cityKey: cityKey(LAURO.city), latitude, longitude } })
+    await prisma.client.create({ data: { name, legalName, ...LAURO, cityKey: cityKey(LAURO.city), latitude, longitude, erpSellerId: 102 } })
   }
-  // Quem audita as fotos de cada cliente no histórico (os dois vendedores atendem Salvador)
-  const auditorOf = new Map(clients.map((c, i) => [c.id, i < 9 ? vend1 : vend2]))
+  // Quem audita as fotos de cada cliente no histórico: o vendedor da carteira dele
+  const auditorOf = new Map(clients.map((c) => [c.id, c.erpSellerId === 101 ? vend1 : vend2]))
 
   // Catálogo e mix: cada cliente compra de 6 a 9 produtos (no real, virá do ERP/planilha)
   const products = []

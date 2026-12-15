@@ -8,7 +8,8 @@ import { parse, zDate } from '../lib/validate'
 import { syncErpClients } from '../services/erp-sync'
 
 /**
- * Recebe os clientes do ERP, com as vendas dos últimos 2 meses (que montam o catálogo e o mix), mandados pelo computador da empresa
+ * Recebe os clientes do ERP (com o vendedor de cada um), a lista de vendedores e as vendas dos últimos 2 meses (que montam
+ * o catálogo e o mix), mandados pelo computador da empresa
  * (sync/sincronizar-clientes.bat). Não usa login: o pacote vem assinado com HMAC-SHA256 da hora do envio e do hash do
  * corpo, com a SYNC_KEY que só o servidor e o sync/config.ini conhecem (o mesmo esquema do BI Mais Vida). A chave
  * nunca trafega.
@@ -53,6 +54,8 @@ const syncBody = z.object({
   force: z.boolean().optional(),
   /** Sem as vendas (a leitura delas falhou no computador, ou a sincronização é da versão anterior), ficam as já guardadas */
   sales: syncSales.optional(),
+  /** Vendedores do ERP (tabela VENDEDORES). Sem a lista (a leitura falhou, ou a sincronização é da versão anterior), fica a guardada */
+  sellers: z.array(z.object({ erpId: zErpCode.positive(), name: zText, fullName: zText, active: z.boolean() })).max(10_000).optional(),
   clients: z
     .array(
       z.object({
@@ -67,6 +70,8 @@ const syncBody = z.object({
         // Coordenada fora dos limites não recusa o envio: o cliente fica sem a localização do ERP, com aviso
         latitude: z.number().nullish(),
         longitude: z.number().nullish(),
+        /** Vendedor do cliente no ERP (null: sem vendedor). Ausente (sincronização da versão anterior): fica o que o cliente tem */
+        sellerErpId: zErpCode.positive().nullish(),
       }),
     )
     .min(1, 'o envio veio sem clientes')
