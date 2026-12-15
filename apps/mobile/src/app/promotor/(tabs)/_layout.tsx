@@ -11,7 +11,8 @@ export default function PromotorTabs() {
     <Tabs
       screenOptions={tabsOptions}
     >
-      <Tabs.Screen name="index" options={{ title: 'Meu dia', tabBarIcon: tabIcon('today-outline') }} />
+      {/* Meu dia: sem cabeçalho, o título fica no topo marinho da própria tela */}
+      <Tabs.Screen name="index" options={{ title: 'Meu dia', headerShown: false, tabBarIcon: tabIcon('today-outline') }} />
       <Tabs.Screen
         name="liberacoes"
         options={{
@@ -20,7 +21,8 @@ export default function PromotorTabs() {
           tabBarIcon: tabIcon('key-outline'),
         }}
       />
-      <Tabs.Screen name="tempos" options={{ title: 'Meu tempo', tabBarIcon: tabIcon('timer-outline') }} />
+      {/* Meu tempo: sem cabeçalho, o título e o tempo do dia ficam no topo marinho da própria tela */}
+      <Tabs.Screen name="tempos" options={{ title: 'Meu tempo', headerShown: false, tabBarIcon: tabIcon('timer-outline') }} />
       <Tabs.Screen name="recusadas" options={{ title: 'Recusadas', tabBarIcon: tabIcon('close-circle-outline') }} />
       <Tabs.Screen name="conta" options={{ title: 'Conta', tabBarIcon: tabIcon('person-circle-outline') }} />
     </Tabs>

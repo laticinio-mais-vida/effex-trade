@@ -1,9 +1,11 @@
+import type Ionicons from '@expo/vector-icons/Ionicons'
 import type { ReactNode } from 'react'
-import { Linking, Text, View } from 'react-native'
-import { Badge, Card, Row, styles, TextAction } from '@/components/ui'
-import { formatDateTime, formatDistance, requestStatusInfo, sinceLabel } from '@/lib/format'
-import { colors, space, type } from '@/lib/theme'
-import type { PermissionRequest } from '@/lib/types'
+import { Linking, StyleSheet, Text, View } from 'react-native'
+import type { CSSAnimationProperties } from 'react-native-reanimated'
+import { CartaoItem, LinkAcao } from '@/components/ui'
+import { formatDistance, formatTime, requestStatusInfo, sinceLabel } from '@/lib/format'
+import { space, tabular, type, type TomStatus } from '@/lib/theme'
+import type { PermissionRequest, RequestStatus } from '@/lib/types'
 
 /** Google Maps com o trajeto da localização cadastrada do cliente até onde o promotor estava no pedido. */
 function mapUrl(request: PermissionRequest) {
@@ -15,18 +17,32 @@ function mapUrl(request: PermissionRequest) {
   return `https://www.google.com/maps/search/?api=1&query=${here}`
 }
 
-/** Detalhes legíveis do payload de cada tipo de liberação. */
-function PayloadDetails({ request }: { request: PermissionRequest }) {
+/** Ícone de cada tipo de liberação, no quadrado azul do card (o das coisas de trabalho). */
+const icones: Record<string, keyof typeof Ionicons.glyphMap> = {
+  CHECKIN_FORA_CERCA: 'location-outline',
+  CERCA_LIVRE_DIA: 'location-outline',
+  DISPENSA_FOTOS: 'camera-outline',
+  ALTERAR_ORDEM: 'swap-vertical',
+  LIVRE_ORDEM_CLIENTE: 'shuffle',
+  LIVRE_ORDEM_DIA: 'shuffle',
+  SUBSTITUIR_CLIENTE: 'repeat',
+}
+
+/** Cor do status no rodapé: aguardando em âmbar, aprovada em verde (com ✓), negada em vermelho, cancelada em cinza. */
+const tomStatus: Record<RequestStatus, TomStatus> = { PENDENTE: 'pendente', APROVADA: 'feito', NEGADA: 'naoFeito', CANCELADA: 'neutro' }
+
+/** Detalhes legíveis do payload de cada tipo de liberação (null quando o tipo não tem). */
+function detalhePedido(request: PermissionRequest): ReactNode {
   const p = request.payload
   if (!p) return null
   if (request.type === 'ALTERAR_ORDEM' && Array.isArray(p.to)) {
     return (
-      <View style={{ gap: space.xs / 2 }}>
-        <Text style={styles.label}>Nova ordem proposta</Text>
+      <View style={estilos.ordem}>
+        <Text style={type.sobretitulo}>Nova ordem proposta</Text>
         {(p.to as string[]).map((name, i) => {
           const moved = Array.isArray(p.from) && p.from[i] !== name
           return (
-            <Text key={`${name}-${i}`} style={moved ? [type.textoForte, { color: colors.marinho }] : styles.text}>
+            <Text key={`${name}-${i}`} style={[moved ? type.textoForte : type.texto, tabular]}>
               {i + 1}. {name}
             </Text>
           )
@@ -35,11 +51,11 @@ function PayloadDetails({ request }: { request: PermissionRequest }) {
     )
   }
   if (request.type === 'CHECKIN_FORA_CERCA' && typeof p.distance === 'number') {
-    return <Text style={type.textoForte}>Promotor a {formatDistance(p.distance)} da localização cadastrada do cliente</Text>
+    return <Text style={[type.textoForte, tabular]}>Promotor a {formatDistance(p.distance)} da localização cadastrada do cliente</Text>
   }
   if (request.type === 'SUBSTITUIR_CLIENTE' && p.clientName) {
     return (
-      <Text style={styles.text}>
+      <Text style={type.texto}>
         Trocar <Text style={type.textoForte}>{p.replacedClientName ?? request.visit?.client.name}</Text> por <Text style={type.textoForte}>{p.clientName}</Text>
       </Text>
     )
@@ -47,41 +63,85 @@ function PayloadDetails({ request }: { request: PermissionRequest }) {
   return null
 }
 
-/** Pedido de liberação. Aguardando decisão, mostra há quanto tempo o promotor espera. */
-export function RequestCard({ request, showPromotor, actions }: { request: PermissionRequest; showPromotor?: boolean; actions?: ReactNode }) {
-  const status = requestStatusInfo[request.status]
+/**
+ * Pedido de liberação, no card padrão: o ícone do tipo, quem pediu e quando, o tipo, o cliente; depois de uma linha, os
+ * detalhes (a ordem proposta, a distância, o motivo, o mapa); no rodapé, o status em texto e a ação.
+ *
+ * Aguardando decisão, a linha de cima diz há quanto tempo o promotor espera (muda a cada minuto sem animar). Quando é
+ * decidido, o rodapé antigo (com os botões) sai e entra o status ("✓ Aprovada por Ana às 10:42"), com a observação.
+ * `actions`: os botões da decisão (supervisor) ou o "Cancelar pedido" (promotor). Para ocupar a linha inteira do
+ * rodapé, quem chama passa um bloco de largura total.
+ */
+export function RequestCard({
+  request,
+  showPromotor,
+  actions,
+  entrada,
+}: {
+  request: PermissionRequest
+  showPromotor?: boolean
+  actions?: ReactNode
+  /** Cascata da abertura da tela */
+  entrada?: CSSAnimationProperties | null
+}) {
+  const info = requestStatusInfo[request.status]
   const direct = request.createdBy.role !== 'PROMOTOR'
   const waiting = request.status === 'PENDENTE' && !direct
+  const hora = formatTime(request.createdAt)
+
+  // Linha de cima: quem pediu e quando. A liberação direta diz quem liberou no status.
+  const quando = waiting ? sinceLabel(request.createdAt) : `às ${hora}`
+  const sobre = direct ? (showPromotor ? request.promotor.name : null) : showPromotor ? `${request.promotor.name} · pedido ${quando}` : `Pedido ${quando}`
+
+  // Status estável: o texto é a chave da troca do rodapé, então nada aqui muda com o relógio
+  const status: { texto: string; tom: TomStatus } =
+    direct && request.status === 'APROVADA'
+      ? { texto: `Liberação direta de ${request.createdBy.name} às ${hora}`, tom: 'feito' }
+      : request.status === 'PENDENTE'
+        ? { texto: info.label, tom: 'pendente' }
+        : {
+            texto: [info.label, request.decidedBy && !direct ? `por ${request.decidedBy.name}` : null, request.decidedAt ? `às ${formatTime(request.decidedAt)}` : null]
+              .filter(Boolean)
+              .join(' '),
+            tom: tomStatus[request.status],
+          }
+
+  const detalhe = detalhePedido(request)
+  const temMapa = request.type === 'CHECKIN_FORA_CERCA' && request.latitude != null && request.longitude != null
+  const temDetalhes = !!detalhe || !!request.reason || temMapa
+  // A observação de quem decidiu vem junto com o status, e troca junto com ele
+  const nota = request.decisionNote && !direct && request.status !== 'PENDENTE' ? <Text style={[type.texto, estilos.linhaInteira]}>{request.decisionNote}</Text> : null
+
   return (
-    <Card>
-      <Row style={{ justifyContent: 'space-between', flexWrap: 'nowrap', alignItems: 'flex-start' }}>
-        <Text style={[styles.sectionTitle, { flex: 1 }]}>{request.typeLabel}</Text>
-        <Badge label={status.label} tone={status.tone} />
-      </Row>
-      {waiting ? <Text style={type.textoForte}>Aguardando {sinceLabel(request.createdAt)}</Text> : null}
-      {showPromotor ? <Text style={type.textoForte}>{request.promotor.name}</Text> : null}
-      {request.visit ? (
-        <Text style={styles.text}>
-          Cliente: {request.visit.client.name} (#{request.visit.position})
-        </Text>
+    <CartaoItem
+      entrada={entrada}
+      icone={icones[request.type] ?? 'key-outline'}
+      tomIcone="azul"
+      sobre={sobre}
+      titulo={request.typeLabel}
+      descricao={request.visit ? `${request.visit.client.name} · ${request.visit.position}º do roteiro` : null}
+      status={status}
+      acao={actions ?? nota}
+    >
+      {temDetalhes ? (
+        <>
+          {detalhe}
+          {request.reason ? <Text style={type.texto}>"{request.reason}"</Text> : null}
+          {temMapa ? (
+            <View style={estilos.linkSolto}>
+              <LinkAcao titulo="Ver no mapa: cliente e onde o promotor está" onPress={() => void Linking.openURL(mapUrl(request))} />
+            </View>
+          ) : null}
+        </>
       ) : null}
-      <PayloadDetails request={request} />
-      {request.type === 'CHECKIN_FORA_CERCA' && request.latitude != null && request.longitude != null ? (
-        <TextAction title="Ver no mapa: cliente e onde o promotor está" onPress={() => void Linking.openURL(mapUrl(request))} style={{ alignSelf: 'flex-start' }} />
-      ) : null}
-      {request.reason ? <Text style={styles.text}>"{request.reason}"</Text> : null}
-      <Text style={styles.muted}>
-        {direct ? `Liberação direta de ${request.createdBy.name}` : 'Pedido'} às <Text style={styles.number}>{formatDateTime(request.createdAt)}</Text>
-      </Text>
-      {request.decidedAt && !direct ? (
-        <View style={{ gap: space.xs / 2, paddingTop: space.xs }}>
-          <Text style={styles.muted}>
-            {status.label} por {request.decidedBy?.name ?? 'supervisor'} às {formatDateTime(request.decidedAt)}
-          </Text>
-          {request.decisionNote ? <Text style={styles.text}>{request.decisionNote}</Text> : null}
-        </View>
-      ) : null}
-      {actions}
-    </Card>
+    </CartaoItem>
   )
 }
+
+const estilos = StyleSheet.create({
+  ordem: { gap: space.xs / 2 },
+  // Ocupa a linha inteira do rodapé, embaixo do status
+  linhaInteira: { width: '100%' },
+  // O link tem 8 dp de respiro à esquerda (feito para a direita do rodapé): aqui, sozinho, alinha com o texto
+  linkSolto: { alignSelf: 'flex-start', marginLeft: -space.sm },
+})

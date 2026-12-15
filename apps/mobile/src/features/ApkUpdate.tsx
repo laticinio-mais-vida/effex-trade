@@ -1,8 +1,9 @@
 import { usePathname } from 'expo-router'
 import { useEffect, useState } from 'react'
 import { AppState, Text } from 'react-native'
-import { Banner, Button, Muted, Sheet, styles } from '@/components/ui'
+import { Banner, Button, Sheet } from '@/components/ui'
 import { apkUpdatesEnabled, checkApk, formatMb, installApk, useApkUpdate } from '@/lib/apkUpdate'
+import { tabular, type } from '@/lib/theme'
 import { SAFE_ROUTES } from '@/lib/updates'
 
 /** "Depois" esconde o aviso deste build por 4 horas (o app do promotor fica aberto por dias). */
@@ -16,11 +17,11 @@ export function ApkInstallActions() {
   return (
     <>
       {phase === 'downloading' ? (
-        <Muted>
+        <Text style={[type.secundario, tabular]}>
           Baixando… {Math.round(progress * 100)}% de {formatMb(info.size)}
-        </Muted>
+        </Text>
       ) : null}
-      {phase === 'installing' ? <Muted>Na tela do Android, toque em Instalar (ou Atualizar).</Muted> : null}
+      {phase === 'installing' ? <Text style={type.secundario}>Na tela do Android, toque em Instalar (ou Atualizar).</Text> : null}
       {error ? <Banner tone="danger" text={error} /> : null}
       {returned && !error ? (
         <Banner
@@ -28,12 +29,15 @@ export function ApkInstallActions() {
           text="O app novo não foi instalado. Se o Android pediu permissão, ative Permitir desta fonte, volte e toque em Atualizar agora de novo."
         />
       ) : null}
-      <Button title="Atualizar agora" onPress={() => void installApk()} loading={phase !== 'idle'} />
+      <Button title="Atualizar agora" icone="download-outline" onPress={() => void installApk()} loading={phase !== 'idle'} />
     </>
   )
 }
 
-/** No layout raiz: consulta ao abrir e ao voltar para o app, e avisa numa folha quando há APK novo (só nas abas e no login). */
+/**
+ * No layout raiz: consulta ao abrir e ao voltar para o app, e avisa numa folha flutuante quando há APK novo (só nas abas
+ * e no login). Fechar no X é o "Depois".
+ */
 export function ApkUpdatePrompt() {
   const apk = useApkUpdate()
   const pathname = usePathname()
@@ -57,16 +61,17 @@ export function ApkUpdatePrompt() {
     <Sheet
       visible={visible}
       title="Nova versão do app"
+      flutuante
       onClose={() => {
         snoozed = { build: info.build, until: Date.now() + SNOOZE_MS }
         redraw((n) => n + 1)
       }}
     >
-      <Text style={styles.text}>
+      <Text style={type.texto}>
         A versão {info.version} (build {info.build}) está pronta para instalar. São {formatMb(info.size)}: se puder, use o Wi-Fi.
       </Text>
-      {info.message ? <Muted>{info.message}</Muted> : null}
-      <Muted>Seu login e seus dados continuam. Depois de instalar, toque em Abrir.</Muted>
+      {info.message ? <Text style={type.texto}>{info.message}</Text> : null}
+      <Text style={type.secundario}>Seu login e seus dados continuam. Depois de instalar, toque em Abrir.</Text>
       <ApkInstallActions />
     </Sheet>
   )

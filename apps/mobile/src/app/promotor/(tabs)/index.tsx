@@ -1,19 +1,26 @@
-import { useFocusEffect, useRouter } from 'expo-router'
-import { useCallback, useState } from 'react'
-import { Alert, Text, View } from 'react-native'
-import { Banner, Button, Card, EmptyState, ErrorView, LoadingView, Muted, ProgressBar, Screen, SectionTitle, styles, TextAction } from '@/components/ui'
+import Ionicons from '@expo/vector-icons/Ionicons'
+import { useFocusEffect, useIsFocused, useRouter } from 'expo-router'
+import { StatusBar } from 'expo-status-bar'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { Alert, StyleSheet, Text, View } from 'react-native'
+import Animated, { type CSSAnimationProperties } from 'react-native-reanimated'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Badge, Banner, Button, Card, EmptyState, ErrorView, LoadingView, Muted, Pressavel, ProgressBar, Screen, SectionTitle, showToast, styles, ToastHost } from '@/components/ui'
+import { CaixaFerramentas, type AcaoCaixa } from '@/features/promotor/CaixaFerramentas'
+import { ClienteDoDia } from '@/features/promotor/ClienteDoDia'
 import { dayClosed, onLunch, permissionLabels, useDay } from '@/features/promotor/DayContext'
+import { checkoutPendente, limparCheckout } from '@/features/promotor/momentoCheckout'
 import { PremiacaoCards, type PremiacaoView } from '@/features/promotor/PremiacaoCards'
-import { VisitCard } from '@/features/VisitCard'
 import { api, ApiError, errorMessage } from '@/lib/api'
-import { formatLongDate, formatMinutes, formatTime, minutesSince, placeOf } from '@/lib/format'
+import { formatLongDate, formatMinutes, formatTime, minutesSince, placeOf, visitMinutes } from '@/lib/format'
 import { getQuickLocation } from '@/lib/location'
+import { cascata, entradaFade, entradaNumero, entradaTrocaSubindo, saidaFade, saidaNumero, saidaTroca, sentir, transicaoLugar, useMovimento } from '@/lib/motion'
 import { papi } from '@/lib/offline/promotor'
-import { colors, space, type } from '@/lib/theme'
+import { colors, motion, radius, sizes, space, type } from '@/lib/theme'
 import { cancelTravelAlert } from '@/lib/timing'
 import { useQuery } from '@/lib/useQuery'
 import type { Visit } from '@/lib/types'
-import { stepLine, stepTitles, visitSteps } from '@/lib/visitSteps'
+import { stepLine, visitSteps } from '@/lib/visitSteps'
 
 /** "2h", "1h30" ou "45 min" */
 function formatLimit(min: number) {
@@ -27,14 +34,34 @@ const trackingProblem = {
   off: 'O envio da sua localização está desligado.',
 }
 
+/** A cascata de entrada toca uma vez por sessão do app: voltar para a aba ou atualizar não repete. */
+let cascataTocou = false
+const cz = motion.cascata
+
 /**
- * Meu dia: (1) o que fazer agora, no cartão "Agora"; (2) o andamento numa faixa compacta; (3) a lista de clientes;
- * (4) as ações raras no fim.
+ * Meu dia (repaginada da 2A.2): (1) o topo marinho com o andamento; (2) o que fazer agora, no cartão "Agora", que
+ * sobe por cima do topo; (3) a lista de clientes; (4) as ações raras na caixa de ferramentas, o botão do canto.
+ *
+ * Movimento: na primeira abertura da sessão, a cascata (topo, barra, "Agora" e as primeiras linhas). No check-out, o
+ * atendimento volta na hora e tudo muda junto aqui: o número, a barra, a linha que vira "Feito", o próximo cliente, o
+ * "Agora", o aviso e o retorno tátil. Com movimento reduzido, só opacidade e cor.
  */
 export default function MeuDia() {
   const router = useRouter()
+  const insets = useSafeAreaInsets()
+  const focado = useIsFocused()
+  const { reduzido } = useMovimento()
   const { day, requests, loading, error, refreshing, refresh, reload, tracking } = useDay()
   const [startingLunch, setStartingLunch] = useState(false)
+  // Primeira abertura: liga a cascata até ela terminar; depois o que monta (um cliente novo, por exemplo) entra direto
+  const [comCascata, setComCascata] = useState(() => !cascataTocou)
+  const temDia = !!day
+  useEffect(() => {
+    if (!temDia || !comCascata) return
+    cascataTocou = true
+    const fim = setTimeout(() => setComCascata(false), cz.atraso * 2 + cz.tetoIntervalo + cz.linha + 200)
+    return () => clearTimeout(fim)
+  }, [temDia, comCascata])
   // Cards de premiação: se a rota falhar, ficam sem dado e não aparecem (a tela inicial segue normal)
   const premiacao = useQuery(() => api<PremiacaoView>('/promotor/premiacao'))
   const reloadPremiacao = premiacao.reload
@@ -48,6 +75,20 @@ export default function MeuDia() {
       void reloadPremiacao()
     }, [reload, reloadPremiacao]),
   )
+
+  // Momento do check-out: quando o dia chega com o cliente "Feito", o aviso e o retorno tátil saem junto com a troca
+  // na lista, no número e no "Agora" (que acontecem sozinhas, porque os dados mudaram)
+  useEffect(() => {
+    if (!day || !focado) return
+    const id = checkoutPendente()
+    const v = id ? day.visits.find((x) => x.id === id) : undefined
+    if (!v || v.status !== 'CONCLUIDA') return
+    limparCheckout()
+    sentir.sucesso()
+    // Depois do horário das regras, o check-out de quem não almoçou abre o almoço (o dia já chega "em almoço")
+    if (onLunch(day)) showToast('Check-out feito: hora do almoço', `Almoço desde ${formatTime(day.workDay?.lunchStartedAt)}. A volta é a abertura do próximo cliente.`)
+    else showToast('Check-out feito', `${v.client.name} · ${formatMinutes(visitMinutes(v))}`)
+  }, [day, focado])
 
   if (loading && !day) return <LoadingView text="Carregando seu roteiro..." />
   if (error && !day) return <ErrorView message={error} onRetry={refresh} />
@@ -69,20 +110,56 @@ export default function MeuDia() {
   const lunchAlert = day.rules.lunchAlertMinutes ?? 0
   const lunchAlertText = lunchAlert > 0 ? `Se o almoço passar de ${formatLimit(lunchAlert)}, seu supervisor é avisado.` : null
   const dayOrderRequest = requests.find((r) => r.type === 'LIVRE_ORDEM_DIA' && r.status === 'PENDENTE')
-  // O cliente que está no cartão "Agora" aparece compacto na lista, marcado "acima"
-  const agora: Visit | undefined = canAct ? (inProgress ?? nextVisit) : undefined
   const openVisit = (v: Visit, open?: boolean) => router.push(open ? `/promotor/visita/${v.id}?abrir=1` : `/promotor/visita/${v.id}`)
   const trackingWarning = started && canAct ? (tracking.reason ?? (tracking.mode === 'background' ? null : trackingProblem[tracking.mode])) : null
 
-  // Faixa compacta: "2 de 6 · início 08:06 · almoço 12:40–13:39"
-  const strip = [
-    `${finished} de ${visits.length}`,
-    started ? `início ${formatTime(wd?.startedAt)}` : null,
-    wd?.lunchStartedAt ? `almoço ${formatTime(wd.lunchStartedAt)}–${wd.lunchEndedAt ? formatTime(wd.lunchEndedAt) : 'agora'}` : null,
-    ended ? `fim ${formatTime(wd?.endedAt)}` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ')
+  // Linha de horários do topo: "Início 08:06 · almoço 12:40–13:39 · fim 17:10"
+  const horarios = started
+    ? [
+        `Início ${formatTime(wd?.startedAt)}`,
+        wd?.lunchStartedAt ? `almoço ${formatTime(wd.lunchStartedAt)}–${wd.lunchEndedAt ? formatTime(wd.lunchEndedAt) : 'agora'}` : null,
+        ended ? `fim ${formatTime(wd?.endedAt)}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : null
+  const agora = agoraDe({ isToday: day.isToday, ended, inProgress, next: nextVisit, pendingCount: pending.length, lunch, started })
+  // Cascata: o topo em fade, o "Agora" e a barra logo depois, e as primeiras linhas uma a uma
+  const entrada = (atraso: number, duracao: number, subida: number): CSSAnimationProperties | null =>
+    comCascata ? cascata(atraso, duracao, subida, reduzido) : null
+  const entradaLinha = (i: number) => (i < cz.linhas ? entrada(cz.atraso * 2 + Math.min(i * cz.intervalo, cz.tetoIntervalo), cz.linha, cz.subidaLinha) : null)
+  const lugar = reduzido ? undefined : transicaoLugar
+
+  // Caixa de ferramentas: só as ações que valem agora (as mesmas regras de antes, quando ficavam no fim da tela)
+  const acoes: AcaoCaixa[] = []
+  if (canAct) {
+    if (canStartLunch) {
+      acoes.push(
+        inProgress
+          ? { chave: 'almoco', titulo: 'Iniciar almoço', texto: 'Encerre o atendimento antes de sair para o almoço', icone: 'restaurant-outline', tom: 'justificado', travada: true, onPress: () => {} }
+          : { chave: 'almoco', titulo: 'Iniciar almoço', texto: 'A volta é a abertura do próximo cliente', icone: 'restaurant-outline', tom: 'justificado', onPress: () => !startingLunch && startLunch() },
+      )
+    }
+    if (day.rules.allowExtraVisits && !lunch) {
+      acoes.push({ chave: 'extra', titulo: 'Incluir cliente extra', texto: 'Adicione uma visita ao roteiro', icone: 'add', tom: 'feito', onPress: () => router.push('/promotor/adicionar') })
+    }
+    if (!lunch && pending.length >= 2) {
+      acoes.push({ chave: 'ordem', titulo: 'Alterar ordem', texto: 'Reorganize as próximas visitas', icone: 'swap-vertical', tom: 'marinho', onPress: () => router.push('/promotor/ordem') })
+    }
+    if (!lunch && day.rules.enforceRouteOrder && pending.length >= 2 && !dayOrderRequest && !wd?.routeOrderWaived) {
+      acoes.push({
+        chave: 'livre',
+        titulo: 'Não seguir a ordem hoje',
+        texto: 'Peça ao supervisor para escolher a sequência',
+        icone: 'shuffle',
+        tom: 'marinho',
+        onPress: () => router.push({ pathname: '/promotor/pedido', params: { type: 'LIVRE_ORDEM_DIA' } }),
+      })
+    }
+    if (visits.length > 0 && (pending.length > 0 || inProgress)) {
+      acoes.push({ chave: 'encerrar', titulo: 'Encerrar roteiro', texto: 'Finalize com visitas pendentes', icone: 'flag-outline', tom: 'naoFeito', onPress: () => router.push('/promotor/encerrar') })
+    }
+  }
 
   function startLunch() {
     Alert.alert('Iniciar almoço?', ['Durante o almoço nenhuma atividade pode ser feita. A volta do almoço é a abertura do próximo cliente.', lunchAlertText].filter(Boolean).join(' '), [
@@ -111,109 +188,194 @@ export default function MeuDia() {
   }
 
   return (
-    <Screen refreshing={refreshing} onRefresh={refreshAll}>
-      <View style={{ gap: space.xs }}>
-        <Muted>{formatLongDate(day.date)}</Muted>
-        <Text style={[type.textoForte, styles.number]}>{strip}</Text>
-        <ProgressBar done={done} justified={justified} inProgress={inProgress ? 1 : 0} total={visits.length} />
-        {wd?.reopenedAt && !ended ? <Muted>Roteiro reaberto às {formatTime(wd.reopenedAt)}. No fim, encerre de novo.</Muted> : null}
-      </View>
-
-      {trackingWarning ? <Banner tone="warning" text={trackingWarning} /> : null}
-
-      <AgoraCard
-        day={{ isToday: day.isToday, ended, lunch, started, allowExtra: day.rules.allowExtraVisits, closedAt: wd?.closedAt ?? wd?.endedAt ?? null, lunchStartedAt: wd?.lunchStartedAt ?? null }}
-        rules={day.rules}
-        inProgress={inProgress}
-        next={nextVisit}
-        lunchAlertText={lunchAlertText}
-        pendingCount={pending.length}
-        onOpen={openVisit}
-        onFinish={() => router.push('/promotor/encerrar')}
-        onReopenDay={() => router.push('/promotor/adicionar')}
-      />
-
-      <PremiacaoCards data={premiacao.data} />
-
-      <SectionTitle>Clientes do dia</SectionTitle>
-      {canAct && !lunch && day.rules.enforceRouteOrder && pending.length > 0 && !wd?.routeOrderWaived ? (
-        <Muted>Siga a ordem do roteiro. Clientes extras podem ser atendidos a qualquer momento.</Muted>
-      ) : null}
-      {canAct && dayOrderRequest ? <Banner tone="info" text={`Aguardando supervisor: ${permissionLabels.LIVRE_ORDEM_DIA}`} /> : null}
-      {canAct && wd?.routeOrderWaived ? <Banner tone="success" text="O supervisor liberou a ordem do roteiro hoje: atenda os clientes na sequência que preferir." /> : null}
-      {canAct && inProgress?.checkinOutsideGeofence && !inProgress.geofenceWaived && !wd?.geofenceWaived && !inProgress.client.geofenceExempt ? (
-        <Banner
-          tone="danger"
-          text={`Atendimento em ${inProgress.client.name} aberto fora da cerca eletrônica: o check-out não será possível sem a liberação do supervisor.`}
-        />
-      ) : null}
-      {canAct && !wd?.geofenceWaived
-        ? requests
-            .filter((r) => r.status === 'PENDENTE' && r.type === 'CHECKIN_FORA_CERCA' && visits.some((v) => v.id === r.visit?.id && v.status === 'PENDENTE'))
-            .map((r) => (
-              <Banner
-                key={r.id}
-                tone="danger"
-                text={`Pedido de liberação da cerca em ${r.visit!.client.name} enviado: o check-out só poderá ser concluído com a liberação do supervisor.`}
-              />
-            ))
-        : null}
-      {canAct && wd?.geofenceWaived ? (
-        <Banner tone="success" text="O supervisor liberou a cerca eletrônica hoje: check-in e check-out de qualquer lugar. No atendimento, você pode atualizar a localização de cada cliente." />
-      ) : null}
-
-      {visits.length === 0 ? <EmptyState title="Nenhum cliente no roteiro de hoje" text={canAct ? 'Você pode incluir um cliente extra no fim da tela.' : undefined} /> : null}
-      {visits.map((v) => (
-        <VisitCard
-          key={v.id}
-          visit={v}
-          compact={v.id === agora?.id}
-          isNext={canAct && v.id === day.nextVisitId && v.id !== agora?.id}
-          dayOpen={!ended && day.isToday}
-          dayGeofenceWaived={!!wd?.geofenceWaived}
-          onPress={() => openVisit(v)}
-        />
-      ))}
-
-      {canAct ? (
+    <Screen
+      padded={false}
+      refreshing={refreshing}
+      onRefresh={refreshAll}
+      footer={
         <>
-          <SectionTitle>Outras ações</SectionTitle>
-          {canStartLunch ? (
-            <Button
-              title="Iniciar almoço"
-              variant="secondary"
-              onPress={startLunch}
-              loading={startingLunch}
-              disabled={!!inProgress}
-              missing="Encerre o atendimento antes de sair para o almoço"
+          <CaixaFerramentas acoes={acoes} />
+          {/* Com a caixa no canto, o aviso aparece acima dela */}
+          <ToastHost bottom={acoes.length > 0 ? space.lg + sizes.botaoCaixa + space.sm : space.lg} />
+        </>
+      }
+    >
+      {focado ? <StatusBar style="light" /> : null}
+      <Animated.View
+        style={[
+          estilos.topo,
+          { paddingTop: insets.top + space.xs, paddingBottom: agora ? sizes.agoraSobreTopo + space.sm + space.xs / 2 : space.xl },
+          entrada(0, cz.topo, 0),
+        ]}
+      >
+        <View style={estilos.topoLinha}>
+          <View style={{ flex: 1 }}>
+            <Text style={estilos.topoTexto}>{formatLongDate(day.date)}</Text>
+            <Text style={estilos.topoTitulo} accessibilityRole="header">
+              Meu dia
+            </Text>
+          </View>
+          {/* Atualizar: o mesmo de puxar a tela para baixo (o indicador aparece no alto) */}
+          <Pressavel onPress={refreshAll} disabled={refreshing} accessibilityRole="button" accessibilityLabel="Atualizar" style={estilos.atualizar}>
+            <View style={estilos.atualizarCirculo}>
+              <Ionicons name="refresh" size={sizes.iconeComTexto} color={colors.branco} />
+            </View>
+          </Pressavel>
+        </View>
+        <View style={estilos.contagem}>
+          <Animated.Text key={finished} entering={reduzido ? entradaFade : entradaNumero} exiting={reduzido ? saidaFade : saidaNumero} style={type.numeroTopo}>
+            {finished}
+          </Animated.Text>
+          <Text style={estilos.topoTexto}>
+            de {visits.length} {visits.length === 1 ? 'cliente concluído' : 'clientes concluídos'}
+          </Text>
+        </View>
+        <ProgressBar sobreMarinho crescer={comCascata} done={done} justified={justified} inProgress={inProgress ? 1 : 0} total={visits.length} />
+        <View style={estilos.legenda}>
+          <ItemLegenda cor={colors.sobreMarinho.feito} texto={`${done} ${done === 1 ? 'feito' : 'feitos'}`} />
+          {justified > 0 ? <ItemLegenda cor={colors.sobreMarinho.justificado} texto={`${justified} ${justified === 1 ? 'justificado' : 'justificados'}`} /> : null}
+          {inProgress ? <ItemLegenda cor={colors.sobreMarinho.emAtendimento} texto="1 em atendimento" /> : null}
+          <ItemLegenda cor={colors.sobreMarinho.aFazer} texto={`${pending.length} a fazer`} />
+        </View>
+        {horarios ? <Text style={[estilos.topoTexto, styles.number]}>{horarios}</Text> : null}
+        {wd?.reopenedAt && !ended ? <Text style={estilos.topoTexto}>Roteiro reaberto às {formatTime(wd.reopenedAt)}. No fim, encerre de novo.</Text> : null}
+      </Animated.View>
+
+      <View style={[estilos.corpo, { marginTop: agora ? -sizes.agoraSobreTopo : space.lg }]}>
+        {agora ? (
+          <Animated.View layout={lugar} style={estilos.lugarAgora}>
+            <Animated.View style={entrada(cz.atraso, cz.agora, cz.subidaAgora)}>
+              <Card>
+                <Animated.View key={agora} entering={reduzido ? entradaFade : entradaTrocaSubindo} exiting={reduzido ? saidaFade : saidaTroca} style={{ gap: space.md }}>
+                  <AgoraConteudo
+                    day={{ ended, lunch, started, allowExtra: day.rules.allowExtraVisits, closedAt: wd?.closedAt ?? wd?.endedAt ?? null, lunchStartedAt: wd?.lunchStartedAt ?? null }}
+                    rules={day.rules}
+                    inProgress={inProgress}
+                    next={nextVisit}
+                    lunchAlertText={lunchAlertText}
+                    onOpen={openVisit}
+                    onFinish={() => router.push('/promotor/encerrar')}
+                    onReopenDay={() => router.push('/promotor/adicionar')}
+                  />
+                </Animated.View>
+              </Card>
+            </Animated.View>
+          </Animated.View>
+        ) : null}
+
+        {/* O resto acompanha quando o "Agora" muda de altura */}
+        <Animated.View layout={lugar} style={estilos.resto}>
+          {trackingWarning ? <Banner tone="warning" text={trackingWarning} /> : null}
+
+          <PremiacaoCards data={premiacao.data} />
+
+          <Animated.View style={entradaLinha(0)}>
+            <SectionTitle right={visits.length > 0 ? <Badge label={String(visits.length)} tone="neutro" /> : undefined}>Clientes do dia</SectionTitle>
+          </Animated.View>
+          {canAct && !lunch && day.rules.enforceRouteOrder && pending.length > 0 && !wd?.routeOrderWaived ? (
+            <Muted>Siga a ordem do roteiro. Clientes extras podem ser atendidos a qualquer momento.</Muted>
+          ) : null}
+          {canAct && dayOrderRequest ? <Banner tone="info" text={`Aguardando supervisor: ${permissionLabels.LIVRE_ORDEM_DIA}`} /> : null}
+          {canAct && wd?.routeOrderWaived ? <Banner tone="success" text="O supervisor liberou a ordem do roteiro hoje: atenda os clientes na sequência que preferir." /> : null}
+          {canAct && inProgress?.checkinOutsideGeofence && !inProgress.geofenceWaived && !wd?.geofenceWaived && !inProgress.client.geofenceExempt ? (
+            <Banner
+              tone="danger"
+              text={`Atendimento em ${inProgress.client.name} aberto fora da cerca eletrônica: o check-out não será possível sem a liberação do supervisor.`}
             />
           ) : null}
-          {day.rules.allowExtraVisits && !lunch ? <Button title="+ Incluir cliente extra" variant="secondary" onPress={() => router.push('/promotor/adicionar')} /> : null}
-          <View>
-            {!lunch && pending.length >= 2 ? <TextAction title="Alterar ordem" onPress={() => router.push('/promotor/ordem')} /> : null}
-            {!lunch && day.rules.enforceRouteOrder && pending.length >= 2 && !dayOrderRequest && !wd?.routeOrderWaived ? (
-              <TextAction title="Pedir para não seguir a ordem hoje" onPress={() => router.push({ pathname: '/promotor/pedido', params: { type: 'LIVRE_ORDEM_DIA' } })} />
-            ) : null}
-            {visits.length > 0 && (pending.length > 0 || inProgress) ? (
-              <TextAction title="Encerrar roteiro antes de concluir" onPress={() => router.push('/promotor/encerrar')} />
-            ) : null}
-          </View>
-        </>
-      ) : null}
+          {canAct && !wd?.geofenceWaived
+            ? requests
+                .filter((r) => r.status === 'PENDENTE' && r.type === 'CHECKIN_FORA_CERCA' && visits.some((v) => v.id === r.visit?.id && v.status === 'PENDENTE'))
+                .map((r) => (
+                  <Banner
+                    key={r.id}
+                    tone="danger"
+                    text={`Pedido de liberação da cerca em ${r.visit!.client.name} enviado: o check-out só poderá ser concluído com a liberação do supervisor.`}
+                  />
+                ))
+            : null}
+          {canAct && wd?.geofenceWaived ? (
+            <Banner tone="success" text="O supervisor liberou a cerca eletrônica hoje: check-in e check-out de qualquer lugar. No atendimento, você pode atualizar a localização de cada cliente." />
+          ) : null}
+
+          {visits.length === 0 ? <EmptyState title="Nenhum cliente no roteiro de hoje" text={canAct && day.rules.allowExtraVisits ? 'Para incluir um cliente extra, toque no botão de outras ações, no canto da tela.' : undefined} /> : null}
+          {visits.map((v, i) => (
+            <ClienteDoDia
+              key={v.id}
+              visit={v}
+              isNext={canAct && v.id === day.nextVisitId && v.status === 'PENDENTE'}
+              dayOpen={!ended && day.isToday}
+              dayGeofenceWaived={!!wd?.geofenceWaived}
+              cascata={entradaLinha(i + 1)}
+              onPress={() => openVisit(v)}
+            />
+          ))}
+
+          {/* Espaço para o botão do canto não cobrir o último cliente */}
+          {acoes.length > 0 ? <View style={{ height: sizes.botaoCaixa }} /> : null}
+        </Animated.View>
+      </View>
     </Screen>
   )
 }
 
-type AgoraDay = { isToday: boolean; ended: boolean; lunch: boolean; started: boolean; allowExtra: boolean; closedAt: string | null; lunchStartedAt: string | null }
+function ItemLegenda({ cor, texto }: { cor: string; texto: string }) {
+  return (
+    <View style={estilos.legendaItem}>
+      <View style={[estilos.legendaPonto, { backgroundColor: cor }]} />
+      <Text style={[estilos.topoTexto, styles.number]}>{texto}</Text>
+    </View>
+  )
+}
 
-/** O que fazer agora: o atendimento aberto (e o próximo logo abaixo) ou o próximo cliente. */
-function AgoraCard({
+/**
+ * Qual "Agora" mostrar (e a chave da troca: quando muda, o conteúdo antigo sai e o novo entra subindo). Sem nada para
+ * fazer hoje (dia passado, ou sem clientes pendentes no meio do roteiro), não há "Agora".
+ */
+function agoraDe({
+  isToday,
+  ended,
+  inProgress,
+  next,
+  pendingCount,
+  lunch,
+  started,
+}: {
+  isToday: boolean
+  ended: boolean
+  inProgress?: Visit
+  next?: Visit
+  pendingCount: number
+  lunch: boolean
+  started: boolean
+}) {
+  if (!isToday) return null
+  if (ended) return 'encerrado'
+  if (inProgress) return `atendimento:${inProgress.id}`
+  if (next) return `proximo:${next.id}:${lunch ? 'almoco' : ''}:${started ? 'iniciado' : ''}`
+  if (pendingCount === 0) return 'todos'
+  return null
+}
+
+type AgoraDay = { ended: boolean; lunch: boolean; started: boolean; allowExtra: boolean; closedAt: string | null; lunchStartedAt: string | null }
+
+/** Ícone e texto em cinza, lado a lado (lugar, passos, tempo). */
+function Info({ icone, children }: { icone: keyof typeof Ionicons.glyphMap; children: ReactNode }) {
+  return (
+    <View style={estilos.info}>
+      <Ionicons name={icone} size={16} color={colors.textoSecundario} />
+      <Text style={[styles.muted, styles.number, { flexShrink: 1 }]}>{children}</Text>
+    </View>
+  )
+}
+
+/** O que fazer agora: o atendimento aberto, o próximo cliente, o fim do roteiro ou o roteiro encerrado. */
+function AgoraConteudo({
   day,
   rules,
   inProgress,
   next,
   lunchAlertText,
-  pendingCount,
   onOpen,
   onFinish,
   onReopenDay,
@@ -223,70 +385,106 @@ function AgoraCard({
   inProgress?: Visit
   next?: Visit
   lunchAlertText: string | null
-  pendingCount: number
   onOpen: (v: Visit, open?: boolean) => void
   onFinish: () => void
   onReopenDay: () => void
 }) {
-  if (!day.isToday) return null
-
   if (day.ended) {
     return (
-      <Card>
-        <Text style={styles.sectionTitle}>Roteiro encerrado às {formatTime(day.closedAt)}</Text>
+      <>
+        <Badge label="Roteiro encerrado" tone="neutro" />
+        <Text style={type.nomeAgora}>Encerrado às {formatTime(day.closedAt)}</Text>
         {day.allowExtra ? (
           <>
             <Muted>Precisa atender mais um cliente hoje? Incluir um cliente reabre o roteiro: o envio de localização volta a ligar e, no fim, você encerra de novo.</Muted>
             <Button title="+ Incluir cliente e reabrir o roteiro" variant="secondary" onPress={onReopenDay} />
           </>
         ) : null}
-      </Card>
+      </>
     )
   }
 
   if (inProgress) {
     const info = visitSteps(inProgress, rules)
     return (
-      <Card variant="emAtendimento">
-        <Muted>Agora</Muted>
-        <Text style={styles.sectionTitle}>{inProgress.client.name}</Text>
-        <Text style={[styles.text, styles.number]}>
-          Em atendimento há {formatMinutes(minutesSince(inProgress.checkinAt))} (desde {formatTime(inProgress.checkinAt)})
-        </Text>
-        <Text style={[type.textoForte, styles.number, { color: colors.marinho }]}>{stepLine(info)}</Text>
-        <Muted>Próximo passo: {stepTitles[info.current]}</Muted>
-        <Button title="Continuar atendimento" onPress={() => onOpen(inProgress)} />
-        {next ? <Muted>Depois: {next.client.name}</Muted> : null}
-      </Card>
+      <>
+        <View style={estilos.agoraTopo}>
+          <Badge label="Em atendimento" tone="emAtendimento" ponto />
+          <Info icone="time-outline">{formatMinutes(minutesSince(inProgress.checkinAt))}</Info>
+        </View>
+        <Text style={type.nomeAgora}>{inProgress.client.name}</Text>
+        <View style={estilos.infos}>
+          {inProgress.client.city ? <Info icone="location-outline">{placeOf(inProgress.client)}</Info> : null}
+          <Info icone="list-outline">{stepLine(info)}</Info>
+        </View>
+        <Button title="Continuar atendimento →" onPress={() => onOpen(inProgress)} />
+      </>
     )
   }
 
   if (next) {
     const tasksOpen = next.tasks?.filter((t) => !t.done).length ?? 0
-    const subtitle = [next.client.city ? placeOf(next.client) : null, tasksOpen > 0 ? `${tasksOpen} ${tasksOpen === 1 ? 'atividade' : 'atividades'}` : null].filter(Boolean).join(' · ')
     return (
-      <Card variant="proximo">
-        <Muted>{day.lunch ? `Em almoço desde ${formatTime(day.lunchStartedAt)}` : 'Agora'}</Muted>
-        <Text style={styles.sectionTitle}>{next.client.name}</Text>
-        {subtitle ? <Muted>{subtitle}</Muted> : null}
+      <>
+        <View style={estilos.agoraTopo}>
+          {day.lunch ? <Badge label={`Em almoço desde ${formatTime(day.lunchStartedAt)}`} tone="justificado" ponto /> : <Badge label="Próximo cliente" marinho />}
+          <Text style={[styles.muted, styles.number]}>{next.position}º do roteiro</Text>
+        </View>
+        <Text style={type.nomeAgora}>{next.client.name}</Text>
+        {next.client.city || tasksOpen > 0 ? (
+          <View style={estilos.infos}>
+            {next.client.city ? <Info icone="location-outline">{placeOf(next.client)}</Info> : null}
+            {tasksOpen > 0 ? <Info icone="list-outline">{`${tasksOpen} ${tasksOpen === 1 ? 'atividade' : 'atividades'}`}</Info> : null}
+          </View>
+        ) : null}
         {day.lunch ? (
           <Muted>A volta do almoço é a abertura deste cliente.{lunchAlertText ? ` ${lunchAlertText}` : ''}</Muted>
         ) : !day.started ? (
           <Muted>O roteiro e o horário de início do trabalho começam quando você abrir este atendimento.</Muted>
         ) : null}
-        <Button title={day.lunch ? 'Abrir atendimento (volta do almoço)' : 'Abrir atendimento'} onPress={() => onOpen(next, true)} />
-      </Card>
+        <Button title={day.lunch ? 'Abrir atendimento (volta do almoço) →' : 'Abrir atendimento →'} onPress={() => onOpen(next, true)} />
+      </>
     )
   }
 
-  if (pendingCount === 0) {
-    return (
-      <Card variant="proximo">
-        <Muted>Agora</Muted>
-        <Text style={styles.sectionTitle}>Todos os clientes foram atendidos ou justificados</Text>
-        <Button title="Encerrar roteiro" onPress={onFinish} />
-      </Card>
-    )
-  }
-  return null
+  return (
+    <>
+      <Badge label="Tudo feito" tone="feito" ponto />
+      <Text style={type.nomeAgora}>Todos os clientes foram atendidos ou justificados</Text>
+      <Button title="Encerrar roteiro" onPress={onFinish} />
+    </>
+  )
 }
+
+const estilos = StyleSheet.create({
+  topo: {
+    backgroundColor: colors.marinho,
+    paddingHorizontal: space.lg,
+    gap: space.sm,
+    borderBottomLeftRadius: radius.topo,
+    borderBottomRightRadius: radius.topo,
+  },
+  topoLinha: { flexDirection: 'row', alignItems: 'center', gap: space.md },
+  topoTitulo: { ...type.titulo, color: colors.branco },
+  topoTexto: { ...type.secundario, color: colors.sobreMarinhoTexto },
+  // 48 dp de toque com um círculo menor desenhado no meio
+  atualizar: { width: sizes.toque, height: sizes.toque, alignItems: 'center', justifyContent: 'center', marginRight: -space.sm },
+  atualizarCirculo: {
+    width: sizes.botaoTopo,
+    height: sizes.botaoTopo,
+    borderRadius: sizes.botaoTopo / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.sobreMarinho.botao,
+  },
+  contagem: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', columnGap: space.sm, marginTop: space.xs },
+  legenda: { flexDirection: 'row', flexWrap: 'wrap', columnGap: space.md, rowGap: space.xs },
+  legendaItem: { flexDirection: 'row', alignItems: 'center', gap: space.xs + 2 },
+  legendaPonto: { width: space.sm, height: space.sm, borderRadius: space.xs },
+  corpo: { paddingHorizontal: space.lg, gap: space.sm },
+  lugarAgora: { overflow: 'hidden', borderRadius: radius.md },
+  resto: { gap: space.sm },
+  agoraTopo: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm, flexWrap: 'wrap' },
+  infos: { flexDirection: 'row', flexWrap: 'wrap', columnGap: space.md, rowGap: space.xs },
+  info: { flexDirection: 'row', alignItems: 'center', gap: space.xs, flexShrink: 1 },
+})

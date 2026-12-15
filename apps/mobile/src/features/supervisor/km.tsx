@@ -1,14 +1,19 @@
-import { Text, View } from 'react-native'
-import { Muted, Row, styles } from '@/components/ui'
-import { formatNumber } from '@/lib/format'
-import { type } from '@/lib/theme'
-import type { GpsCoverage, KmSummaryDay } from '@/lib/types'
+import Ionicons from '@expo/vector-icons/Ionicons'
+import { createContext, useContext } from 'react'
+import { StyleSheet, Text, View } from 'react-native'
+import { addDays, formatNumber, mesCurto } from '@/lib/format'
+import { colors, radius, sizes, space, tabular, type } from '@/lib/theme'
+import type { KmSummary, KmSummaryDay } from '@/lib/types'
+import type { useQuery } from '@/lib/useQuery'
 
 // Contas da quilometragem do supervisor: as mesmas da tela Quilometragem do painel (apps/admin/src/pages/Km.tsx).
 
 export const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
 const round1 = (n: number) => Math.round(n * 10) / 10
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+/** Período máximo da consulta (a API recusa acima disso) */
+export const MAX_DAYS = 31
 
 /** Diferença do km percorrido (GPS) para o km pela rota, em %. Sem rota para comparar: null. */
 export function diffPct(gps: number | null, route: number | null) {
@@ -18,8 +23,8 @@ export function diffPct(gps: number | null, route: number | null) {
 export const formatPct = (pct: number | null) =>
   pct == null ? '—' : Math.round(pct) === 0 ? '0%' : `${pct > 0 ? '+' : '−'}${formatNumber(Math.abs(pct), 0)}%`
 
-/** Selo do km percorrido quando faltou GPS. */
-export const coverageLabel: Record<Exclude<GpsCoverage, 'completo'>, string> = { parcial: 'Parte estimada (sem GPS)', estimado: 'Estimado (sem GPS)' }
+/** Aviso de quando faltou GPS (o mesmo texto em todas as telas): não presume o motivo. */
+export const textoSemGps = (km: string) => `Em ${km} sem GPS, só a distância calculada está disponível.`
 
 export type KmTotals = {
   /** Dias já calculados (os a calcular ficam fora: falta a ida e a volta de casa) */
@@ -55,15 +60,112 @@ export function kmTotals(days: KmSummaryDay[]): KmTotals {
   }
 }
 
-/** Linha "rótulo ... valor" dos totais de km, com uma explicação opcional embaixo. */
-export function KmLine({ label, value, hint }: { label: string; value: string; hint?: string }) {
+/** Atalhos do período nos filtros. "Este mês" vai do dia 1 até hoje (cabe nos 31 dias). */
+export function presetsPeriodo(hoje: string) {
+  return [
+    { chave: 'hoje', rotulo: 'Hoje', from: hoje, to: hoje },
+    { chave: 'semana', rotulo: 'Últimos 7 dias', from: addDays(hoje, -6), to: hoje },
+    { chave: 'mes', rotulo: 'Este mês', from: `${hoje.slice(0, 8)}01`, to: hoje },
+  ]
+}
+
+// ---------------- Filtros e dados da aba (compartilhados pelo resumo e pelo detalhamento) ----------------
+
+export type FiltrosKm = { from: string; to: string; promotor: { id: string; name: string } | null }
+
+export type KmAba = {
+  filtros: FiltrosKm
+  aplicar: (f: FiltrosKm) => void
+  query: ReturnType<typeof useQuery<KmSummary>>
+  /** Dias do período já com o filtro de promotor */
+  dias: KmSummaryDay[]
+  /** Promotores com jornada no período (para o filtro e o "Por promotor") */
+  promotores: { id: string; name: string }[]
+  abrirFiltros: () => void
+  abrirAjuda: () => void
+}
+
+export const KmAbaContexto = createContext<KmAba | null>(null)
+
+export function useKmAba() {
+  const km = useContext(KmAbaContexto)
+  if (!km) throw new Error('useKmAba fora da aba Km')
+  return km
+}
+
+// ---------------- Peças ----------------
+
+/**
+ * Linha "rótulo ... valor" da quilometragem. `icone`: no resumo, o ícone de cada parte do total; `fraca`: rótulo em cinza
+ * (as linhas de dentro de um card, embaixo da linha fina).
+ */
+export function LinhaKm({
+  rotulo,
+  valor,
+  icone,
+  corIcone = colors.marinho,
+  fraca,
+  forte,
+  destaque,
+}: {
+  rotulo: string
+  valor: string
+  icone?: keyof typeof Ionicons.glyphMap
+  corIcone?: string
+  fraca?: boolean
+  /** Valor e rótulo em Bold (o Total) */
+  forte?: boolean
+  /** Um pedaço do valor em azul, depois dele (a diferença do GPS: "(+12%)") */
+  destaque?: string | null
+}) {
   return (
-    <View style={{ gap: 2 }}>
-      <Row style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}>
-        <Text style={[styles.text, { flex: 1 }]}>{label}</Text>
-        <Text style={[type.textoForte, styles.number]}>{value}</Text>
-      </Row>
-      {hint ? <Muted>{hint}</Muted> : null}
+    <View style={estilos.linha}>
+      {icone ? <Ionicons name={icone} size={sizes.iconeComTexto} color={corIcone} /> : null}
+      <Text style={[fraca ? type.secundario : type.texto, forte && type.textoForte, estilos.rotulo]}>{rotulo}</Text>
+      <Text style={[fraca ? estilos.valorFraco : type.textoForte, tabular, forte && estilos.valorForte]}>
+        {valor}
+        {destaque ? <Text style={estilos.destaque}> {destaque}</Text> : null}
+      </Text>
     </View>
   )
 }
+
+/** Selo da data das jornadas: o mês em cima ("DEZ") e o dia embaixo ("15"). */
+export function SeloData({ date }: { date: string }) {
+  return (
+    <View style={estilos.selo} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <Text style={type.seloMes}>{mesCurto(date)}</Text>
+      <Text style={type.seloDia}>{Number(date.slice(8, 10))}</Text>
+    </View>
+  )
+}
+
+/** Aviso âmbar de dentro dos cards (faltou GPS): o ícone e o texto, sem caixa. */
+export function AvisoKm({ texto, icone = 'alert-circle-outline' }: { texto: string; icone?: keyof typeof Ionicons.glyphMap }) {
+  return (
+    <View style={estilos.aviso}>
+      <Ionicons name={icone} size={sizes.iconePasso} color={colors.aviso} style={estilos.avisoIcone} />
+      <Text style={[type.rotulo, estilos.avisoTexto]}>{texto}</Text>
+    </View>
+  )
+}
+
+const estilos = StyleSheet.create({
+  linha: { flexDirection: 'row', alignItems: 'center', gap: space.sm + space.xs / 2 },
+  rotulo: { flex: 1, flexShrink: 1 },
+  valorFraco: { ...type.texto, color: colors.texto },
+  valorForte: { fontFamily: type.textoForte.fontFamily },
+  destaque: { color: colors.km.gps },
+  selo: {
+    width: sizes.seloData,
+    minHeight: sizes.seloData,
+    borderRadius: radius.md,
+    backgroundColor: colors.seloData,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: space.xs,
+  },
+  aviso: { flexDirection: 'row', alignItems: 'flex-start', gap: space.sm },
+  avisoIcone: { marginTop: (type.rotulo.lineHeight - sizes.iconePasso) / 2 },
+  avisoTexto: { flex: 1, color: colors.aviso },
+})

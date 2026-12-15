@@ -1,16 +1,20 @@
 import { Image } from 'expo-image'
 import { useEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, FlatList, Modal, Text, TextInput, View } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Banner, Button, CheckOption, Muted, styles, TextAction } from '@/components/ui'
+import { ActivityIndicator, FlatList, Modal, StyleSheet, Text, View } from 'react-native'
+import { Banner, BarraFixa, BotaoTopo, Button, CheckOption, Field, TopoTela } from '@/components/ui'
 import { errorMessage } from '@/lib/api'
+import { useMovimento } from '@/lib/motion'
 import { papi } from '@/lib/offline/promotor'
-import { borders, colors, elevated, radius, sizes, space } from '@/lib/theme'
+import { colors, radius, sizes, space, tabular, type } from '@/lib/theme'
 import type { ProductOption } from '@/lib/types'
 
 /**
  * Seleção dos produtos que aparecem numa foto de depois. A lista traz só os produtos que o
  * cliente compra (mix); sem mix cadastrado, a API devolve o catálogo inteiro e o app avisa.
+ *
+ * Tela cheia (a busca fica acima do teclado): o topo marinho com o X, a foto e a busca no campo padrão, os produtos na
+ * seleção padrão do app (caixa de marcar) e, embaixo, a barra branca com quantos estão marcados e o botão. A lista é
+ * virtualizada: as linhas não têm entrada animada; marcar e desmarcar só troca a caixa.
  */
 export function ProductPicker({
   visible,
@@ -33,7 +37,7 @@ export function ProductPicker({
   onConfirm: (productIds: string[]) => Promise<void>
   onClose: () => void
 }) {
-  const insets = useSafeAreaInsets()
+  const { reduzido } = useMovimento()
   const [search, setSearch] = useState('')
   const [debounced, setDebounced] = useState('')
   const [items, setItems] = useState<ProductOption[]>([])
@@ -89,46 +93,37 @@ export function ProductPicker({
     })
   }
 
+  const marcados = selected.size === 0 ? 'Nenhum produto marcado' : selected.size === 1 ? '1 produto marcado' : `${selected.size} produtos marcados`
+
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: colors.fundo, paddingTop: insets.top }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: space.lg, paddingBottom: space.sm }}>
-          <Text style={styles.sectionTitle}>{title}</Text>
-          <TextAction title="Cancelar" onPress={onClose} />
-        </View>
-        <View style={{ paddingHorizontal: space.lg, gap: space.sm }}>
-          <View style={{ flexDirection: 'row', gap: space.md, alignItems: 'center' }}>
-            {previewUri ? (
-              <Image source={{ uri: previewUri }} style={{ width: sizes.miniatura, height: sizes.miniatura, borderRadius: radius.sm }} contentFit="cover" />
-            ) : null}
-            <Muted style={{ flex: 1 }}>Marque todos os produtos que aparecem nesta foto. A lista mostra só os produtos que este cliente compra.</Muted>
+    // Com movimento reduzido, a tela aparece em fade em vez de subir
+    <Modal visible={visible} animationType={reduzido ? 'fade' : 'slide'} onRequestClose={onClose}>
+      <View style={estilos.tela}>
+        <TopoTela titulo={title} direita={<BotaoTopo icone="close" rotulo="Cancelar" onPress={onClose} />} />
+        <View style={estilos.busca}>
+          <View style={estilos.foto}>
+            {previewUri ? <Image source={{ uri: previewUri }} style={estilos.miniatura} contentFit="cover" /> : null}
+            <Text style={[type.secundario, estilos.encolhe]}>Marque todos os produtos que aparecem nesta foto.</Text>
           </View>
-          <TextInput
-            value={search}
-            onChangeText={setSearch}
-            placeholder="Buscar produto por nome, código ou marca"
-            placeholderTextColor={colors.bordaCampo}
-            style={styles.input}
-            autoCorrect={false}
-          />
+          <Field value={search} onChangeText={setSearch} placeholder="Buscar produto por nome, código ou marca" autoCorrect={false} accessibilityLabel="Buscar produto" />
           {noMix ? <Banner tone="warning" text="Este cliente está sem mix (compras dos últimos 2 meses no ERP): mostrando todos os produtos." /> : null}
           {error ? <Banner tone="danger" text={error} /> : null}
         </View>
         <FlatList
           data={items}
           keyExtractor={(p) => p.id}
-          contentContainerStyle={{ padding: space.lg, gap: space.sm }}
+          contentContainerStyle={estilos.lista}
           keyboardShouldPersistTaps="handled"
           // No Android o Modal não encolhe com o teclado, que cobre o botão de enviar: rolar a lista fecha o teclado
           keyboardDismissMode="on-drag"
           ListHeaderComponent={
-            !debounced && !noMix && mixCount > 0 ? <Muted style={{ marginBottom: space.xs }}>{mixCount} produtos que este cliente compra</Muted> : undefined
+            !debounced && !noMix && mixCount > 0 ? <Text style={[type.sobretitulo, tabular, estilos.cabecalho]}>{mixCount} produtos que este cliente compra</Text> : undefined
           }
           ListEmptyComponent={
             loading ? (
-              <ActivityIndicator color={colors.marinho} style={{ marginTop: space.xl }} />
+              <ActivityIndicator color={colors.marinho} style={estilos.carregando} />
             ) : error ? undefined : debounced ? (
-              <Muted style={{ textAlign: 'center', marginTop: space.xl }}>Nenhum produto encontrado para "{debounced}". Tente outra parte do nome ou o código.</Muted>
+              <Text style={[type.secundario, estilos.vazio]}>Nenhum produto encontrado para "{debounced}". Tente outra parte do nome ou o código.</Text>
             ) : (
               // Catálogo vazio: não há o que marcar, e com a sequência obrigatória a foto de depois não sai
               <Banner
@@ -141,21 +136,8 @@ export function ProductPicker({
             <CheckOption label={item.name} detail={`${item.code}${item.brand ? ` · ${item.brand}` : ''}`} checked={selected.has(item.id)} onPress={() => toggle(item.id)} />
           )}
         />
-        <View
-          style={{
-            padding: space.lg,
-            paddingBottom: insets.bottom + space.lg,
-            borderTopWidth: borders.fina,
-            borderColor: colors.divisoria,
-            backgroundColor: colors.superficie,
-            gap: space.sm,
-            ...elevated,
-          }}
-        >
-          <Muted>
-            {selected.size === 0 ? 'Nenhum produto marcado' : `${selected.size} produto(s) marcado(s)`}
-            {required && selected.size === 0 ? ': marque ao menos um.' : ''}
-          </Muted>
+        {/* Barra de baixo: quantos estão marcados e o botão (o que falta aparece embaixo dele) */}
+        <BarraFixa comTeclado linha={<Text style={[type.rotulo, tabular]}>{marcados}</Text>}>
           <Button
             title={confirmLabel}
             disabled={required && selected.size === 0}
@@ -170,8 +152,20 @@ export function ProductPicker({
               }
             }}
           />
-        </View>
+        </BarraFixa>
       </View>
     </Modal>
   )
 }
+
+const estilos = StyleSheet.create({
+  tela: { flex: 1, backgroundColor: colors.fundo },
+  busca: { paddingHorizontal: space.lg, paddingTop: space.lg, gap: space.sm },
+  foto: { flexDirection: 'row', alignItems: 'center', gap: space.md },
+  miniatura: { width: sizes.miniatura, height: sizes.miniatura, borderRadius: radius.sm, backgroundColor: colors.neutroSuave },
+  encolhe: { flex: 1, flexShrink: 1 },
+  lista: { padding: space.lg, gap: space.sm },
+  cabecalho: { marginBottom: space.xs },
+  carregando: { marginTop: space.xl },
+  vazio: { textAlign: 'center', marginTop: space.xl },
+})

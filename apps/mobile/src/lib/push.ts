@@ -66,7 +66,8 @@ export function useSupervisorPush() {
     const tokenSub = Notifications.addPushTokenListener((t) => void sendToken(t.data))
     const openScreen = (data: unknown) => {
       const screen = (data as { screen?: string } | null)?.screen
-      if (screen === 'tempos') router.navigate('/supervisor/tempos')
+      // Tempos fica dentro da Gestão (a quarta aba do topo)
+      if (screen === 'tempos') router.navigate('/supervisor?secao=tempos')
       else if (screen === 'index') router.navigate('/supervisor')
     }
     const tapSub = Notifications.addNotificationResponseReceivedListener((r) => openScreen(r.notification.request.content.data))

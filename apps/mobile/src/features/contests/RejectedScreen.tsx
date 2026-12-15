@@ -1,22 +1,27 @@
-import { Image } from 'expo-image'
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useState } from 'react'
-import { Keyboard, Text, View } from 'react-native'
-import { Badge, Banner, Button, Card, EmptyState, ErrorView, Field, LoadingView, Muted, Row, Screen, styles } from '@/components/ui'
+import { Keyboard, StyleSheet, Text, View } from 'react-native'
+import type { CSSAnimationProperties } from 'react-native-reanimated'
+import { Banner, Button, CartaoItem, EmptyState, ErrorView, LinkAcao, LoadingView, PhotoThumb, Screen } from '@/components/ui'
+import { CabecalhoFoto, CaixaMotivo, ConteudoPainel } from '@/features/audit/PhotoAuditScreen'
 import { PhotoViewer, useViewerTyping, ViewerFooter, ViewerInfo } from '@/features/PhotoViewer'
 import { api, errorMessage } from '@/lib/api'
 import { papi } from '@/lib/offline/promotor'
-import { resolveUrl } from '@/lib/config'
 import { contestStatusInfo, formatDate, formatDateTime, formatTime, MIN_JUSTIFICATION, photoTypeLabels, roleLabels } from '@/lib/format'
-import { colors, radius, sizes, space } from '@/lib/theme'
-import type { ContestInfo, RejectedList, RejectedPhoto } from '@/lib/types'
+import { sentir, useCascataLista } from '@/lib/motion'
+import { sizes, space, type, type TomStatus } from '@/lib/theme'
+import type { ContestInfo, ContestStatus, RejectedList, RejectedPhoto } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
 
+/** Tom do estado da contestação: esperando em âmbar, aceita em verde (com ✓), negada em vermelho. */
+const tomContestacao: Record<ContestStatus, TomStatus> = { PENDENTE: 'pendente', ACEITA: 'feito', NEGADA: 'naoFeito' }
 
 /** Aba Recusadas do promotor: fotos reprovadas dos últimos 14 dias, com as justificativas, e a contestação. */
 export function RejectedScreen() {
   const { data, setData, error, loading, refreshing, refresh, reload } = useQuery(() => api<RejectedList>('/promotor/rejected'))
   const [selected, setSelected] = useState<string | null>(null)
+  // Primeira abertura na sessão: os primeiros cards sobem um a um
+  const entrada = useCascataLista('recusadas', !!data)
 
   useFocusEffect(
     useCallback(() => {
@@ -36,19 +41,20 @@ export function RejectedScreen() {
   }
 
   return (
-    <View style={{ flex: 1 }}>
+    <View style={estilos.tela}>
       <Screen refreshing={refreshing} onRefresh={refresh}>
-        <Muted>
-          Suas fotos reprovadas nos últimos {data?.windowDays ?? 14} dias. Se a foto estiver certa, conteste explicando o motivo: até {data?.limitPerDay ?? 2} por dia. O
-          supervisor decide; se aceitar, a foto passa a valer como aprovada.
-        </Muted>
+        <Text style={type.secundario}>
+          Suas fotos reprovadas nos últimos {data?.windowDays ?? 14} dias. Se a foto estiver certa, conteste: até {data?.limitPerDay ?? 2} por dia.
+        </Text>
         <Banner
           tone={remaining > 0 ? 'info' : 'warning'}
           text={remaining > 0 ? `Hoje você ainda pode contestar ${remaining} ${remaining === 1 ? 'foto' : 'fotos'}.` : 'Você já usou as contestações de hoje. Amanhã pode contestar outras.'}
         />
-        {items.length === 0 ? <EmptyState title="Nenhuma foto reprovada" text="Quando uma foto sua for reprovada, ela aparece aqui com a justificativa." /> : null}
-        {items.map((p) => (
-          <RejectedRow key={p.id} photo={p} onPress={() => setSelected(p.id)} />
+        {items.length === 0 ? (
+          <EmptyState icone="images-outline" title="Nenhuma foto reprovada" text="Quando uma foto sua for reprovada, ela aparece aqui com a justificativa." />
+        ) : null}
+        {items.map((p, i) => (
+          <RejectedRow key={p.id} photo={p} podeContestar={p.canContest && remaining > 0} entrada={entrada(i)} onPress={() => setSelected(p.id)} />
         ))}
       </Screen>
       <PhotoViewer url={current?.url ?? null} visible={!!current} onClose={() => setSelected(null)} slots>
@@ -58,54 +64,59 @@ export function RejectedScreen() {
   )
 }
 
-function RejectedRow({ photo, onPress }: { photo: RejectedPhoto; onPress: () => void }) {
+/**
+ * Foto reprovada no card padrão: a câmera em vermelho (problema), o tipo e a hora, o cliente, a justificativa, a foto
+ * e, no rodapé, o estado da contestação e a ação (Contestar, enquanto der; senão, Ver foto).
+ */
+function RejectedRow({
+  photo,
+  podeContestar,
+  entrada,
+  onPress,
+}: {
+  photo: RejectedPhoto
+  podeContestar: boolean
+  entrada: CSSAnimationProperties | null
+  onPress: () => void
+}) {
   const first = photo.rejections[0]
+  const c = photo.contest
+  const status = c ? { texto: contestStatusInfo[c.status].label, tom: tomContestacao[c.status] } : null
   return (
-    <Card onPress={onPress} style={{ flexDirection: 'row', gap: space.md, padding: space.md }}>
-      <Image
-        source={{ uri: resolveUrl(photo.url) }}
-        style={{ width: sizes.miniatura, height: sizes.miniatura, borderRadius: radius.sm, backgroundColor: colors.neutroSuave }}
-        contentFit="cover"
-      />
-      <View style={{ flex: 1, gap: space.xs }}>
-        <Text style={styles.sectionTitle} numberOfLines={1}>
-          {photo.client.name}
-        </Text>
-        <Muted>
-          {photoTypeLabels[photo.type]} · {formatDate(photo.visit.date)} {formatTime(photo.takenAt)}
-        </Muted>
-        {first?.justification ? (
-          <Text style={styles.text} numberOfLines={2}>
-            "{first.justification}"
-          </Text>
-        ) : null}
-        <Row>
-          {photo.contest ? <ContestBadge contest={photo.contest} /> : null}
-          {photo.canContest ? <Badge label="Pode contestar" outline /> : null}
-        </Row>
-      </View>
-    </Card>
+    <CartaoItem
+      entrada={entrada}
+      icone="camera-outline"
+      tomIcone="vermelho"
+      sobre={`${photoTypeLabels[photo.type]} · ${formatDate(photo.visit.date)} ${formatTime(photo.takenAt)}`}
+      titulo={photo.client.name}
+      descricao={first?.justification ? `"${first.justification}"` : null}
+      status={status}
+      acao={podeContestar ? <Button title="Contestar" icone="arrow-forward" iconeDepois small onPress={onPress} /> : <LinkAcao titulo="Ver foto" onPress={onPress} />}
+      onPress={onPress}
+      rotulo={[photo.client.name, photoTypeLabels[photo.type], formatDate(photo.visit.date), status?.texto].filter(Boolean).join(', ')}
+    >
+      <PhotoThumb url={photo.url} size={sizes.miniatura} onPress={onPress} />
+    </CartaoItem>
   )
 }
 
-function ContestBadge({ contest }: { contest: ContestInfo }) {
-  const info = contestStatusInfo[contest.status]
-  return <Badge label={info.label} tone={info.tone} />
-}
-
-function ContestResult({ contest }: { contest: ContestInfo }) {
-  if (contest.status === 'PENDENTE') {
-    return <Banner tone="warning" text={`Contestação enviada em ${formatDateTime(contest.createdAt)}, aguardando o supervisor.\nSua explicação: "${contest.reason}"`} />
-  }
-  if (contest.status === 'ACEITA') {
-    return (
-      <Banner
-        tone="success"
-        text={`Contestação aceita por ${contest.decidedBy?.name ?? 'supervisor'}: a foto passou a valer como aprovada.${contest.response ? `\n${contest.response}` : ''}`}
-      />
-    )
-  }
-  return <Banner tone="danger" text={`Contestação negada por ${contest.decidedBy?.name ?? 'supervisor'}: ${contest.response ?? ''}\nSua explicação: "${contest.reason}"`} />
+/** A contestação no card padrão: a explicação do promotor e, no rodapé, se está esperando, aceita ou negada (e por quem). */
+function CartaoContestacao({ contest }: { contest: ContestInfo }) {
+  const quem = contest.decidedBy?.name ?? 'supervisor'
+  const status =
+    contest.status === 'PENDENTE'
+      ? { texto: 'Aguardando o supervisor', tom: tomContestacao.PENDENTE }
+      : { texto: `${contest.status === 'ACEITA' ? 'Aceita' : 'Negada'} por ${quem}`, tom: tomContestacao[contest.status] }
+  return (
+    <CartaoItem sobre={`Enviada em ${formatDateTime(contest.createdAt)}`} titulo="Sua contestação" descricao={`"${contest.reason}"`} status={status}>
+      {contest.status === 'ACEITA' || contest.response ? (
+        <View style={estilos.resposta}>
+          {contest.status === 'ACEITA' ? <Text style={type.secundario}>A foto passou a valer como aprovada.</Text> : null}
+          {contest.response ? <Text style={type.texto}>{contest.response}</Text> : null}
+        </View>
+      ) : null}
+    </CartaoItem>
+  )
 }
 
 function ContestPanel({
@@ -131,9 +142,12 @@ function ContestPanel({
     setError(null)
     try {
       const res = await papi<{ item: RejectedPhoto; remainingToday: number }>(`/promotor/photos/${photo.id}/contest`, { body: { reason: reason.trim() } })
+      // Contestação enviada: o retorno tátil no instante em que a API responde
+      sentir.sucesso()
       setWriting(false)
       onContested(res)
     } catch (e) {
+      sentir.erro()
       setError(errorMessage(e))
     } finally {
       setBusy(false)
@@ -145,59 +159,47 @@ function ContestPanel({
     setWriting(false)
   }
 
-  const form = (
-    <>
-      <Field
-        label="Por que a foto está certa?"
-        value={reason}
-        onChangeText={setReason}
-        multiline
-        autoFocus
-        placeholder="Ex.: a gôndola estava completa; a luz da loja deixou a foto escura"
-        hint={`Mínimo de ${MIN_JUSTIFICATION} caracteres. O supervisor lê antes de decidir.`}
-      />
-      <Row style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-        <Button title="Voltar" variant="secondary" onPress={stop} style={{ flex: 1 }} />
-        <Button
-          title="Enviar contestação"
-          onPress={submit}
-          loading={busy}
-          disabled={reason.trim().length < MIN_JUSTIFICATION}
-          missing={`Escreva pelo menos ${MIN_JUSTIFICATION} caracteres`}
-          style={{ flex: 1 }}
-        />
-      </Row>
-    </>
-  )
-
   return (
     <>
       <ViewerInfo>
-        {writing ? form : null}
-        {error ? <Banner tone="danger" text={error} /> : null}
-        <Text style={styles.sectionTitle}>{photo.client.name}</Text>
-        <Muted>
-          {photoTypeLabels[photo.type]} · {formatDate(photo.visit.date)} às {formatTime(photo.takenAt)}
-        </Muted>
-        {photo.rejections.map((r) => (
-          <Card key={r.id} style={{ padding: space.md }}>
-            <Text style={styles.optionText}>
-              Reprovada por {r.auditor.name} ({roleLabels[r.auditor.role]})
-            </Text>
-            {r.justification ? <Text style={styles.text}>"{r.justification}"</Text> : null}
-            <Muted>{formatDateTime(r.at)}</Muted>
-          </Card>
-        ))}
-        {photo.contest ? <ContestResult contest={photo.contest} /> : null}
-        {!writing && photo.canContest && remaining <= 0 ? (
-          <Banner tone="info" text="Você já usou as contestações de hoje. Amanhã pode contestar esta foto, se ela ainda estiver nos últimos 14 dias." />
-        ) : null}
+        <ConteudoPainel>
+          {writing ? (
+            <CaixaMotivo
+              titulo="Por que a foto está certa?"
+              valor={reason}
+              onChange={setReason}
+              placeholder="Ex.: a gôndola estava completa; a luz da loja deixou a foto escura"
+              dica={`Mínimo de ${MIN_JUSTIFICATION} caracteres. O supervisor lê antes de decidir.`}
+              acao={{ titulo: 'Enviar contestação', variante: 'primary', loading: busy, onPress: () => void submit() }}
+              onVoltar={stop}
+            />
+          ) : null}
+          {error ? <Banner tone="danger" text={error} /> : null}
+          <CabecalhoFoto titulo={photo.client.name} detalhe={`${photoTypeLabels[photo.type]} · ${formatDate(photo.visit.date)} às ${formatTime(photo.takenAt)}`} />
+          {photo.rejections.map((r) => (
+            <CartaoItem
+              key={r.id}
+              sobre={formatDateTime(r.at)}
+              titulo={`Reprovada por ${r.auditor.name} (${roleLabels[r.auditor.role]})`}
+              descricao={r.justification ? `"${r.justification}"` : null}
+            />
+          ))}
+          {photo.contest ? <CartaoContestacao contest={photo.contest} /> : null}
+          {!writing && photo.canContest && remaining <= 0 ? (
+            <Banner tone="info" text="Você já usou as contestações de hoje. Amanhã pode contestar esta foto, se ela ainda estiver nos últimos 14 dias." />
+          ) : null}
+        </ConteudoPainel>
       </ViewerInfo>
       {!writing && photo.canContest && remaining > 0 ? (
         <ViewerFooter>
-          <Button title="Contestar esta foto" variant="secondary" onPress={() => setWriting(true)} />
+          <Button title="Contestar esta foto" onPress={() => setWriting(true)} />
         </ViewerFooter>
       ) : null}
     </>
   )
 }
+
+const estilos = StyleSheet.create({
+  tela: { flex: 1 },
+  resposta: { gap: space.xs },
+})

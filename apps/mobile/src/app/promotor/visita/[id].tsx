@@ -1,11 +1,27 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import * as ImagePicker from 'expo-image-picker'
-import { useLocalSearchParams, useRouter } from 'expo-router'
+import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router'
+import { StatusBar } from 'expo-status-bar'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ActivityIndicator, Alert, Keyboard, Linking, Pressable, StyleSheet, Text, View } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Badge, Banner, Button, Card, ErrorView, Field, LoadingView, Muted, NumberCircle, PhotoThumb, Row, Screen, SectionTitle, Sheet, styles, TextAction } from '@/components/ui'
+import { Alert, Keyboard, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
+import Animated from 'react-native-reanimated'
+import { Badge, Banner, Button, Card, Carregando, CartaoInfo, ErroCarregar, Field, ListaAcoes, Muted, Row, Screen, SectionTitle, Sheet, styles, TextAction } from '@/components/ui'
+import {
+  AvisoGps,
+  BarraAtendimento,
+  BarraPassos,
+  CardAtividade,
+  LinhaDoTempo,
+  Miniaturas,
+  PassoLinha,
+  TituloAtividades,
+  TopoAtendimento,
+  type EstadoAtividade,
+  type EstadoPasso,
+  type TomContador,
+} from '@/features/promotor/Atendimento'
 import { dayClosed, onLunch, permissionLabels, useDay } from '@/features/promotor/DayContext'
+import { avisarCheckout } from '@/features/promotor/momentoCheckout'
 import { PhotoInfoSheet, type PhotoExtra } from '@/features/promotor/PhotoInfoSheet'
 import { ProductPicker } from '@/features/promotor/ProductPicker'
 import { RuptureSheet } from '@/features/promotor/RuptureSheet'
@@ -31,11 +47,12 @@ import {
 import { distanceMeters, getPreciseLocation, getQuickLocation, LocationError, type CurrentLocation } from '@/lib/location'
 import { papi, workingOffline } from '@/lib/offline/promotor'
 import { shrinkPhoto } from '@/lib/photo'
-import { borders, colors, elevated, sizes, space, type } from '@/lib/theme'
+import { cascata, transicaoPasso, useMovimento } from '@/lib/motion'
+import { colors, motion, sizes, space, type } from '@/lib/theme'
 import { applyTiming } from '@/lib/timing'
 import type { CheckinResult, CheckoutResult, Photo, PhotoType, Visit, VisitStep, VisitTask } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
-import { stepLine, visitSteps, type StepKey } from '@/lib/visitSteps'
+import { remainingLine, stepTitles, visitSteps, type StepKey } from '@/lib/visitSteps'
 
 type Action = 'checkin' | 'reopen' | 'checkout' | 'justify' | 'remove' | 'stock' | 'location'
 
@@ -95,72 +112,17 @@ function formatMeta(meta: Record<string, unknown>) {
     .join(' · ')
 }
 
+const at = motion.atendimento
 
 /**
- * Passo do atendimento. Concluído: uma linha só ("Fachada · 20:57"), que abre a foto ao tocar, e embaixo dela o
- * doneContent (as miniaturas, quando o passo tem várias fotos). Atual: cartão em destaque, sem botão próprio (o botão
- * fica na barra fixa). Pendente: número e título; com a sequência obrigatória desligada, mantém o próprio botão
- * (children).
+ * Atendimento (repaginada da 2A.3): o topo marinho com o cliente, o passo e a barra de passos; os passos numa linha do
+ * tempo (feitos em verde, o atual em cartão, os que faltam apagados); a barra fixa com o botão do passo atual.
+ *
+ * Movimento: ao abrir, o conteúdo do topo em fade e os passos subindo um a um. Passo concluído: o ✓ toma o lugar do
+ * número, a linha fica verde, o próximo abre em cartão, a lista fecha o espaço e o segmento da barra enche. Foto
+ * enviando: aparece na hora no lugar dela. GPS demorando no check-in: a linha de espera. Com movimento reduzido, só
+ * opacidade e cor.
  */
-function Step({
-  n,
-  title,
-  state,
-  detail,
-  onPressDone,
-  doneAction,
-  doneContent,
-  children,
-}: {
-  n: number
-  title: string
-  state: 'done' | 'current' | 'todo'
-  detail?: string
-  onPressDone?: () => void
-  doneAction?: ReactNode
-  doneContent?: ReactNode
-  children?: ReactNode
-}) {
-  if (state === 'done') {
-    // A linha abre a foto; a ação ao lado ("+ outra") é um botão à parte, não dentro dela
-    return (
-      <Card style={{ paddingVertical: space.xs }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={onPressDone}
-            disabled={!onPressDone}
-            style={({ pressed }) => [{ flex: 1, minHeight: sizes.toque, flexDirection: 'row', alignItems: 'center', gap: space.md }, pressed && styles.pressed]}
-          >
-            <View style={localStyles.doneCircle}>
-              <Ionicons name="checkmark" size={sizes.iconeComTexto} color={colors.feito} />
-            </View>
-            <Text style={[styles.text, { flex: 1 }]} numberOfLines={2}>
-              {title}
-              {detail ? <Text style={styles.muted}> · {detail}</Text> : null}
-            </Text>
-          </Pressable>
-          {doneAction}
-        </View>
-        {doneContent ? <View style={{ paddingBottom: space.sm }}>{doneContent}</View> : null}
-      </Card>
-    )
-  }
-  const current = state === 'current'
-  return (
-    <Card variant={current ? 'proximo' : 'normal'}>
-      <Row style={{ flexWrap: 'nowrap', alignItems: 'flex-start' }}>
-        <NumberCircle n={n} tone={current ? 'marinho' : 'neutro'} />
-        <View style={{ flex: 1, gap: space.xs / 2 }}>
-          <Text style={current ? styles.sectionTitle : [type.textoForte, { color: colors.textoSecundario }]}>{title}</Text>
-          {detail ? <Muted>{detail}</Muted> : null}
-        </View>
-      </Row>
-      {children}
-    </Card>
-  )
-}
-
 export default function VisitaScreen() {
   // abrir=1: veio do botão "Abrir atendimento" do Meu dia; abre direto (cerca e foto da fachada)
   const { id, abrir } = useLocalSearchParams<{ id: string; abrir?: string }>()
@@ -183,9 +145,23 @@ export default function VisitaScreen() {
   const [notes, setNotes] = useState('')
   const [, setTick] = useState(0)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
-  const insets = useSafeAreaInsets()
   const openNow = useRef<(() => void) | null>(null)
   const autoOpened = useRef(false)
+  const focado = useIsFocused()
+  const { reduzido } = useMovimento()
+  // Foto enviando: a tirada aparece na hora no lugar dela. `antes`: quantas fotos havia ali no começo do envio; quando
+  // chega mais uma, é a do servidor que tomou o lugar. `taskId`: a atividade extra da foto (o botão dela fica carregando)
+  const [enviando, setEnviando] = useState<{ uri: string; type: PhotoType; antes: number; taskId?: string } | null>(null)
+  // Check-in esperando o GPS há mais de 1 s
+  const [buscandoGps, setBuscandoGps] = useState(false)
+  // Primeira abertura: o topo em fade e os passos subindo um a um; depois, o que muda entra no próprio lugar
+  const [comCascata, setComCascata] = useState(true)
+  const carregou = !!query.data && !!day
+  useEffect(() => {
+    if (!carregou || !comCascata) return
+    const fim = setTimeout(() => setComCascata(false), at.atraso + at.passos * at.intervalo + at.passo + 200)
+    return () => clearTimeout(fim)
+  }, [carregou, comCascata])
 
   useEffect(() => {
     const t = setInterval(() => setTick((n) => n + 1), 30_000)
@@ -207,9 +183,20 @@ export default function VisitaScreen() {
     }
   }, [abrir, query.data?.status, day])
 
-  if (query.loading && !visit) return <LoadingView />
-  if (query.error && !visit) return <ErrorView message={query.error} onRetry={query.refresh} />
-  if (!visit || !day) return null
+  const voltar = () => (router.canGoBack() ? router.back() : router.replace('/promotor'))
+  // Enquanto carrega (ou se falhar), o topo marinho já está lá, com o voltar
+  const casca = (conteudo: ReactNode) => (
+    <View style={localStyles.casca}>
+      {focado ? <StatusBar style="light" /> : null}
+      <TopoAtendimento sobre="Atendimento" onVoltar={voltar} />
+      <View style={localStyles.corpo}>{conteudo}</View>
+    </View>
+  )
+  const carregando = <Carregando texto="Carregando o atendimento…" linhas={4} />
+  if (query.loading && !visit) return casca(carregando)
+  if (query.error && !visit)
+    return casca(<ErroCarregar title="O atendimento não carregou" text="Confira sua conexão para consultar as etapas da visita." onRetry={query.refresh} />)
+  if (!visit || !day) return casca(carregando)
 
   const rules = day.rules
   const status = visitStatusInfo[visit.status]
@@ -267,6 +254,8 @@ export default function VisitaScreen() {
   const beforePhotos = photos.filter((p) => p.type === 'ANTES')
   const afterPhotos = photos.filter((p) => p.type === 'DEPOIS')
   const otherPhotos = photos.filter((p) => !['FACHADA', 'ANTES', 'DEPOIS'].includes(p.type))
+  // Onde cada foto aparece: no passo dela (fachada, antes, depois) ou em "Outras fotos"
+  const grupoDe = (t: PhotoType) => (t === 'FACHADA' || t === 'ANTES' || t === 'DEPOIS' ? t : 'OUTRAS')
   const afterWithoutProducts = afterPhotos.filter((p) => !p.products?.length).length
   const markedProducts = new Set(afterPhotos.flatMap((p) => p.products?.map((x) => x.id) ?? [])).size
   const canBefore = !enforced || afterPhotos.length === 0
@@ -416,7 +405,14 @@ export default function VisitaScreen() {
     let loc: CurrentLocation | null = null
     let facade: { asset: Asset; takenAt: string } | null = null
     try {
-      loc = await getPreciseLocation()
+      // Passando de 1 s, a linha "Buscando localização precisa…" explica a espera; some antes da câmera abrir
+      const espera = setTimeout(() => setBuscandoGps(true), at.esperaGps)
+      try {
+        loc = await getPreciseLocation()
+      } finally {
+        clearTimeout(espera)
+        setBuscandoGps(false)
+      }
       // Mesmas recusas da API, antes de abrir a câmera, para não perder a foto da fachada
       if (rules.blockMockedLocation && loc.mocked) {
         return Alert.alert('Localização simulada', 'Localização simulada detectada. Desative apps de GPS falso para continuar.')
@@ -469,13 +465,10 @@ export default function VisitaScreen() {
       // GPS falhando não trava o check-out; a API recusa se a regra exigir a cerca no check-out
       const loc = await getPreciseLocation().catch(() => getQuickLocation())
       const out = await papi<CheckoutResult>(`/promotor/visits/${visit!.id}/checkout`, { body: { ...(loc ?? {}), notes: notes.trim() || undefined } })
-      await refreshAll()
       void applyTiming(out.timing, 'checkout')
-      // Depois do horário das regras, sem almoço no dia, o check-out abre o almoço sozinho
-      const text = out.lunchStartedAt
-        ? `Seu almoço começou às ${formatTime(out.lunchStartedAt)}. Durante o almoço nenhuma atividade pode ser feita; a volta do almoço é a abertura do próximo cliente.`
-        : 'Bom trabalho! Siga para o próximo cliente.'
-      Alert.alert(out.lunchStartedAt ? 'Atendimento finalizado: hora do almoço' : 'Atendimento finalizado', text, [{ text: 'OK', onPress: () => router.back() }])
+      // Volta na hora: o Meu dia recarrega ao aparecer e mostra o momento do check-out (aviso, ✓ e o próximo cliente)
+      avisarCheckout(visit!.id)
+      router.back()
     } catch (e) {
       handleError(e, 'Check-out não realizado')
     } finally {
@@ -528,6 +521,7 @@ export default function VisitaScreen() {
 
   async function upload(asset: Asset, type: PhotoType, extra: UploadExtra) {
     setUploading(type)
+    setEnviando({ uri: asset.uri, type, antes: photos.filter((p) => grupoDe(p.type) === grupoDe(type)).length, taskId: extra.taskId })
     try {
       const loc = await getQuickLocation()
       const fields: Record<string, string> = { type, takenAt: extra.takenAt ?? new Date().toISOString() }
@@ -553,6 +547,7 @@ export default function VisitaScreen() {
       }
     } finally {
       setUploading(null)
+      setEnviando(null)
     }
   }
 
@@ -633,8 +628,9 @@ export default function VisitaScreen() {
 
   function editProducts(photo: Photo) {
     setViewing(null)
-    // Espera o visualizador fechar antes de abrir o seletor (dois modais ao mesmo tempo falham no iOS)
-    setTimeout(() => setEditingPhoto(photo), 350)
+    // No iOS, espera o visualizador fechar (dois modais ao mesmo tempo falham lá); no Android abre direto
+    if (Platform.OS === 'ios') setTimeout(() => setEditingPhoto(photo), at.trocaModalIos)
+    else setEditingPhoto(photo)
   }
 
   const inProgress = visit.status === 'EM_ATENDIMENTO'
@@ -642,598 +638,711 @@ export default function VisitaScreen() {
 
   // Passos e passo atual (mesmo cálculo do cartão "Agora" do Meu dia)
   const { steps, current, ...stepInfo } = visitSteps(visit, rules)
-  const requiredTasks = stepInfo.requiredTasks
   const firstTask = pendingRequired[0]
   const firstNoProducts = afterPhotos.find((ph) => !ph.products?.length)
 
-  // Botão da barra fixa: sempre o próximo passo
-  const barAction: { title: string; onPress: () => void; disabled?: boolean; loading?: boolean } = (() => {
+  // Botão da barra fixa: sempre o próximo passo, com o ícone do que ele faz
+  type AcaoBarra = { title: string; icone: keyof typeof Ionicons.glyphMap; onPress: () => void; disabled?: boolean; loading?: boolean }
+  const barAction: AcaoBarra = (() => {
     switch (current) {
       case 'ANTES':
-        return { title: uploading === 'ANTES' ? 'Enviando...' : 'Tirar foto de antes', onPress: () => void capture('ANTES'), disabled: !!uploading || !canBefore }
+        return { title: uploading === 'ANTES' ? 'Enviando...' : 'Tirar foto de antes', icone: 'camera-outline', onPress: () => void capture('ANTES'), disabled: !!uploading || !canBefore }
       case 'DEPOIS':
         return firstNoProducts
-          ? { title: 'Marcar produtos na foto de depois', onPress: () => setEditingPhoto(firstNoProducts), disabled: !!uploading }
-          : { title: uploading === 'DEPOIS' ? 'Enviando...' : 'Tirar foto de depois', onPress: captureAfter, disabled: !!uploading || !canAfter }
+          ? { title: 'Marcar produtos na foto de depois', icone: 'pricetags-outline', onPress: () => setEditingPhoto(firstNoProducts), disabled: !!uploading }
+          : { title: uploading === 'DEPOIS' ? 'Enviando...' : 'Tirar foto de depois', icone: 'camera-outline', onPress: captureAfter, disabled: !!uploading || !canAfter }
       case 'RUPTURA':
-        return { title: 'Conferir e confirmar ruptura', onPress: () => setRuptureOpen(true), disabled: !!uploading || !canRupture }
+        return { title: 'Conferir e confirmar ruptura', icone: 'clipboard-outline', onPress: () => setRuptureOpen(true), disabled: !!uploading || !canRupture }
       case 'ESTOQUE':
-        return { title: 'Confirmar que fiz a contagem', onPress: confirmStock, loading: busy === 'stock' }
+        return { title: 'Confirmar que fiz a contagem', icone: 'cube-outline', onPress: confirmStock, loading: busy === 'stock' }
       case 'TAREFA':
         return firstTask && needsPhoto(firstTask)
-          ? { title: uploading === 'ATIVIDADE_EXTRA' ? 'Enviando...' : 'Fotografar atividade', onPress: () => void capture('ATIVIDADE_EXTRA', { taskId: firstTask.id }), disabled: !!uploading }
-          : { title: 'Concluir atividade', onPress: () => firstTask && setCompletingTask(firstTask) }
+          ? {
+              title: uploading === 'ATIVIDADE_EXTRA' ? 'Enviando...' : 'Registrar foto da atividade',
+              icone: 'camera-outline',
+              onPress: () => void capture('ATIVIDADE_EXTRA', { taskId: firstTask.id }),
+              disabled: !!uploading,
+            }
+          : { title: 'Registrar resposta da atividade', icone: 'document-text-outline', onPress: () => firstTask && setCompletingTask(firstTask) }
       default:
         return awaitingGeofence
-          ? { title: 'Check-out aguardando liberação do supervisor', onPress: checkout, disabled: true }
-          : { title: 'Fazer check-out', onPress: checkout, loading: busy === 'checkout', disabled: !!uploading }
+          ? { title: 'Check-out aguardando liberação do supervisor', icone: 'flag-outline', onPress: checkout, disabled: true }
+          : { title: 'Fazer check-out', icone: 'flag-outline', onPress: checkout, loading: busy === 'checkout', disabled: !!uploading }
     }
   })()
-  const stepText = stepLine(stepInfo)
 
+  const canJustify = day.isToday && !dayEnded && (visit.status === 'PENDENTE' || inProgress)
+  // Cascata da primeira abertura: um atraso por passo (o resto da tela entra como mais um passo)
+  const entrada = (atraso: number, duracao: number, subida: number) => (comCascata ? cascata(atraso, duracao, subida, reduzido) : null)
+  const entradaPasso = (i: number) => entrada(at.atraso + Math.min(i, at.passos) * at.intervalo, at.passo, at.subidaPasso)
+  // O que vem depois das atividades acompanha a mudança de altura delas (com movimento reduzido, nada muda de lugar)
+  const lugar = reduzido ? undefined : transicaoPasso
+
+  // Miniaturas: grandes e com rótulo no passo atual e nas listas; pequenas nos passos feitos. A foto que está enviando
+  // aparece no fim da fila do lugar dela até a do servidor chegar
+  const rotuloFoto = (ph: Photo) => (ph.type === 'DEPOIS' ? (ph.products?.length ? `${ph.products.length} produto(s)` : 'Sem produtos') : photoTypeLabels[ph.type])
+  const enviandoEm = (grupo: string) =>
+    enviando && grupoDe(enviando.type) === grupo && photos.filter((p) => grupoDe(p.type) === grupo).length === enviando.antes ? enviando.uri : null
+  const fotos = (list: Photo[], grupo: string, opts: { pequenas?: boolean; adicionar?: { texto: string; onPress: () => void } | null } = {}) => (
+    <Miniaturas
+      fotos={list}
+      tamanho={opts.pequenas ? sizes.miniaturaPequena : sizes.miniatura}
+      rotulo={opts.pequenas ? undefined : rotuloFoto}
+      enviando={enviandoEm(grupo)}
+      adicionar={opts.adicionar}
+      onAbrir={setViewing}
+    />
+  )
+  const contar = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`
+
+  /**
+   * Atividades extras (protótipo do usuário, 14/12). Pendente: o botão marinho ("Registrar foto" abre a câmera;
+   * "Registrar resposta", a folha). Feita: a resposta em texto comum, "✓ Concluída às HH:MM" e o link "Ver foto" (a
+   * foto da atividade) ou "Editar" (a resposta, enquanto o atendimento está aberto). Cliente encerrado: sem ações, e o
+   * que faltou fica "Não feita". O contador é do que falta; no cliente encerrado, de quantas foram feitas.
+   */
+  const ativo = visit.status === 'PENDENTE' || inProgress
+  const feitas = tasks.filter((t) => t.done).length
+  const faltam = tasks.length - feitas
+  const contador =
+    faltam === 0 ? 'Todas feitas' : ativo ? contar(faltam, 'pendente', 'pendentes') : `${feitas} de ${tasks.length} feitas`
+  const tomContador: TomContador = faltam === 0 ? 'feito' : ativo ? 'pendente' : 'neutro'
+  const sobreAtividade = (t: VisitTask) => {
+    const tipo = !t.requiresPhoto
+      ? 'Resposta escrita · sem foto'
+      : visit.photosWaived
+        ? 'Foto dispensada'
+        : t.required
+          ? 'Foto obrigatória'
+          : 'Com foto'
+    const repete = t.recurrence ? recurrenceLabels[t.recurrence] : null
+    return [tipo, repete?.toLowerCase(), t.required ? null : 'opcional'].filter(Boolean).join(' · ')
+  }
+  // A foto mais recente de cada atividade (para o "Ver foto")
+  const fotoDa = (t: VisitTask) =>
+    photos.filter((p) => p.taskId === t.id).reduce<Photo | null>((ultima, p) => (!ultima || p.takenAt > ultima.takenAt ? p : ultima), null)
+  const podeAgir = inProgress && !lunch
   const tasksBlock =
     tasks.length > 0 ? (
       <>
-        <SectionTitle>Atividades extras</SectionTitle>
-        {pendingRequired.length > 0 && inProgress ? <Muted>As atividades obrigatórias precisam estar concluídas para o check-out.</Muted> : null}
+        <TituloAtividades contador={contador} tom={tomContador} />
         {tasks.map((t) => {
-          const highlighted = highlightTasks.has(t.id) && !t.done
+          const foto = needsPhoto(t)
+          const daFoto = fotoDa(t)
+          const estado: EstadoAtividade = t.done ? 'feita' : !ativo ? 'naoFeita' : highlightTasks.has(t.id) ? 'falta' : 'pendente'
+          const acao =
+            !podeAgir || t.done
+              ? null
+              : foto
+                ? {
+                    titulo: 'Registrar foto',
+                    onPress: () => void capture('ATIVIDADE_EXTRA', { taskId: t.id }),
+                    loading: uploading === 'ATIVIDADE_EXTRA' && enviando?.taskId === t.id,
+                    disabled: !!uploading,
+                  }
+                : { titulo: 'Registrar resposta', onPress: () => setCompletingTask(t) }
+          const link = !t.done
+            ? null
+            : daFoto
+              ? { titulo: 'Ver foto', onPress: () => setViewing(daFoto) }
+              : podeAgir && !foto
+                ? { titulo: 'Editar', onPress: () => setCompletingTask(t) }
+                : null
           return (
-            <Card key={t.id} style={highlighted ? { borderColor: colors.naoFeito, borderWidth: borders.campo } : undefined}>
-              <Row style={{ justifyContent: 'space-between', flexWrap: 'nowrap', alignItems: 'flex-start' }}>
-                <Text style={[styles.optionText, { flex: 1 }]}>{t.title}</Text>
-                <Badge label={t.done ? 'Feita' : 'Pendente'} tone={t.done ? 'feito' : 'neutro'} />
-              </Row>
-              <Row>
-                {t.required ? <Badge label="Obrigatória" outline /> : null}
-                <Badge label={t.requiresPhoto ? 'Exige foto' : 'Sem foto'} tone="neutro" />
-                {t.recurrence && recurrenceLabels[t.recurrence] ? <Badge label={recurrenceLabels[t.recurrence]!} tone="neutro" /> : null}
-              </Row>
-              {t.description ? <Muted>{t.description}</Muted> : null}
-              {t.done ? (
-                <Muted>
-                  Concluída às {formatTime(t.completedAt)}
-                  {t.notes ? `: ${t.notes}` : ''}
-                </Muted>
-              ) : null}
-              {inProgress && !lunch ? (
-                needsPhoto(t) ? (
-                  <Button
-                    title={t.done ? 'Fotografar de novo' : 'Fotografar atividade'}
-                    variant="secondary"
-                    disabled={!!uploading}
-                    onPress={() => void capture('ATIVIDADE_EXTRA', { taskId: t.id })}
-                  />
-                ) : !t.done ? (
-                  <Button title="Concluir atividade" variant="secondary" onPress={() => setCompletingTask(t)} />
-                ) : null
-              ) : null}
-            </Card>
+            <CardAtividade
+              key={t.id}
+              foto={t.requiresPhoto}
+              sobre={sobreAtividade(t)}
+              titulo={t.title}
+              descricao={t.description}
+              resposta={t.notes}
+              estado={estado}
+              hora={t.completedAt ? formatTime(t.completedAt) : undefined}
+              acao={acao}
+              link={link}
+            />
           )
         })}
       </>
     ) : null
-
-  const canJustify = day.isToday && !dayEnded && (visit.status === 'PENDENTE' || inProgress)
-  const thumbs = (list: Photo[]) =>
-    list.length > 0 ? (
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
-        {list.map((ph) => (
-          <PhotoThumb
-            key={ph.id}
-            url={ph.url}
-            size={sizes.miniatura}
-            label={ph.type === 'DEPOIS' ? (ph.products?.length ? `${ph.products.length} produto(s)` : 'Sem produtos') : photoTypeLabels[ph.type]}
-            onPress={() => setViewing(ph)}
-          />
-        ))}
-      </View>
-    ) : null
-  const stateOf = (key: StepKey, done: boolean): 'done' | 'current' | 'todo' => (done ? 'done' : key === current ? 'current' : 'todo')
+  const stateOf = (key: StepKey, done: boolean): EstadoPasso => (done ? 'done' : key === current ? 'current' : 'todo')
   const ownButton = (key: StepKey) => !enforced && key !== current
-  const stepState = (key: StepKey) => stateOf(key, steps.find((st) => st.key === key)?.done ?? false)
-  const numberOf = (key: StepKey) => steps.findIndex((st) => st.key === key) + 1
   const mapUrl = `https://www.google.com/maps/search/?api=1&query=${visit.client.latitude},${visit.client.longitude}`
   const addMore = (label: string, onPress: () => void, disabled?: boolean) => <TextAction title={label} onPress={onPress} disabled={disabled || !!uploading} />
 
-  const bar =
-    inProgress && !keyboardOpen ? (
-      <View style={[localStyles.bar, { paddingBottom: insets.bottom + space.md }]}>
-        <Text style={[type.textoForte, styles.number]}>{stepText}</Text>
-        <Button title={barAction.title} onPress={barAction.onPress} disabled={barAction.disabled} loading={barAction.loading} />
-      </View>
-    ) : null
+  /**
+   * O que cada passo mostra. Feito: o resumo, o toque (abre a foto ou a confirmação), o "+ outra" e as miniaturas.
+   * Atual: a instrução e os controles, e a dica do que falta só nele. Que falta: o título e, sem a sequência
+   * obrigatória, o botão próprio. O check-out mostra o aviso da cerca e as observações em qualquer estado.
+   */
+  type Passo = {
+    feito?: string
+    instrucao?: string
+    instrucaoSempre?: boolean
+    aoTocarFeito?: () => void
+    acaoFeito?: ReactNode
+    conteudoFeito?: ReactNode
+    controles?: ReactNode
+    dica?: ReactNode
+  }
+  const passoDe = (key: StepKey): Passo => {
+    switch (key) {
+      case 'FACHADA': {
+        const f = facadePhotos[0]
+        return { feito: f ? `${formatTime(f.takenAt)} · 1 foto` : 'Não exigida', aoTocarFeito: f ? () => setViewing(f) : undefined }
+      }
+      case 'ANTES': {
+        const f = beforePhotos[0]
+        return {
+          feito: f ? `${formatTime(f.takenAt)} · ${contar(beforePhotos.length, 'foto', 'fotos')}` : undefined,
+          instrucao: 'Como a gôndola estava ao chegar',
+          aoTocarFeito: f ? () => setViewing(f) : undefined,
+          acaoFeito: canBefore ? addMore('+ outra', () => void capture('ANTES')) : undefined,
+          // A linha só abre a primeira foto: com mais de uma (ou outra enviando), as miniaturas dão acesso às outras
+          conteudoFeito: beforePhotos.length > 1 || enviandoEm('ANTES') ? fotos(beforePhotos, 'ANTES', { pequenas: true }) : undefined,
+          controles: (
+            <>
+              {fotos(beforePhotos, 'ANTES')}
+              {ownButton('ANTES') ? (
+                <Button title={uploading === 'ANTES' ? 'Enviando...' : 'Tirar foto de antes'} variant="secondary" disabled={!!uploading || !canBefore} onPress={() => void capture('ANTES')} />
+              ) : null}
+            </>
+          ),
+          dica: !canBefore ? <Muted>Já existem fotos de depois: a foto de antes vem antes delas.</Muted> : null,
+        }
+      }
+      case 'DEPOIS': {
+        const f = afterPhotos[0]
+        const quantas = contar(afterPhotos.length, 'foto', 'fotos')
+        return {
+          feito: f ? `${quantas} · ${contar(markedProducts, 'produto', 'produtos')}` : undefined,
+          instrucao: f ? `${quantas}, ${contar(markedProducts, 'produto marcado', 'produtos marcados')}` : 'Como a gôndola ficou, com os produtos identificados',
+          aoTocarFeito: f ? () => setViewing(f) : undefined,
+          acaoFeito: addMore('+ outra', captureAfter, !canAfter),
+          // Sempre à vista: é tocando na foto de depois que se corrige os produtos dela (a confirmação de ruptura manda
+          // o promotor fazer isso)
+          conteudoFeito: fotos(afterPhotos, 'DEPOIS', { pequenas: true }),
+          controles: (
+            <>
+              {fotos(afterPhotos, 'DEPOIS', {
+                // Com fotos já tiradas, o "+" no fim tira mais uma (o botão da barra pode estar em "Marcar produtos")
+                adicionar: afterPhotos.length > 0 && canAfter && !uploading ? { texto: 'Tirar outra foto de depois', onPress: captureAfter } : null,
+              })}
+              {afterWithoutProducts > 0 ? (
+                <Banner tone="warning" text={`${afterWithoutProducts} foto(s) de depois sem produtos marcados. Toque na foto e use "Editar produtos".`} />
+              ) : null}
+              {ownButton('DEPOIS') ? (
+                <Button title={uploading === 'DEPOIS' ? 'Enviando...' : 'Tirar foto de depois'} variant="secondary" disabled={!!uploading || !canAfter} onPress={captureAfter} />
+              ) : null}
+            </>
+          ),
+          dica: !canAfter ? <Muted>Tire a foto de antes primeiro.</Muted> : null,
+        }
+      }
+      case 'RUPTURA':
+        return {
+          feito: visit.ruptures?.length ? `Em ruptura: ${visit.ruptures.map((pr) => pr.name).join(', ')}` : 'Nenhuma ruptura',
+          instrucao: 'Produtos que o cliente compra e não aparecem nas fotos de depois',
+          aoTocarFeito: () => setRuptureOpen(true),
+          controles: ownButton('RUPTURA') ? (
+            <Button title="Conferir e confirmar ruptura" variant="secondary" disabled={!!uploading || !canRupture} onPress={() => setRuptureOpen(true)} />
+          ) : null,
+          dica: !canRupture ? <Muted>Antes, tire as fotos de depois e marque os produtos em todas elas.</Muted> : null,
+        }
+      case 'ESTOQUE':
+        return {
+          feito: visit.stockConfirmedAt ? `Confirmada às ${formatTime(visit.stockConfirmedAt)}` : 'Confirmada',
+          instrucao: 'Faça a contagem do estoque da loja e confirme aqui',
+          controles: ownButton('ESTOQUE') ? <Button title="Confirmar que fiz a contagem" variant="secondary" loading={busy === 'stock'} onPress={confirmStock} /> : null,
+        }
+      case 'TAREFA':
+        return {
+          feito: 'Todas feitas',
+          instrucao: `${contar(pendingRequired.length, 'pendente', 'pendentes')}: ${pendingRequired.map((t) => t.title).join('; ')}`,
+        }
+      default:
+        return {
+          instrucao: awaitingGeofence
+            ? 'Aguardando o supervisor liberar a cerca eletrônica.'
+            : rules.requireGeofenceOnCheckout && !geofenceOpen
+              ? 'O check-out também precisa ser feito na loja.'
+              : undefined,
+          instrucaoSempre: true,
+          controles: (
+            <>
+              {lunchOnCheckout ? (
+                <CartaoInfo
+                  icone="restaurant-outline"
+                  tom="ambar"
+                  titulo="O almoço começa no check-out"
+                  texto={`Já passou das ${autoLunchHour}h e você ainda não fez a pausa. Ao concluir a visita, o almoço começa automaticamente.`}
+                />
+              ) : null}
+              <Field label="Observações do atendimento" opcional value={notes} onChangeText={setNotes} multiline placeholder="Escreva uma observação" />
+              {ownButton('CHECKOUT') ? (
+                <Button
+                  title="Fazer check-out"
+                  variant="secondary"
+                  onPress={checkout}
+                  loading={busy === 'checkout'}
+                  disabled={!!uploading || awaitingGeofence}
+                  missing={awaitingGeofence ? 'O check-out não será possível sem a liberação da cerca pelo supervisor.' : null}
+                />
+              ) : null}
+            </>
+          ),
+        }
+    }
+  }
 
-  return (
-    <Screen refreshing={query.refreshing} onRefresh={query.refresh} footer={bar}>
-      {inProgress ? (
-        // O que importa agora: o passo atual e quanto falta, o tempo no cliente, e o cliente numa faixa compacta
-        <Card variant="emAtendimento">
-          <Text style={[type.textoForte, styles.number, { color: colors.marinho }]}>{stepText}</Text>
-          <Text style={[styles.text, styles.number]}>
-            {reopened ? 'Reaberto' : 'Em atendimento'} há {formatMinutes(minutesSince(openSince))} (desde {formatTime(openSince)})
-          </Text>
-          {rules.minVisitMinutes > 0 ? <Muted>Tempo mínimo no cliente: {rules.minVisitMinutes} min</Muted> : null}
-          {reopened ? <Muted>Aberturas de hoje: {formatSessions(visit)}. O que já foi feito continua valendo.</Muted> : null}
-          <View style={localStyles.clientStrip}>
-            <Text style={styles.sectionTitle} numberOfLines={1}>
-              {visit.client.name}
-            </Text>
-            {visit.client.city ? <Muted numberOfLines={1}>{placeOf(visit.client)}</Muted> : null}
-            <TextAction title="Abrir no mapa / como chegar" onPress={() => void Linking.openURL(mapUrl)} style={{ alignSelf: 'flex-start' }} />
+  const linhaDoTempo = steps.map((s, i) => {
+    const estado = stateOf(s.key, s.done)
+    const p = passoDe(s.key)
+    return (
+      <PassoLinha
+        key={s.key}
+        n={i + 1}
+        estado={estado}
+        titulo={stepTitles[s.key]}
+        detalhe={estado === 'done' ? p.feito : estado === 'current' || p.instrucaoSempre ? p.instrucao : undefined}
+        bandeira={s.key === 'CHECKOUT'}
+        ultimo={i === steps.length - 1}
+        aoTocarFeito={p.aoTocarFeito}
+        acaoFeito={p.acaoFeito}
+        conteudoFeito={p.conteudoFeito}
+        entrada={entradaPasso(i)}
+      >
+        {p.controles}
+        {estado === 'current' ? p.dica : null}
+      </PassoLinha>
+    )
+  })
+
+  // Topo marinho: de onde vem o cliente, o nome, o lugar e, em atendimento, o passo, o tempo e a barra de passos
+  const origem = originLabels[visit.origin]
+  const sobre = `Atendimento · ${visit.position}º do roteiro${origem ? ` · ${origem}` : ''}`
+  const minimo = rules.minVisitMinutes > 0 ? `tempo mínimo ${rules.minVisitMinutes} min` : null
+  const topo = (
+    <TopoAtendimento sobre={sobre} onVoltar={voltar} entrada={entrada(0, at.topo, 0)}>
+      <Text style={localStyles.topoNome} accessibilityRole="header">
+        {visit.client.name}
+      </Text>
+      {!inProgress && visit.client.legalName && visit.client.legalName !== visit.client.name ? <Text style={localStyles.topoTexto}>{visit.client.legalName}</Text> : null}
+      <View style={localStyles.topoLugar}>
+        {visit.client.city ? (
+          <View style={localStyles.topoLugarTexto}>
+            <Ionicons name="location-outline" size={sizes.iconePasso} color={colors.sobreMarinhoTexto} />
+            <Text style={[localStyles.topoTexto, { flexShrink: 1 }]}>{placeOf(visit.client)}</Text>
           </View>
-        </Card>
+        ) : null}
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel="Como chegar: abrir no mapa"
+          onPress={() => void Linking.openURL(mapUrl)}
+          hitSlop={{ top: space.md, bottom: space.md, left: space.sm, right: space.sm }}
+          style={({ pressed }) => [localStyles.comoChegar, pressed && styles.pressed]}
+        >
+          <Text style={localStyles.comoChegarTexto}>Como chegar</Text>
+        </Pressable>
+      </View>
+      {inProgress ? (
+        <>
+          <View style={localStyles.topoPassos}>
+            <Text style={[localStyles.topoForte, styles.number]}>
+              Passo {stepInfo.stepNo} de {stepInfo.total}
+            </Text>
+            <View style={localStyles.topoTempo}>
+              <Ionicons name="time-outline" size={sizes.iconePasso} color={colors.sobreMarinhoTexto} />
+              <Text style={[localStyles.topoTexto, styles.number]}>{formatMinutes(minutesSince(openSince))} no cliente</Text>
+            </View>
+          </View>
+          <BarraPassos estados={steps.map((st) => stateOf(st.key, st.done))} />
+          <Text style={[localStyles.topoTexto, styles.number]}>{[`Desde ${formatTime(openSince)}`, minimo].filter(Boolean).join(' · ')}</Text>
+          {reopened ? <Text style={localStyles.topoTexto}>Reaberto. Aberturas de hoje: {formatSessions(visit)}. O que já foi feito continua valendo.</Text> : null}
+        </>
       ) : (
-        <Card>
-          <Row>
+        <>
+          <View style={localStyles.topoSelos}>
             <Badge label={status.label} tone={status.tone} />
-            {originLabels[visit.origin] ? <Badge label={originLabels[visit.origin]!} tone="neutro" /> : null}
             {reopened ? <Badge label="Reaberto" tone="neutro" /> : null}
             {visit.autoClosed ? <Badge label="Encerrado automaticamente" tone="neutro" /> : null}
             {!isDefaultStructure(modules) ? <Badge label={structureLabel(modules)} tone="neutro" /> : null}
-            <Muted>#{visit.position} do roteiro</Muted>
-          </Row>
-          <Text style={styles.sectionTitle}>{visit.client.name}</Text>
-          {visit.client.legalName && visit.client.legalName !== visit.client.name ? <Muted>{visit.client.legalName}</Muted> : null}
-          {visit.client.city ? <Muted>{placeOf(visit.client)}</Muted> : null}
-          <TextAction title="Abrir no mapa / como chegar" onPress={() => void Linking.openURL(mapUrl)} style={{ alignSelf: 'flex-start' }} />
-          <Muted>{visit.client.geofenceExempt ? 'Cliente sem cerca eletrônica: a abertura e o check-out valem de qualquer lugar.' : `Cerca eletrônica: ${radius} m`}</Muted>
-        </Card>
-      )}
-
-      {visit.scheduled && (visit.origin === 'PONTUAL' || visit.scheduled.note) ? (
-        <Banner
-          tone="info"
-          text={
-            visit.origin === 'PONTUAL'
-              ? `Visita pontual incluída por ${visit.scheduled.createdBy}. Pode ser atendida a qualquer momento do dia.${visit.scheduled.note ? `\nRecado: ${visit.scheduled.note}` : ''}`
-              : `Recado de ${visit.scheduled.createdBy}: ${visit.scheduled.note}`
-          }
-        />
-      ) : null}
-
-      {pendingRequests
-        .filter((r) => r.type !== 'CHECKIN_FORA_CERCA' || !(requestedGeofence || awaitingGeofence))
-        .map((r) => (
-          <Banner key={r.id} tone="info" text={`Aguardando supervisor: ${permissionLabels[r.type] ?? r.type}`} />
-        ))}
-      {requestedGeofence ? (
-        <Banner
-          tone="danger"
-          text="Pedido de liberação da cerca eletrônica enviado. O CHECK-OUT SÓ PODERÁ SER CONCLUÍDO COM A LIBERAÇÃO DO SUPERVISOR."
-        />
-      ) : null}
-      {awaitingGeofence ? (
-        <>
-          <Banner
-            tone="danger"
-            text={
-              geofenceRequest
-                ? 'Atenção: você abriu este atendimento fora da cerca eletrônica. O CHECK-OUT NÃO SERÁ POSSÍVEL sem a liberação do supervisor. Pode seguir com o atendimento normalmente: o pedido já foi enviado a ele.'
-                : 'Atenção: você abriu este atendimento fora da cerca eletrônica. O CHECK-OUT NÃO SERÁ POSSÍVEL sem a liberação do supervisor. Envie o pedido de liberação.'
-            }
-          />
-          {!geofenceRequest ? <Button title="Pedir liberação da cerca" variant="secondary" onPress={() => goRequest('CHECKIN_FORA_CERCA')} /> : null}
+          </View>
+          {visit.status === 'PENDENTE' || canReopen ? (
+            <Text style={localStyles.topoTexto}>
+              {visit.client.geofenceExempt ? 'Cliente sem cerca eletrônica: a abertura e o check-out valem de qualquer lugar.' : `Cerca eletrônica: ${radius} m`}
+            </Text>
+          ) : null}
         </>
-      ) : null}
-      {geofenceWaived && visit.status !== 'CONCLUIDA' ? (
-        <Banner
-          tone="success"
-          text={
-            visit.geofenceWaived
-              ? 'O supervisor liberou a cerca eletrônica deste cliente: check-out de qualquer lugar.'
-              : 'O supervisor liberou a cerca eletrônica hoje: check-in e check-out de qualquer lugar.'
-          }
-        />
-      ) : null}
-      {geofenceWaived && inProgress ? (
-        <Card>
-          <Text style={styles.optionText}>Localização do cliente</Text>
-          <Muted>
-            {visit.clientLocationUpdatedAt
-              ? `Atualizada por você às ${formatTime(visit.clientLocationUpdatedAt)}. Se ficou errada, atualize de novo na frente da loja.`
-              : 'Com a cerca liberada, você pode gravar a sua posição atual como a localização deste cliente. Faça isso na frente da loja.'}
-          </Muted>
-          <Button title="Atualizar localização do cliente" variant="secondary" small onPress={() => void updateClientLocation()} loading={busy === 'location'} disabled={!!busy} />
-        </Card>
-      ) : null}
-      {visit.photosWaived ? (
-        <Banner tone="success" text={`Supervisor dispensou as fotos deste cliente (fachada${hasPhotoStep ? ', antes, depois e ruptura' : ''}).`} />
-      ) : null}
-      {visit.routeOrderWaived && visit.status === 'PENDENTE' ? (
-        <Banner tone="success" text="Supervisor liberou este cliente da ordem do roteiro: você pode atendê-lo a qualquer momento." />
-      ) : null}
+      )}
+    </TopoAtendimento>
+  )
 
-      {visit.status === 'PENDENTE' ? (
-        dayEnded ? (
+  const bar =
+    inProgress && !keyboardOpen ? (
+      <BarraAtendimento passo={`Passo ${stepInfo.stepNo} de ${stepInfo.total}`} faltam={remainingLine(stepInfo.remaining)}>
+        <Button title={barAction.title} icone={barAction.icone} onPress={barAction.onPress} disabled={barAction.disabled} loading={barAction.loading} />
+      </BarraAtendimento>
+    ) : null
+
+  return (
+    <Screen padded={false} refreshing={query.refreshing} onRefresh={query.refresh} footer={bar}>
+      {focado ? <StatusBar style="light" /> : null}
+      {topo}
+      <Animated.View style={[localStyles.corpo, inProgress ? null : entradaPasso(0)]}>
+        {visit.scheduled && (visit.origin === 'PONTUAL' || visit.scheduled.note) ? (
           <Banner
             tone="info"
             text={
-              day.isToday && day.rules.allowExtraVisits
-                ? 'O roteiro de hoje já foi encerrado. Para atender este cliente, toque em "Incluir cliente e reabrir o roteiro" em Meu dia e escolha ele.'
-                : 'O roteiro de hoje já foi encerrado.'
+              visit.origin === 'PONTUAL'
+                ? `Visita pontual incluída por ${visit.scheduled.createdBy}. Pode ser atendida a qualquer momento do dia.${visit.scheduled.note ? `\nRecado: ${visit.scheduled.note}` : ''}`
+                : `Recado de ${visit.scheduled.createdBy}: ${visit.scheduled.note}`
             }
           />
-        ) : !day.isToday ? (
-          <Banner tone="info" text="Esta visita não é de hoje." />
-        ) : (
-          <>
-            {lunch ? (
-              <Banner
-                tone="warning"
-                text={`Você está em almoço desde ${formatTime(day.workDay?.lunchStartedAt)}. Abrir este atendimento (ou justificá-lo) encerra o almoço. A justificativa precisa ser feita na cerca deste cliente ou do próximo do roteiro.`}
-              />
-            ) : null}
-            {blockedByOrder && nextVisit ? (
-              <Banner
-                tone="info"
-                text={`Pela ordem do roteiro, o próximo cliente é ${nextVisit.client.name}. Para atender este antes, peça para antecipá-lo ou para não seguir a ordem.`}
-              />
-            ) : null}
-            {needsFacade ? <Muted>Para abrir o atendimento você precisa estar na loja e tirar a foto da fachada.</Muted> : null}
-            <Button title={needsFacade ? 'Abrir atendimento (foto da fachada)' : 'Abrir atendimento'} onPress={() => void checkin('checkin')} loading={busy === 'checkin'} />
-            {blockedByOrder ? (
-              <>
-                <Button title="Pedir para antecipar este cliente" variant="secondary" onPress={() => router.push({ pathname: '/promotor/ordem', params: { first: visit.id } })} />
-                <Button title="Pedir para não seguir a ordem" variant="secondary" onPress={() => goRequest('LIVRE_ORDEM_CLIENTE')} />
-              </>
-            ) : null}
-          </>
-        )
-      ) : null}
+        ) : null}
 
-      {inProgress ? (
-        <>
-          <Step
-            n={numberOf('FACHADA')}
-            title="Fachada"
-            state={stepState('FACHADA')}
-            detail={facadePhotos.length > 0 ? formatTime(facadePhotos[0]!.takenAt) : 'não exigida'}
-            onPressDone={facadePhotos[0] ? () => setViewing(facadePhotos[0]!) : undefined}
+        {pendingRequests
+          .filter((r) => r.type !== 'CHECKIN_FORA_CERCA' || !(requestedGeofence || awaitingGeofence))
+          .map((r) => (
+            <Banner key={r.id} tone="info" text={`Aguardando supervisor: ${permissionLabels[r.type] ?? r.type}`} />
+          ))}
+        {requestedGeofence ? (
+          <Banner
+            tone="danger"
+            text="Pedido de liberação da cerca eletrônica enviado. O CHECK-OUT SÓ PODERÁ SER CONCLUÍDO COM A LIBERAÇÃO DO SUPERVISOR."
           />
-
-          {hasPhotoStep ? (
-            <>
-              <Step
-                n={numberOf('ANTES')}
-                title="Foto de antes"
-                state={stepState('ANTES')}
-                detail={beforePhotos.length > 0 ? `${beforePhotos.length} foto(s) · ${formatTime(beforePhotos[0]!.takenAt)}` : 'Como a gôndola estava ao chegar'}
-                onPressDone={beforePhotos[0] ? () => setViewing(beforePhotos[0]!) : undefined}
-                doneAction={canBefore ? addMore('+ outra', () => void capture('ANTES')) : undefined}
-                // A linha só abre a primeira foto: com mais de uma, as miniaturas dão acesso às outras
-                doneContent={beforePhotos.length > 1 ? thumbs(beforePhotos) : undefined}
-              >
-                {thumbs(beforePhotos)}
-                {ownButton('ANTES') ? (
-                  <Button title={uploading === 'ANTES' ? 'Enviando...' : 'Tirar foto de antes'} variant="secondary" disabled={!!uploading || !canBefore} onPress={() => void capture('ANTES')} />
-                ) : null}
-                {!canBefore ? <Muted>Já existem fotos de depois: a foto de antes vem antes delas.</Muted> : null}
-              </Step>
-
-              <Step
-                n={numberOf('DEPOIS')}
-                title="Fotos de depois, marcando os produtos"
-                state={stepState('DEPOIS')}
-                detail={
-                  afterPhotos.length > 0
-                    ? `${afterPhotos.length} foto(s), ${markedProducts} produto(s) marcados`
-                    : 'Como a gôndola ficou, com os produtos identificados'
-                }
-                onPressDone={afterPhotos[0] ? () => setViewing(afterPhotos[0]!) : undefined}
-                doneAction={addMore('+ outra', captureAfter, !canAfter)}
-                // Sempre à vista: é tocando na foto de depois que se corrige os produtos dela (a confirmação de ruptura manda
-                // o promotor fazer isso)
-                doneContent={thumbs(afterPhotos)}
-              >
-                {thumbs(afterPhotos)}
-                {afterWithoutProducts > 0 ? <Banner tone="warning" text={`${afterWithoutProducts} foto(s) de depois sem produtos marcados. Toque na foto e use "Editar produtos".`} /> : null}
-                {ownButton('DEPOIS') ? (
-                  <Button title={uploading === 'DEPOIS' ? 'Enviando...' : 'Tirar foto de depois'} variant="secondary" disabled={!!uploading || !canAfter} onPress={captureAfter} />
-                ) : null}
-                {!canAfter ? <Muted>Tire a foto de antes primeiro.</Muted> : null}
-              </Step>
-
-              <Step
-                n={numberOf('RUPTURA')}
-                title="Ruptura"
-                state={stepState('RUPTURA')}
-                detail={
-                  progress?.ruptureConfirmed
-                    ? visit.ruptures?.length
-                      ? `confirmada: ${visit.ruptures.map((pr) => pr.name).join(', ')}`
-                      : 'confirmada: nenhuma'
-                    : 'Produtos que o cliente compra e não aparecem nas fotos de depois'
-                }
-                onPressDone={() => setRuptureOpen(true)}
-              >
-                {ownButton('RUPTURA') ? (
-                  <Button title="Conferir e confirmar ruptura" variant="secondary" disabled={!!uploading || !canRupture} onPress={() => setRuptureOpen(true)} />
-                ) : null}
-                {!canRupture ? <Muted>Antes, tire as fotos de depois e marque os produtos em todas elas.</Muted> : null}
-              </Step>
-            </>
-          ) : null}
-
-          {hasStock ? (
-            <Step
-              n={numberOf('ESTOQUE')}
-              title="Contagem de estoque"
-              state={stepState('ESTOQUE')}
-              detail={progress?.stockConfirmed && visit.stockConfirmedAt ? `confirmada às ${formatTime(visit.stockConfirmedAt)}` : 'Faça a contagem do estoque da loja e confirme aqui'}
-            >
-              {ownButton('ESTOQUE') ? <Button title="Confirmar que fiz a contagem" variant="secondary" loading={busy === 'stock'} onPress={confirmStock} /> : null}
-            </Step>
-          ) : null}
-
-          {requiredTasks.length > 0 ? (
-            <Step
-              n={numberOf('TAREFA')}
-              title="Atividades obrigatórias"
-              state={stepState('TAREFA')}
-              detail={pendingRequired.length > 0 ? `${pendingRequired.length} pendente(s): ${pendingRequired.map((t) => t.title).join('; ')}` : 'feitas'}
+        ) : null}
+        {awaitingGeofence ? (
+          <>
+            <Banner
+              tone="danger"
+              text={
+                geofenceRequest
+                  ? 'Atenção: você abriu este atendimento fora da cerca eletrônica. O CHECK-OUT NÃO SERÁ POSSÍVEL sem a liberação do supervisor. Pode seguir com o atendimento normalmente: o pedido já foi enviado a ele.'
+                  : 'Atenção: você abriu este atendimento fora da cerca eletrônica. O CHECK-OUT NÃO SERÁ POSSÍVEL sem a liberação do supervisor. Envie o pedido de liberação.'
+              }
             />
-          ) : null}
-
-          <Step
-            n={numberOf('CHECKOUT')}
-            title="Encerrar atendimento"
-            state={stepState('CHECKOUT')}
-            detail={
-              awaitingGeofence
-                ? 'Aguardando o supervisor liberar a cerca eletrônica.'
-                : rules.requireGeofenceOnCheckout && !geofenceOpen
-                  ? 'O check-out também precisa ser feito na loja.'
-                  : undefined
-            }
-          >
-            <Field label="Observações do atendimento" value={notes} onChangeText={setNotes} multiline placeholder="Opcional" />
-            {lunchOnCheckout ? <Muted>Já passou das {autoLunchHour}h e você ainda não saiu para o almoço: o check-out abre o almoço sozinho.</Muted> : null}
-            {ownButton('CHECKOUT') ? (
-              <Button
-                title="Fazer check-out"
-                variant="secondary"
-                onPress={checkout}
-                loading={busy === 'checkout'}
-                disabled={!!uploading || awaitingGeofence}
-                missing={awaitingGeofence ? 'O check-out não será possível sem a liberação da cerca pelo supervisor.' : null}
-              />
-            ) : null}
-          </Step>
-
-          {hasActivities ? tasksBlock : null}
-
-          <SectionTitle>Outras fotos</SectionTitle>
-          <Muted>Podem ser tiradas a qualquer momento do atendimento.</Muted>
-          {thumbs(otherPhotos)}
-          <Row style={{ flexWrap: 'nowrap' }}>
-            <Button title={uploading === 'VENCIMENTO' ? 'Enviando...' : '+ Vencimento'} small variant="secondary" disabled={!!uploading} onPress={() => setInfoFor('VENCIMENTO')} style={{ flex: 1 }} />
-            {hasActivities ? (
-              <Button
-                title={uploading === 'ATIVIDADE_EXTRA' ? 'Enviando...' : '+ Atividade extra'}
-                small
-                variant="secondary"
-                disabled={!!uploading}
-                onPress={() => setInfoFor('ATIVIDADE_EXTRA')}
-                style={{ flex: 1 }}
-              />
-            ) : null}
-          </Row>
-          {uploading ? (
-            <Row>
-              <ActivityIndicator color={colors.marinho} />
-              <Muted>Enviando foto...</Muted>
-            </Row>
-          ) : null}
-          {enforced && progress && progress.missing.some((m) => PHOTO_STEPS.includes(m)) ? (
-            <TextAction title="Não consigo fazer as fotos: pedir dispensa" onPress={() => goRequest('DISPENSA_FOTOS')} />
-          ) : null}
-        </>
-      ) : null}
-
-      {!inProgress && photos.length > 0 ? (
-        <>
-          <SectionTitle>Fotos</SectionTitle>
-          {thumbs(photos)}
-        </>
-      ) : null}
-
-      {!inProgress && hasActivities ? tasksBlock : null}
-
-      {visit.status === 'CONCLUIDA' ? (
-        <Card>
-          <Text style={[styles.optionText, styles.number]}>
-            {reopened ? 'Atendido em ' : 'Atendido '}
-            {formatSessions(visit)} ({formatMinutes(visitMinutes(visit))} no cliente)
-          </Text>
-          {visit.autoClosed ? (
-            <Banner tone="warning" text="Faltou o check-out. O atendimento foi encerrado automaticamente quando você abriu o próximo cliente, no horário da última foto tirada aqui." />
-          ) : null}
-          {hasStock ? <Muted>{visit.stockConfirmedAt ? `Contagem de estoque confirmada às ${formatTime(visit.stockConfirmedAt)}.` : 'Contagem de estoque não confirmada.'}</Muted> : null}
-          {visit.ruptureConfirmedAt ? (
-            visit.ruptures?.length ? (
-              <Text style={styles.text}>Rupturas confirmadas: {visit.ruptures.map((pr) => pr.name).join(', ')}</Text>
-            ) : (
-              <Muted>Sem ruptura.</Muted>
-            )
-          ) : null}
-          {visit.notes ? <Muted>{visit.notes}</Muted> : null}
-        </Card>
-      ) : null}
-
-      {canReopen ? (
-        <View style={{ gap: space.sm }}>
-          {lunch ? <Banner tone="warning" text={`Você está em almoço desde ${formatTime(day.workDay?.lunchStartedAt)}. Reabrir este cliente encerra o almoço.`} /> : null}
-          <Muted>Voltou a este cliente? Reabra e continue de onde parou.{needsFacade ? ' É preciso estar na loja e tirar a foto da fachada.' : ''}</Muted>
-          <Button
-            title={needsFacade ? 'Reabrir atendimento (foto da fachada)' : 'Reabrir atendimento'}
-            variant="secondary"
-            onPress={() => void checkin('reopen')}
-            loading={busy === 'reopen'}
-          />
-        </View>
-      ) : null}
-
-      {visit.status === 'JUSTIFICADA' && visit.justification ? (
-        <Card>
-          <Text style={styles.optionText}>Justificado: {visit.justification.reason}</Text>
-          <Muted>{visit.justification.text}</Muted>
-        </Card>
-      ) : null}
-
-      {canJustify ? (
-        <View style={{ marginTop: space.md }}>
-          <TextAction title="Justificar não atendimento" onPress={() => setJustifyOpen(true)} />
-          {visit.status === 'PENDENTE' ? <TextAction title="Pedir troca deste cliente" onPress={() => goRequest('SUBSTITUIR_CLIENTE')} /> : null}
-          {visit.status === 'PENDENTE' && visit.origin === 'EXTRA' ? <TextAction title="Remover cliente extra" onPress={removeExtra} disabled={busy === 'remove'} /> : null}
-        </View>
-      ) : null}
-
-      <PhotoInfoSheet
-        type={infoFor}
-        tasks={tasks.filter(needsPhoto)}
-        onClose={() => setInfoFor(null)}
-        onContinue={async (extra) => {
-          const type = infoFor!
-          // A câmera abre por cima da folha, que só fecha com a foto tirada: fechar a folha e abrir a câmera no mesmo
-          // instante não é confiável, e cancelando a câmera o que foi preenchido continua lá
-          const asset = await takePicture()
-          if (!asset) return
-          setInfoFor(null)
-          await upload(asset, type, { ...extra, takenAt: new Date().toISOString() })
-        }}
-      />
-
-      <ProductPicker
-        visible={!!pendingAfter}
-        visitId={visit.id}
-        title="Produtos na foto de depois"
-        previewUri={pendingAfter?.asset.uri}
-        required={enforced}
-        confirmLabel="Enviar foto de depois"
-        onConfirm={async (productIds) => {
-          const shot = pendingAfter!
-          setPendingAfter(null)
-          // Promotor confirmou o aviso de foto rápida: fica registrado na foto para o painel
-          const meta = shot.warning ? { avisoIntervaloCurto: true, minutosAposAntes: shot.warning.minutesAfterBefore } : undefined
-          await upload(shot.asset, 'DEPOIS', { productIds, takenAt: shot.takenAt, meta })
-        }}
-        onClose={() =>
-          Alert.alert('Descartar a foto de depois?', 'A foto só é enviada depois de marcar os produtos.', [
-            { text: 'Continuar marcando', style: 'cancel' },
-            { text: 'Descartar', style: 'destructive', onPress: () => setPendingAfter(null) },
-          ])
-        }
-      />
-
-      <ProductPicker
-        visible={!!editingPhoto}
-        visitId={visit.id}
-        title="Editar produtos da foto"
-        initialSelected={editingPhoto?.products?.map((p) => p.id) ?? []}
-        previewUri={editingPhoto ? resolveUrl(editingPhoto.url) : null}
-        required={enforced}
-        confirmLabel="Salvar produtos"
-        onConfirm={async (productIds) => {
-          try {
-            await papi(`/promotor/photos/${editingPhoto!.id}/products`, { method: 'PUT', body: { productIds } })
-            setEditingPhoto(null)
-            await refreshAll()
-          } catch (e) {
-            handleError(e, 'Produtos não salvos')
-          }
-        }}
-        onClose={() => setEditingPhoto(null)}
-      />
-
-      <RuptureSheet
-        visible={ruptureOpen}
-        visitId={visit.id}
-        onClose={() => setRuptureOpen(false)}
-        onConfirmed={(updated) => {
-          setRuptureOpen(false)
-          query.setData(updated)
-          void reloadDay()
-        }}
-      />
-
-      <CompleteTaskSheet task={completingTask} onClose={() => setCompletingTask(null)} onSubmit={(t, n) => completeTask(t, n)} />
-
-      <JustifySheet
-        visible={justifyOpen}
-        reasons={day.reasons}
-        minLength={rules.justificationMinLength}
-        onClose={() => setJustifyOpen(false)}
-        onSubmit={async (reasonId, text) => {
-          const wasOnLunch = lunch
-          try {
-            // No almoço a justificativa é a volta do almoço: precisa da posição exata, na cerca deste cliente ou do próximo
-            const loc = wasOnLunch ? await getPreciseLocation() : await getQuickLocation()
-            await papi(`/promotor/visits/${visit.id}/justify`, { body: { reasonId, text, latitude: loc?.latitude, longitude: loc?.longitude } })
-            setJustifyOpen(false)
-            await refreshAll()
-            if (wasOnLunch) Alert.alert('Volta do almoço', `Almoço encerrado às ${formatTime(new Date().toISOString())}.`)
-          } catch (e) {
-            handleError(e, 'Justificativa não registrada', { noRelease: wasOnLunch })
-          }
-        }}
-      />
-
-      <PhotoViewer url={viewing?.url ?? null} visible={!!viewing} onClose={() => setViewing(null)}>
-        {viewing ? (
-          <>
-            <Text style={styles.sectionTitle}>{photoTypeLabels[viewing.type]}</Text>
-            <Muted>Tirada às {formatTime(viewing.takenAt)}</Muted>
-            {viewing.meta ? <Muted>{formatMeta(viewing.meta)}</Muted> : null}
-            {viewing.notes ? <Text style={styles.text}>{viewing.notes}</Text> : null}
-            {viewing.type === 'DEPOIS' ? (
-              viewing.products?.length ? (
-                <Text style={styles.text}>Produtos marcados: {viewing.products.map((p) => p.name).join(', ')}</Text>
-              ) : (
-                <Banner tone="warning" text="Nenhum produto marcado nesta foto." />
-              )
-            ) : null}
-            {inProgress && viewing.type === 'DEPOIS' ? <Button title="Editar produtos" variant="secondary" onPress={() => editProducts(viewing)} /> : null}
-            {inProgress && viewing.type !== 'FACHADA' ? (
-              <Button
-                title="Apagar foto"
-                variant="exit"
-                onPress={() =>
-                  Alert.alert('Apagar esta foto?', viewing.type === 'DEPOIS' ? 'A confirmação de ruptura precisará ser feita de novo.' : undefined, [
-                    { text: 'Cancelar', style: 'cancel' },
-                    { text: 'Apagar', style: 'destructive', onPress: () => void deletePhoto(viewing) },
-                  ])
-                }
-              />
-            ) : null}
+            {!geofenceRequest ? <Button title="Pedir liberação da cerca" variant="secondary" onPress={() => goRequest('CHECKIN_FORA_CERCA')} /> : null}
           </>
         ) : null}
-      </PhotoViewer>
+        {geofenceWaived && visit.status !== 'CONCLUIDA' ? (
+          <Banner
+            tone="success"
+            text={
+              visit.geofenceWaived
+                ? 'O supervisor liberou a cerca eletrônica deste cliente: check-out de qualquer lugar.'
+                : 'O supervisor liberou a cerca eletrônica hoje: check-in e check-out de qualquer lugar.'
+            }
+          />
+        ) : null}
+        {geofenceWaived && inProgress ? (
+          <Card>
+            <Text style={styles.optionText}>Localização do cliente</Text>
+            <Muted>
+              {visit.clientLocationUpdatedAt
+                ? `Atualizada por você às ${formatTime(visit.clientLocationUpdatedAt)}. Se ficou errada, atualize de novo na frente da loja.`
+                : 'Com a cerca liberada, você pode gravar a sua posição atual como a localização deste cliente. Faça isso na frente da loja.'}
+            </Muted>
+            <Button title="Atualizar localização do cliente" variant="secondary" small onPress={() => void updateClientLocation()} loading={busy === 'location'} disabled={!!busy} />
+          </Card>
+        ) : null}
+        {visit.photosWaived ? (
+          <Banner tone="success" text={`Supervisor dispensou as fotos deste cliente (fachada${hasPhotoStep ? ', antes, depois e ruptura' : ''}).`} />
+        ) : null}
+        {visit.routeOrderWaived && visit.status === 'PENDENTE' ? (
+          <Banner tone="success" text="Supervisor liberou este cliente da ordem do roteiro: você pode atendê-lo a qualquer momento." />
+        ) : null}
+
+        {visit.status === 'PENDENTE' ? (
+          dayEnded ? (
+            <Banner
+              tone="info"
+              text={
+                day.isToday && day.rules.allowExtraVisits
+                  ? 'O roteiro de hoje já foi encerrado. Para atender este cliente, toque em "Incluir cliente e reabrir o roteiro" em Meu dia e escolha ele.'
+                  : 'O roteiro de hoje já foi encerrado.'
+              }
+            />
+          ) : !day.isToday ? (
+            <Banner tone="info" text="Esta visita não é de hoje." />
+          ) : (
+            <>
+              {lunch ? (
+                <Banner
+                  tone="warning"
+                  text={`Você está em almoço desde ${formatTime(day.workDay?.lunchStartedAt)}. Abrir este atendimento (ou justificá-lo) encerra o almoço. A justificativa precisa ser feita na cerca deste cliente ou do próximo do roteiro.`}
+                />
+              ) : null}
+              {blockedByOrder && nextVisit ? (
+                <Banner
+                  tone="info"
+                  text={`Pela ordem do roteiro, o próximo cliente é ${nextVisit.client.name}. Para atender este antes, peça para antecipá-lo ou para não seguir a ordem.`}
+                />
+              ) : null}
+              {needsFacade ? <Muted>Para abrir o atendimento você precisa estar na loja e tirar a foto da fachada.</Muted> : null}
+              <Button title={needsFacade ? 'Abrir atendimento (foto da fachada)' : 'Abrir atendimento'} onPress={() => void checkin('checkin')} loading={busy === 'checkin'} />
+              {buscandoGps && busy === 'checkin' ? <AvisoGps /> : null}
+              {blockedByOrder ? (
+                <>
+                  <Button title="Pedir para antecipar este cliente" variant="secondary" onPress={() => router.push({ pathname: '/promotor/ordem', params: { first: visit.id } })} />
+                  <Button title="Pedir para não seguir a ordem" variant="secondary" onPress={() => goRequest('LIVRE_ORDEM_CLIENTE')} />
+                </>
+              ) : null}
+            </>
+          )
+        ) : null}
+
+        {inProgress ? (
+          <>
+            <LinhaDoTempo>{linhaDoTempo}</LinhaDoTempo>
+
+            <Animated.View style={[localStyles.resto, entradaPasso(steps.length)]}>
+              {hasActivities ? tasksBlock : null}
+
+              {/* Quando um card de atividade cresce, o que vem embaixo desce junto em vez de pular */}
+              <Animated.View layout={lugar} style={localStyles.resto}>
+                <SectionTitle>Outras fotos</SectionTitle>
+                <Muted>Podem ser tiradas a qualquer momento do atendimento.</Muted>
+                {fotos(otherPhotos, 'OUTRAS')}
+                <Row style={{ flexWrap: 'nowrap' }}>
+                  <Button title={uploading === 'VENCIMENTO' ? 'Enviando...' : '+ Vencimento'} small variant="secondary" disabled={!!uploading} onPress={() => setInfoFor('VENCIMENTO')} style={{ flex: 1 }} />
+                  {hasActivities ? (
+                    <Button
+                      title={uploading === 'ATIVIDADE_EXTRA' ? 'Enviando...' : '+ Atividade extra'}
+                      small
+                      variant="secondary"
+                      disabled={!!uploading}
+                      onPress={() => setInfoFor('ATIVIDADE_EXTRA')}
+                      style={{ flex: 1 }}
+                    />
+                  ) : null}
+                </Row>
+                {enforced && progress && progress.missing.some((m) => PHOTO_STEPS.includes(m)) ? (
+                  <TextAction title="Não consigo fazer as fotos: pedir dispensa" onPress={() => goRequest('DISPENSA_FOTOS')} />
+                ) : null}
+              </Animated.View>
+            </Animated.View>
+          </>
+        ) : null}
+
+        {!inProgress && photos.length > 0 ? (
+          <>
+            <SectionTitle>Fotos</SectionTitle>
+            <Miniaturas fotos={photos} tamanho={sizes.miniatura} rotulo={rotuloFoto} onAbrir={setViewing} />
+          </>
+        ) : null}
+
+        {!inProgress && hasActivities ? tasksBlock : null}
+
+        {visit.status === 'CONCLUIDA' ? (
+          <Card>
+            <Text style={[styles.optionText, styles.number]}>
+              {reopened ? 'Atendido em ' : 'Atendido '}
+              {formatSessions(visit)} ({formatMinutes(visitMinutes(visit))} no cliente)
+            </Text>
+            {visit.autoClosed ? (
+              <Banner tone="warning" text="Faltou o check-out. O atendimento foi encerrado automaticamente quando você abriu o próximo cliente, no horário da última foto tirada aqui." />
+            ) : null}
+            {hasStock ? <Muted>{visit.stockConfirmedAt ? `Contagem de estoque confirmada às ${formatTime(visit.stockConfirmedAt)}.` : 'Contagem de estoque não confirmada.'}</Muted> : null}
+            {visit.ruptureConfirmedAt ? (
+              visit.ruptures?.length ? (
+                <Text style={styles.text}>Rupturas confirmadas: {visit.ruptures.map((pr) => pr.name).join(', ')}</Text>
+              ) : (
+                <Muted>Sem ruptura.</Muted>
+              )
+            ) : null}
+            {visit.notes ? <Muted>{visit.notes}</Muted> : null}
+          </Card>
+        ) : null}
+
+        {canReopen ? (
+          <View style={{ gap: space.sm }}>
+            {lunch ? <Banner tone="warning" text={`Você está em almoço desde ${formatTime(day.workDay?.lunchStartedAt)}. Reabrir este cliente encerra o almoço.`} /> : null}
+            <Muted>Voltou a este cliente? Reabra e continue de onde parou.{needsFacade ? ' É preciso estar na loja e tirar a foto da fachada.' : ''}</Muted>
+            <Button
+              title={needsFacade ? 'Reabrir atendimento (foto da fachada)' : 'Reabrir atendimento'}
+              variant="secondary"
+              onPress={() => void checkin('reopen')}
+              loading={busy === 'reopen'}
+            />
+            {buscandoGps && busy === 'reopen' ? <AvisoGps /> : null}
+          </View>
+        ) : null}
+
+        {visit.status === 'JUSTIFICADA' && visit.justification ? (
+          <Card>
+            <Text style={styles.optionText}>Justificado: {visit.justification.reason}</Text>
+            <Muted>{visit.justification.text}</Muted>
+          </Card>
+        ) : null}
+
+        {canJustify ? (
+          <Animated.View layout={lugar} style={{ marginTop: space.md }}>
+            <ListaAcoes
+              acoes={[
+                { titulo: 'Justificar não atendimento', onPress: () => setJustifyOpen(true) },
+                ...(visit.status === 'PENDENTE' ? [{ titulo: 'Pedir troca deste cliente', onPress: () => goRequest('SUBSTITUIR_CLIENTE') }] : []),
+                ...(visit.status === 'PENDENTE' && visit.origin === 'EXTRA'
+                  ? [{ titulo: 'Remover cliente extra', onPress: removeExtra, perigo: true, disabled: busy === 'remove' }]
+                  : []),
+              ]}
+            />
+          </Animated.View>
+        ) : null}
+
+        <PhotoInfoSheet
+          type={infoFor}
+          tasks={tasks.filter(needsPhoto)}
+          onClose={() => setInfoFor(null)}
+          onContinue={async (extra) => {
+            const type = infoFor!
+            // A câmera abre por cima da folha, que só fecha com a foto tirada: fechar a folha e abrir a câmera no mesmo
+            // instante não é confiável, e cancelando a câmera o que foi preenchido continua lá
+            const asset = await takePicture()
+            if (!asset) return
+            setInfoFor(null)
+            await upload(asset, type, { ...extra, takenAt: new Date().toISOString() })
+          }}
+        />
+
+        <ProductPicker
+          visible={!!pendingAfter}
+          visitId={visit.id}
+          title="Produtos na foto de depois"
+          previewUri={pendingAfter?.asset.uri}
+          required={enforced}
+          confirmLabel="Enviar foto de depois"
+          onConfirm={async (productIds) => {
+            const shot = pendingAfter!
+            setPendingAfter(null)
+            // Promotor confirmou o aviso de foto rápida: fica registrado na foto para o painel
+            const meta = shot.warning ? { avisoIntervaloCurto: true, minutosAposAntes: shot.warning.minutesAfterBefore } : undefined
+            await upload(shot.asset, 'DEPOIS', { productIds, takenAt: shot.takenAt, meta })
+          }}
+          onClose={() =>
+            Alert.alert('Descartar a foto de depois?', 'A foto só é enviada depois de marcar os produtos.', [
+              { text: 'Continuar marcando', style: 'cancel' },
+              { text: 'Descartar', style: 'destructive', onPress: () => setPendingAfter(null) },
+            ])
+          }
+        />
+
+        <ProductPicker
+          visible={!!editingPhoto}
+          visitId={visit.id}
+          title="Editar produtos da foto"
+          initialSelected={editingPhoto?.products?.map((p) => p.id) ?? []}
+          previewUri={editingPhoto ? resolveUrl(editingPhoto.url) : null}
+          required={enforced}
+          confirmLabel="Salvar produtos"
+          onConfirm={async (productIds) => {
+            try {
+              await papi(`/promotor/photos/${editingPhoto!.id}/products`, { method: 'PUT', body: { productIds } })
+              setEditingPhoto(null)
+              await refreshAll()
+            } catch (e) {
+              handleError(e, 'Produtos não salvos')
+            }
+          }}
+          onClose={() => setEditingPhoto(null)}
+        />
+
+        <RuptureSheet
+          visible={ruptureOpen}
+          visitId={visit.id}
+          onClose={() => setRuptureOpen(false)}
+          onConfirmed={(updated) => {
+            setRuptureOpen(false)
+            query.setData(updated)
+            void reloadDay()
+          }}
+        />
+
+        <CompleteTaskSheet task={completingTask} onClose={() => setCompletingTask(null)} onSubmit={(t, n) => completeTask(t, n)} />
+
+        <JustifySheet
+          visible={justifyOpen}
+          reasons={day.reasons}
+          minLength={rules.justificationMinLength}
+          onClose={() => setJustifyOpen(false)}
+          onSubmit={async (reasonId, text) => {
+            const wasOnLunch = lunch
+            try {
+              // No almoço a justificativa é a volta do almoço: precisa da posição exata, na cerca deste cliente ou do próximo
+              const loc = wasOnLunch ? await getPreciseLocation() : await getQuickLocation()
+              await papi(`/promotor/visits/${visit.id}/justify`, { body: { reasonId, text, latitude: loc?.latitude, longitude: loc?.longitude } })
+              setJustifyOpen(false)
+              await refreshAll()
+              if (wasOnLunch) Alert.alert('Volta do almoço', `Almoço encerrado às ${formatTime(new Date().toISOString())}.`)
+            } catch (e) {
+              handleError(e, 'Justificativa não registrada', { noRelease: wasOnLunch })
+            }
+          }}
+        />
+
+        <PhotoViewer url={viewing?.url ?? null} visible={!!viewing} onClose={() => setViewing(null)}>
+          {viewing ? (
+            <>
+              <Text style={styles.sectionTitle}>{photoTypeLabels[viewing.type]}</Text>
+              <Muted>Tirada às {formatTime(viewing.takenAt)}</Muted>
+              {viewing.meta ? <Muted>{formatMeta(viewing.meta)}</Muted> : null}
+              {viewing.notes ? <Text style={styles.text}>{viewing.notes}</Text> : null}
+              {viewing.type === 'DEPOIS' ? (
+                viewing.products?.length ? (
+                  <Text style={styles.text}>Produtos marcados: {viewing.products.map((p) => p.name).join(', ')}</Text>
+                ) : (
+                  <Banner tone="warning" text="Nenhum produto marcado nesta foto." />
+                )
+              ) : null}
+              {inProgress && viewing.type === 'DEPOIS' ? <Button title="Editar produtos" variant="secondary" onPress={() => editProducts(viewing)} /> : null}
+              {inProgress && viewing.type !== 'FACHADA' ? (
+                <Button
+                  title="Apagar foto"
+                  variant="exit"
+                  onPress={() =>
+                    Alert.alert('Apagar esta foto?', viewing.type === 'DEPOIS' ? 'A confirmação de ruptura precisará ser feita de novo.' : undefined, [
+                      { text: 'Cancelar', style: 'cancel' },
+                      { text: 'Apagar', style: 'destructive', onPress: () => void deletePhoto(viewing) },
+                    ])
+                  }
+                />
+              ) : null}
+            </>
+          ) : null}
+        </PhotoViewer>
+      </Animated.View>
     </Screen>
   )
 }
 
-/** Conclui uma atividade sem foto, com observação/resposta opcional. */
+/**
+ * Registra (ou corrige) a resposta de uma atividade sem foto: folha flutuante do protótipo, com a atividade embaixo
+ * do título. A resposta continua opcional; salvar conclui a atividade.
+ */
 function CompleteTaskSheet({ task, onClose, onSubmit }: { task: VisitTask | null; onClose: () => void; onSubmit: (task: VisitTask, notes: string) => Promise<void> }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
+  // A atividade continua na folha enquanto ela desce (quem abriu já limpou a escolha)
+  const [shown, setShown] = useState(task)
   useEffect(() => {
-    if (task) setText('')
+    if (task) {
+      setShown(task)
+      setText(task.notes ?? '')
+    }
   }, [task])
   return (
-    <Sheet visible={!!task} title="Concluir atividade" onClose={onClose}>
-      {task ? (
+    <Sheet visible={!!task} title={shown?.done ? 'Editar resposta' : 'Registrar resposta'} onClose={onClose} flutuante>
+      {shown ? (
         <>
-          <Text style={styles.optionText}>{task.title}</Text>
-          {task.description ? <Muted>{task.description}</Muted> : null}
-          <Field label="Observação / resposta" value={text} onChangeText={setText} multiline placeholder="Opcional" />
+          <Muted>{shown.title}</Muted>
+          <Field label="Resposta" value={text} onChangeText={setText} multiline placeholder="Opcional" />
           <Button
-            title="Concluir atividade"
+            title="Salvar resposta"
             loading={busy}
             onPress={async () => {
               setBusy(true)
               try {
-                await onSubmit(task, text)
+                await onSubmit(shown, text)
               } finally {
                 setBusy(false)
               }
@@ -1297,23 +1406,25 @@ function JustifySheet({
 }
 
 const localStyles = StyleSheet.create({
-  doneCircle: {
-    width: space.xxl,
-    height: space.xxl,
-    borderRadius: space.xxl / 2,
+  casca: { flex: 1, backgroundColor: colors.fundo },
+  corpo: { paddingHorizontal: space.lg, paddingTop: space.lg, gap: space.sm },
+  resto: { gap: space.sm },
+  topoNome: { ...type.nomeAgora, color: colors.branco },
+  topoTexto: { ...type.secundario, color: colors.sobreMarinhoTexto },
+  topoForte: { ...type.rotulo, color: colors.branco },
+  topoLugar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: space.md },
+  topoLugarTexto: { flexDirection: 'row', alignItems: 'center', gap: space.xs, flexShrink: 1 },
+  // "Como chegar": o texto com folga, e o toque chega a 48 com o hitSlop
+  comoChegar: { paddingVertical: space.xs },
+  comoChegarTexto: { ...type.rotulo, color: colors.branco, textDecorationLine: 'underline' },
+  topoPassos: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
     alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.feitoSuave,
+    columnGap: space.md,
+    marginTop: space.sm,
   },
-  clientStrip: { gap: space.xs / 2, paddingTop: space.sm, borderTopWidth: borders.fina, borderTopColor: colors.divisoria },
-  // Barra fixa do passo atual
-  bar: {
-    gap: space.sm,
-    paddingHorizontal: space.lg,
-    paddingTop: space.md,
-    backgroundColor: colors.superficie,
-    borderTopWidth: borders.fina,
-    borderTopColor: colors.divisoria,
-    ...elevated,
-  },
+  topoTempo: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
+  topoSelos: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, marginTop: space.xs },
 })

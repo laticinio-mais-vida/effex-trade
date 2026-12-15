@@ -1,16 +1,19 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { Image } from 'expo-image'
-import { useMemo, useState, type ReactNode } from 'react'
-import { Linking, Pressable, Text, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native'
-import { todayLocal, visitStatusFor } from '@/lib/format'
-import { borders, colors, fonts, radius, space, type } from '@/lib/theme'
+import { useMemo, useState } from 'react'
+import { Linking, Pressable, StyleSheet, Text, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native'
+import Animated, { LayoutAnimationConfig } from 'react-native-reanimated'
+import { Pressavel } from '@/components/ui'
+import { entradaFade, saidaFade } from '@/lib/motion'
+import { borders, colors, fonts, motion, radius, sizes, space, type } from '@/lib/theme'
 import type { Coord, KmDay } from '@/lib/types'
 
 /**
- * Mapa do trajeto de um dia, desenhado só com componentes do app (sem biblioteca nativa de mapa, para chegar pela
- * atualização automática, sem APK novo): os azulejos do OpenStreetMap (os mesmos do painel) por baixo, e por cima o
- * caminho que o GPS registrou (o km conta a rota), os trechos sem GPS, a ida e volta de casa e os pinos. É uma imagem parada:
- * enquadra o dia inteiro ou o trecho destacado (tocar num trecho no mapa ou na lista).
+ * Mapa do trajeto de um dia (desenho do Codex), feito só com componentes do app (sem biblioteca nativa de mapa, para
+ * chegar pela atualização automática, sem APK novo): os azulejos do OpenStreetMap (os mesmos do painel) por baixo e,
+ * por cima, só o que o GPS registrou, em azul. Onde faltou sinal não há linha: um círculo vazado marca onde o traço
+ * parou e onde voltou. Os clientes são pinos marinho com o número da ordem. É uma imagem parada: enquadra o dia
+ * inteiro ou o trecho destacado; a troca entre os dois é um fade (sem zoom animado).
  */
 
 const TILE = 256
@@ -18,14 +21,15 @@ const MIN_ZOOM = 3
 /** Mesmo limite do painel ao enquadrar */
 const MAX_ZOOM = 17
 /** Folga entre o trajeto e a borda do mapa (dp) */
-const PAD = 28
+const PAD = 32
 /** Distância máxima (dp) do toque até um trecho para destacá-lo */
 const TOUCH = 24
 /** Pontos mais perto que isto (dp) do anterior não são desenhados: na escala do mapa não aparecem e só pesariam a tela */
 const MIN_STEP = 2.5
-const PIN = 24
 const LINE = 3
 const LINE_ON = 5
+/** Círculo vazado onde o GPS parou ou voltou */
+const FALHA = 10
 const TILE_URL = (z: number, x: number, y: number) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`
 /** O OpenStreetMap pede que o app se identifique */
 const TILE_HEADERS = { 'User-Agent': 'EFFEX-Trade/1.0 (app do supervisor)' }
@@ -34,10 +38,15 @@ const TILE_HEADERS = { 'User-Agent': 'EFFEX-Trade/1.0 (app do supervisor)' }
 export const HOME_OUT = 'casa-ida'
 export const HOME_BACK = 'casa-volta'
 
+/** Pino de cliente: o id da visita, a ordem no roteiro e onde fica */
+export type PinoMapa = { id: string; position: number; coord: Coord }
+
+/** O que a faixa de baixo do mapa diz: a legenda do traço, ou por que não há traço */
+export type LegendaMapa = 'gps' | 'semGps' | 'carregando' | 'indisponivel'
+
 type Pt = { x: number; y: number }
-type Kind = 'run' | 'gap' | 'home'
-/** Um pedaço de linha do trajeto, já projetado (de 0 a 1 no mundo) */
-type Path = { id: string; kind: Kind; points: Pt[] }
+/** Um pedaço do caminho do GPS, já projetado (de 0 a 1 no mundo) */
+type Path = { id: string; points: Pt[] }
 
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n))
 
@@ -47,7 +56,7 @@ function project([lat, lng]: Coord): Pt {
   return { x: (lng + 180) / 360, y: 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI) }
 }
 
-/** Mistura a cor com branco (trechos apagados quando outro está destacado: cor cheia, sem transparência sobreposta). */
+/** Mistura a cor com branco (traços e pinos apagados quando um trecho está destacado: cor cheia, sem transparência sobreposta). */
 function fade(hex: string, amount: number) {
   const n = parseInt(hex.slice(1), 16)
   const mix = (c: number) => Math.round(c + (255 - c) * amount)
@@ -56,18 +65,36 @@ function fade(hex: string, amount: number) {
 
 type Viewport = { zoom: number; cx: number; cy: number }
 
-/** Zoom e centro que fazem os pontos caberem no mapa. */
-function fit(points: Pt[], width: number, height: number): Viewport {
+/** Zoom e centro que fazem os pontos caberem no mapa. Sem pontos: Salvador. */
+function fit(points: Pt[], width: number, height: number, pad = PAD, maxZoom = MAX_ZOOM): Viewport {
   if (points.length === 0) {
     const c = project([-12.97, -38.48])
-    return { zoom: 12, cx: c.x, cy: c.y }
+    return { zoom: 11, cx: c.x, cy: c.y }
   }
   const xs = points.map((p) => p.x)
   const ys = points.map((p) => p.y)
   const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]
-  const zx = maxX > minX ? Math.log2((width - 2 * PAD) / ((maxX - minX) * TILE)) : MAX_ZOOM
-  const zy = maxY > minY ? Math.log2((height - 2 * PAD) / ((maxY - minY) * TILE)) : MAX_ZOOM
-  return { zoom: clamp(Math.min(zx, zy), MIN_ZOOM, MAX_ZOOM), cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 }
+  const zx = maxX > minX ? Math.log2((width - 2 * pad) / ((maxX - minX) * TILE)) : maxZoom
+  const zy = maxY > minY ? Math.log2((height - 2 * pad) / ((maxY - minY) * TILE)) : maxZoom
+  return { zoom: clamp(Math.min(zx, zy), MIN_ZOOM, maxZoom), cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 }
+}
+
+/** Azulejos que cobrem a área, já na posição da tela. */
+function tilesOf(viewport: Viewport, width: number, height: number) {
+  const scale = TILE * 2 ** viewport.zoom
+  const ox = viewport.cx * scale - width / 2
+  const oy = viewport.cy * scale - height / 2
+  const toScreen = (p: Pt): Pt => ({ x: p.x * scale - ox, y: p.y * scale - oy })
+  const tz = clamp(Math.round(viewport.zoom), 0, 19)
+  const n = 2 ** tz
+  const tileSize = TILE * 2 ** (viewport.zoom - tz)
+  const tiles: { key: string; uri: string; left: number; top: number }[] = []
+  for (let tx = Math.floor(ox / tileSize); tx <= Math.floor((ox + width) / tileSize); tx++) {
+    for (let ty = Math.max(0, Math.floor(oy / tileSize)); ty <= Math.min(n - 1, Math.floor((oy + height) / tileSize)); ty++) {
+      tiles.push({ key: `${tz}/${tx}/${ty}`, uri: TILE_URL(tz, ((tx % n) + n) % n, ty), left: tx * tileSize - ox, top: ty * tileSize - oy })
+    }
+  }
+  return { tiles, tileSize, toScreen }
 }
 
 /** Distância do ponto ao segmento (dp). */
@@ -79,27 +106,11 @@ function distanceToSegment(p: Pt, a: Pt, b: Pt) {
   return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
 }
 
-function pathsOf(data: KmDay): Path[] {
-  const paths: Path[] = []
-  for (const leg of data.legs) {
-    for (const run of leg.runs) if (run.length > 0) paths.push({ id: leg.id, kind: 'run', points: run.map(project) })
-    for (const gap of leg.gaps) paths.push({ id: leg.id, kind: 'gap', points: gap.map(project) })
-  }
-  // Ida e volta de casa: linha pontilhada da casa até o cliente (o km é pela rota; o desenho só liga os dois pontos).
-  // Onde fica a casa só vem para o administrador.
-  const home = data.home
-  if (home?.point) {
-    if (home.first.point) paths.push({ id: HOME_OUT, kind: 'home', points: [project(home.point), project(home.first.point)] })
-    if (home.last.point) paths.push({ id: HOME_BACK, kind: 'home', points: [project(home.last.point), project(home.point)] })
-  }
-  return paths
-}
-
-/** Traço reto entre dois pontos da tela: uma faixa girada (cap: pontas arredondadas que cobrem as emendas). */
-function Stroke({ a, b, width, color, cap = true }: { a: Pt; b: Pt; width: number; color: string; cap?: boolean }) {
+/** Traço reto entre dois pontos da tela: uma faixa girada (pontas arredondadas que cobrem as emendas). */
+function Stroke({ a, b, width, color }: { a: Pt; b: Pt; width: number; color: string }) {
   const dx = b.x - a.x
   const dy = b.y - a.y
-  const len = Math.hypot(dx, dy) + (cap ? width : 0)
+  const len = Math.hypot(dx, dy) + width
   return (
     <View
       style={{
@@ -116,62 +127,81 @@ function Stroke({ a, b, width, color, cap = true }: { a: Pt; b: Pt; width: numbe
   )
 }
 
-/** Pedaços de um traço tracejado (dash e space em dp). */
-function dashes(a: Pt, b: Pt, dash: number, space: number): [Pt, Pt][] {
-  const len = Math.hypot(b.x - a.x, b.y - a.y)
-  if (len === 0) return []
-  const ux = (b.x - a.x) / len
-  const uy = (b.y - a.y) / len
-  const out: [Pt, Pt][] = []
-  for (let t = 0; t < len; t += dash + space) {
-    const end = Math.min(t + dash, len)
-    out.push([
-      { x: a.x + ux * t, y: a.y + uy * t },
-      { x: a.x + ux * end, y: a.y + uy * end },
-    ])
-  }
-  return out
+/** Azulejos do OpenStreetMap, sem toque */
+function Azulejos({ tiles, tileSize }: { tiles: { key: string; uri: string; left: number; top: number }[]; tileSize: number }) {
+  return (
+    <>
+      {tiles.map((t) => (
+        <Image
+          key={t.key}
+          source={{ uri: t.uri, headers: TILE_HEADERS }}
+          cachePolicy="disk"
+          transition={0}
+          style={{ position: 'absolute', left: t.left, top: t.top, width: tileSize + 0.5, height: tileSize + 0.5 }}
+        />
+      ))}
+    </>
+  )
 }
 
-export function RouteMap({ data, legId, onPickLeg }: { data: KmDay; legId: string | null; onPickLeg: (id: string | null) => void }) {
+/**
+ * Mapa do trajeto, na largura toda da tela. `pinos`: os clientes do dia (vêm do trajeto ou, enquanto ele carrega ou se
+ * falhar, do roteiro do promotor). `data`: o trajeto, com o caminho do GPS. `legenda`: o que a faixa de baixo diz.
+ */
+export function RouteMap({
+  pinos,
+  data,
+  legId = null,
+  onPickLeg,
+  legenda,
+}: {
+  pinos: PinoMapa[]
+  data?: KmDay | null
+  legId?: string | null
+  onPickLeg?: (id: string | null) => void
+  legenda: LegendaMapa
+}) {
   const [width, setWidth] = useState(0)
-  const height = Math.round(width * 0.95)
-  const paths = useMemo(() => pathsOf(data), [data])
-  const located = useMemo(() => data.visits.filter((v) => v.client.latitude != null && v.client.longitude != null), [data])
-  const homeAt = useMemo(() => (data.home?.point ? project(data.home.point) : null), [data])
-  const lunchAt = data.lunch?.latitude != null && data.lunch.longitude != null ? project([data.lunch.latitude, data.lunch.longitude]) : null
-  const dayOpen = data.date === todayLocal() && !data.closedAt
+  const height = Math.round(width * sizes.alturaMapa)
+  const paths = useMemo<Path[]>(
+    () => (data ? data.legs.flatMap((leg) => leg.runs.filter((r) => r.length > 0).map((run) => ({ id: leg.id, points: run.map(project) }))) : []),
+    [data],
+  )
+  // Onde o GPS parou e voltou (as pontas dos pedaços sem sinal)
+  const falhas = useMemo(() => (data ? data.legs.flatMap((leg) => leg.gaps.flatMap((g) => g.map((c) => ({ id: leg.id, at: project(c) })))) : []), [data])
+  const homeAt = useMemo(() => (data?.home?.point ? project(data.home.point) : null), [data])
+  const pinosAt = useMemo(() => pinos.map((p) => ({ ...p, at: project(p.coord) })), [pinos])
 
-  // Enquadra o trecho destacado (se tiver pontos) ou o dia inteiro: caminho, clientes e casa
+  // Quem participa do trecho destacado: os dois clientes (ou o cliente e a casa)
+  const destaque = useMemo(() => {
+    if (!legId || !data) return null
+    if (legId === HOME_OUT || legId === HOME_BACK) {
+      const fim = legId === HOME_OUT ? data.home?.first : data.home?.last
+      return { visitas: new Set(fim ? [fim.visitId] : []), casa: true }
+    }
+    const leg = data.legs.find((l) => l.id === legId)
+    return leg ? { visitas: new Set([leg.from.visitId, leg.to.visitId]), casa: false } : null
+  }, [legId, data])
+
+  // Enquadra o trecho destacado (o caminho dele e os dois pontos) ou o dia inteiro: caminho, clientes e casa
   const viewport = useMemo(() => {
     if (!width) return null
-    const selected = legId ? paths.filter((p) => p.id === legId).flatMap((p) => p.points) : []
-    const all = [
-      ...paths.flatMap((p) => p.points),
-      ...located.map((v) => project([v.client.latitude!, v.client.longitude!])),
-      ...(homeAt ? [homeAt] : []),
-    ]
-    return fit(selected.length ? selected : all, width, height)
-  }, [width, height, paths, located, homeAt, legId])
+    if (destaque) {
+      const pts = [
+        ...paths.filter((p) => p.id === legId).flatMap((p) => p.points),
+        ...falhas.filter((f) => f.id === legId).map((f) => f.at),
+        ...pinosAt.filter((p) => destaque.visitas.has(p.id)).map((p) => p.at),
+        ...(destaque.casa && homeAt ? [homeAt] : []),
+      ]
+      if (pts.length) return fit(pts, width, height)
+    }
+    return fit([...paths.flatMap((p) => p.points), ...pinosAt.map((p) => p.at), ...(homeAt ? [homeAt] : [])], width, height)
+  }, [width, height, paths, falhas, pinosAt, homeAt, destaque, legId])
 
   // Tudo em coordenadas da tela: azulejos, traços e o que serve para achar o trecho tocado
   const drawing = useMemo(() => {
     if (!viewport) return null
-    const scale = TILE * 2 ** viewport.zoom
-    const ox = viewport.cx * scale - width / 2
-    const oy = viewport.cy * scale - height / 2
-    const toScreen = (p: Pt): Pt => ({ x: p.x * scale - ox, y: p.y * scale - oy })
-
-    const tz = clamp(Math.round(viewport.zoom), 0, 19)
-    const n = 2 ** tz
-    const tileSize = TILE * 2 ** (viewport.zoom - tz)
-    const tiles: { key: string; uri: string; left: number; top: number }[] = []
-    for (let tx = Math.floor(ox / tileSize); tx <= Math.floor((ox + width) / tileSize); tx++) {
-      for (let ty = Math.max(0, Math.floor(oy / tileSize)); ty <= Math.min(n - 1, Math.floor((oy + height) / tileSize)); ty++) {
-        tiles.push({ key: `${tz}/${tx}/${ty}`, uri: TILE_URL(tz, ((tx % n) + n) % n, ty), left: tx * tileSize - ox, top: ty * tileSize - oy })
-      }
-    }
-
+    const { tiles, tileSize, toScreen } = tilesOf(viewport, width, height)
     const visible = (a: Pt, b: Pt) =>
       !(Math.max(a.x, b.x) < -LINE_ON || Math.min(a.x, b.x) > width + LINE_ON || Math.max(a.y, b.y) < -LINE_ON || Math.min(a.y, b.y) > height + LINE_ON)
     const lines = paths.map((path) => {
@@ -196,7 +226,7 @@ export function RouteMap({ data, legId, onPickLeg }: { data: KmDay; legId: strin
   }
 
   function onPress(e: GestureResponderEvent) {
-    if (!drawing) return
+    if (!drawing || !onPickLeg) return
     // Posição do toque no mapa (o conteúdo não recebe toque, então é relativa ao próprio mapa). No navegador
     // (pré-visualização) o evento é o do mouse, sem locationX: vale o offsetX
     const n = e.nativeEvent as GestureResponderEvent['nativeEvent'] & { offsetX?: number; offsetY?: number }
@@ -211,187 +241,203 @@ export function RouteMap({ data, legId, onPickLeg }: { data: KmDay; legId: strin
     if (best) onPickLeg(best.id === legId ? null : best.id)
   }
 
-  const path = colors.marinho
-  const focus = colors.emAtendimento
-  const faded = fade(colors.marinho, 0.7)
-  const colorOf = (id: string) => (id === legId ? focus : legId ? faded : path)
+  const apagado = fade(colors.km.gps, 0.62)
+  const pinoApagado = fade(colors.marinho, 0.6)
+  const corDe = (id: string) => (!legId || id === legId ? colors.km.gps : apagado)
   // Apagados primeiro, o destacado por cima
   const ordered = drawing ? [...drawing.lines].sort((a, b) => Number(a.id === legId) - Number(b.id === legId)) : []
+  const chave = legId ?? 'dia'
 
   return (
-    <View style={{ gap: space.sm }}>
-      <View onLayout={onLayout} style={{ height: height || 300, borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.neutroSuave, borderWidth: borders.fina, borderColor: colors.divisoria }}>
-        {drawing ? (
-          <Pressable
-            onPress={onPress}
-            style={{ flex: 1 }}
-            accessibilityRole="image"
-            accessibilityLabel="Mapa do trajeto do dia"
-            accessibilityHint="Toque num trecho do caminho para destacá-lo"
-          >
-            <View pointerEvents="none" style={{ flex: 1 }}>
-              {drawing.tiles.map((t) => (
-                <Image
-                  key={t.key}
-                  source={{ uri: t.uri, headers: TILE_HEADERS }}
-                  cachePolicy="disk"
-                  transition={0}
-                  style={{ position: 'absolute', left: t.left, top: t.top, width: drawing.tileSize + 0.5, height: drawing.tileSize + 0.5 }}
-                />
-              ))}
-              {ordered.flatMap((line, i) => {
-                const color = colorOf(line.id)
-                const on = line.id === legId
-                const w = on ? LINE_ON : LINE
-                if (line.kind === 'run') {
-                  return line.segments.filter(([a, b]) => drawing.visible(a, b)).map(([a, b], j) => <Stroke key={`${i}-${j}`} a={a} b={b} width={w} color={color} />)
-                }
-                // Sem GPS: tracejado; ida e volta de casa: pontilhado
-                const [dash, gap] = line.kind === 'gap' ? [7, 6] : [0.1, 7]
-                return line.segments.flatMap(([a, b], j) =>
-                  dashes(a, b, dash, gap)
-                    .filter(([p, q]) => drawing.visible(p, q))
-                    .map(([p, q], k) => <Stroke key={`${i}-${j}-${k}`} a={p} b={q} width={line.kind === 'gap' ? w - 1 : w} color={color} cap={line.kind === 'home'} />),
-                )
-              })}
-              {homeAt ? <HomePin at={drawing.toScreen(homeAt)} /> : null}
-              {lunchAt ? <LunchPin at={drawing.toScreen(lunchAt)} /> : null}
-              {located.map((v) => {
-                const at = drawing.toScreen(project([v.client.latitude!, v.client.longitude!]))
-                const status = visitStatusFor(v.status, dayOpen)
-                const justified = v.status === 'JUSTIFICADA'
-                return (
-                  <View
-                    key={v.id}
-                    style={{
-                      position: 'absolute',
-                      left: at.x - PIN / 2,
-                      top: at.y - PIN / 2,
-                      width: PIN,
-                      height: PIN,
-                      borderRadius: PIN / 2,
-                      borderWidth: 2,
-                      borderColor: colors.branco,
-                      backgroundColor: justified ? colors.pinoJustificado : status.color,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    <Text allowFontScaling={false} style={{ fontFamily: fonts.bold, fontSize: 11, lineHeight: 14, color: justified ? colors.marinho : colors.branco }}>
-                      {v.position}
-                    </Text>
-                  </View>
-                )
-              })}
-            </View>
-          </Pressable>
+    <View>
+      <View onLayout={onLayout} style={[estilos.mapa, { height: height || 300 }]}>
+        {/* Dia inteiro ⇄ trecho: o enquadramento novo entra em fade por cima do antigo (ao abrir, nada anima) */}
+        <LayoutAnimationConfig skipEntering>
+          <Animated.View key={chave} entering={entradaFade} exiting={saidaFade} style={StyleSheet.absoluteFill}>
+            {drawing ? (
+              <Pressable
+                onPress={onPress}
+                disabled={!onPickLeg || paths.length === 0}
+                style={estilos.preenche}
+                accessibilityRole="image"
+                accessibilityLabel={legId ? 'Mapa do trecho destacado' : 'Mapa do trajeto do dia'}
+                accessibilityHint={onPickLeg && paths.length ? 'Toque num trecho do caminho para destacá-lo' : undefined}
+              >
+                <View pointerEvents="none" style={estilos.preenche}>
+                  <Azulejos tiles={drawing.tiles} tileSize={drawing.tileSize} />
+                  {ordered.flatMap((line, i) => {
+                    const w = line.id === legId ? LINE_ON : LINE
+                    const cor = corDe(line.id)
+                    return line.segments.filter(([a, b]) => drawing.visible(a, b)).map(([a, b], j) => <Stroke key={`${i}-${j}`} a={a} b={b} width={w} color={cor} />)
+                  })}
+                  {falhas.map((f, i) => {
+                    const at = drawing.toScreen(f.at)
+                    return <View key={`f${i}`} style={[estilos.falha, { left: at.x - FALHA / 2, top: at.y - FALHA / 2, borderColor: corDe(f.id) }]} />
+                  })}
+                  {homeAt ? <PinoCasa at={drawing.toScreen(homeAt)} apagado={!!destaque && !destaque.casa} cor={pinoApagado} /> : null}
+                  {pinosAt.map((p) => {
+                    const at = drawing.toScreen(p.at)
+                    const fora = !!destaque && !destaque.visitas.has(p.id)
+                    return (
+                      <View
+                        key={p.id}
+                        style={[
+                          estilos.pino,
+                          { left: at.x - sizes.pinoMapa / 2, top: at.y - sizes.pinoMapa / 2, backgroundColor: fora ? pinoApagado : colors.marinho },
+                        ]}
+                      >
+                        <Text allowFontScaling={false} style={estilos.pinoNumero}>
+                          {p.position}
+                        </Text>
+                      </View>
+                    )
+                  })}
+                </View>
+              </Pressable>
+            ) : null}
+          </Animated.View>
+        </LayoutAnimationConfig>
+        {legId && onPickLeg ? (
+          <Pressavel onPress={() => onPickLeg(null)} accessibilityRole="button" hitSlop={space.xs} escala={motion.escala.cartao} style={estilos.verDia}>
+            <Ionicons name="scan-outline" size={sizes.iconePasso} color={colors.marinho} />
+            <Text style={type.rotulo}>Ver dia inteiro</Text>
+          </Pressavel>
         ) : null}
         <Pressable
           onPress={() => void Linking.openURL('https://www.openstreetmap.org/copyright')}
           accessibilityRole="link"
-          style={{ position: 'absolute', right: 0, bottom: 0, backgroundColor: 'rgba(255, 255, 255, 0.85)', paddingHorizontal: space.xs, borderTopLeftRadius: radius.sm }}
+          accessibilityLabel="Dados do mapa: © colaboradores do OpenStreetMap"
+          hitSlop={space.sm}
+          style={estilos.osm}
         >
-          <Text allowFontScaling={false} style={{ fontFamily: fonts.regular, fontSize: 10, lineHeight: 14, color: colors.textoSecundario }}>
+          <Text allowFontScaling={false} style={estilos.osmTexto}>
             © OpenStreetMap
           </Text>
         </Pressable>
       </View>
-      <Legend data={data} hasHomeLines={paths.some((p) => p.kind === 'home')} />
+      <FaixaLegenda legenda={legenda} casa={!!homeAt} />
     </View>
   )
 }
 
-function HomePin({ at }: { at: Pt }) {
-  const size = PIN + 2
+function PinoCasa({ at, apagado, cor }: { at: Pt; apagado: boolean; cor: string }) {
+  const size = sizes.pinoMapa
   return (
-    <View
-      style={{
-        position: 'absolute',
-        left: at.x - size / 2,
-        top: at.y - size / 2,
-        width: size,
-        height: size,
-        borderRadius: size / 2,
-        borderWidth: 2,
-        borderColor: colors.branco,
-        backgroundColor: colors.marinho,
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
-    >
+    <View style={[estilos.pino, { left: at.x - size / 2, top: at.y - size / 2, backgroundColor: apagado ? cor : colors.km.casa }]}>
       <Ionicons name="home" size={13} color={colors.branco} />
     </View>
   )
 }
 
-/** Onde o almoço começou: selo pequeno ao lado do ponto (costuma ser na loja, e o pino dela continua visível) */
-function LunchPin({ at }: { at: Pt }) {
-  const size = 18
+/** Faixa de baixo do mapa: a legenda (traço do GPS, clientes) ou por que o traço não aparece. */
+function FaixaLegenda({ legenda, casa }: { legenda: LegendaMapa; casa: boolean }) {
+  const motivo =
+    legenda === 'semGps'
+      ? { icone: 'navigate-outline' as const, texto: 'Sem traçado GPS' }
+      : legenda === 'carregando'
+        ? { icone: 'time-outline' as const, texto: 'Carregando GPS…' }
+        : legenda === 'indisponivel'
+          ? { icone: 'cloud-offline-outline' as const, texto: 'GPS indisponível' }
+          : null
   return (
-    <View
-      style={{
-        position: 'absolute',
-        left: at.x + 6,
-        top: at.y - 26,
-        width: size,
-        height: size,
-        borderRadius: size / 2,
-        borderWidth: borders.fina,
-        borderColor: colors.marinho,
-        backgroundColor: colors.superficie,
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
-    >
-      <Text allowFontScaling={false} style={{ fontFamily: fonts.bold, fontSize: 10, lineHeight: 12, color: colors.marinho }}>
-        A
-      </Text>
+    <View style={estilos.legenda}>
+      {motivo ? (
+        <View style={estilos.legendaItem}>
+          <Ionicons name={motivo.icone} size={sizes.iconePasso} color={colors.textoSecundario} />
+          <Text style={type.secundario}>{motivo.texto}</Text>
+        </View>
+      ) : (
+        <View style={estilos.legendaItem}>
+          <View style={estilos.amostraLinha} />
+          <Text style={type.secundario}>Trajeto GPS</Text>
+        </View>
+      )}
+      <View style={estilos.legendaItem}>
+        <View style={estilos.amostraPino} />
+        <Text style={type.secundario}>Clientes</Text>
+      </View>
+      {casa ? (
+        <View style={estilos.legendaItem}>
+          <View style={[estilos.amostraPino, { backgroundColor: colors.km.casa }]} />
+          <Text style={type.secundario}>Casa</Text>
+        </View>
+      ) : null}
     </View>
   )
 }
 
-/** Amostra de linha da legenda: cheia, tracejada ou pontilhada. */
-function LineSample({ kind }: { kind: Kind }) {
-  if (kind === 'run') return <View style={{ width: 22, height: LINE, borderRadius: LINE / 2, backgroundColor: colors.marinho }} />
-  const pieces = kind === 'gap' ? [0, 1] : [0, 1, 2]
+/**
+ * Miniatura do mapa (o atalho do trajeto no Dia do promotor): os clientes do dia como pontos marinho, ligados na ordem
+ * por uma linha fina e clara (é a ordem das visitas, não o caminho do GPS).
+ */
+export function MiniMapa({ pontos }: { pontos: Coord[] }) {
+  const lado = sizes.miniMapa
+  const desenho = useMemo(() => {
+    const pts = pontos.map(project)
+    const vp = fit(pts, lado, lado, 14, 15)
+    const { tiles, tileSize, toScreen } = tilesOf(vp, lado, lado)
+    return { tiles, tileSize, pts: pts.map(toScreen) }
+  }, [pontos, lado])
+  const linha = fade(colors.marinho, 0.45)
   return (
-    <View style={{ width: 22, flexDirection: 'row', justifyContent: 'space-between' }}>
-      {pieces.map((i) => (
-        <View key={i} style={{ width: kind === 'gap' ? 8 : LINE, height: kind === 'gap' ? LINE - 1 : LINE, borderRadius: LINE / 2, backgroundColor: colors.marinho }} />
+    <View style={estilos.mini} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
+      <Azulejos tiles={desenho.tiles} tileSize={desenho.tileSize} />
+      {desenho.pts.slice(1).map((p, i) => (
+        <Stroke key={`l${i}`} a={desenho.pts[i]!} b={p} width={2} color={linha} />
+      ))}
+      {desenho.pts.map((p, i) => (
+        <View key={`p${i}`} style={[estilos.miniPonto, { left: p.x - 5, top: p.y - 5 }]} />
       ))}
     </View>
   )
 }
 
-function LegendItem({ sample, label }: { sample: ReactNode; label: string }) {
-  return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
-      <View style={{ width: 22, alignItems: 'center' }}>{sample}</View>
-      <Text style={type.secundario}>{label}</Text>
-    </View>
-  )
-}
-
-function Legend({ data, hasHomeLines }: { data: KmDay; hasHomeLines: boolean }) {
-  const lunch = data.lunch?.latitude != null && data.lunch.longitude != null
-  return (
-    <View style={{ gap: space.xs }}>
-      <LegendItem sample={<LineSample kind="run" />} label="Caminho registrado pelo GPS" />
-      <LegendItem sample={<LineSample kind="gap" />} label="Sem GPS: rota estimada" />
-      {hasHomeLines ? <LegendItem sample={<LineSample kind="home" />} label="Ida e volta de casa (km pela rota)" /> : null}
-      {lunch ? (
-        <LegendItem
-          sample={
-            <View style={{ width: 16, height: 16, borderRadius: 8, borderWidth: borders.fina, borderColor: colors.marinho, alignItems: 'center', justifyContent: 'center' }}>
-              <Text allowFontScaling={false} style={{ fontFamily: fonts.bold, fontSize: 9, lineHeight: 11, color: colors.marinho }}>
-                A
-              </Text>
-            </View>
-          }
-          label="Onde o almoço começou"
-        />
-      ) : null}
-      <Text style={type.secundario}>Número no pino = ordem no roteiro. Toque num trecho no mapa ou na lista para destacar.</Text>
-    </View>
-  )
-}
+const estilos = StyleSheet.create({
+  mapa: { overflow: 'hidden', backgroundColor: colors.neutroSuave },
+  preenche: { flex: 1 },
+  pino: {
+    position: 'absolute',
+    width: sizes.pinoMapa,
+    height: sizes.pinoMapa,
+    borderRadius: sizes.pinoMapa / 2,
+    borderWidth: 2,
+    borderColor: colors.branco,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pinoNumero: { fontFamily: fonts.bold, fontSize: 12, lineHeight: 15, color: colors.branco },
+  falha: { position: 'absolute', width: FALHA, height: FALHA, borderRadius: FALHA / 2, borderWidth: 2, backgroundColor: colors.branco },
+  verDia: {
+    position: 'absolute',
+    top: space.md,
+    left: space.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs + 2,
+    minHeight: 40,
+    paddingHorizontal: space.md,
+    borderRadius: 20,
+    backgroundColor: colors.superficie,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
+  },
+  osm: { position: 'absolute', right: 0, bottom: 0, backgroundColor: 'rgba(255, 255, 255, 0.85)', paddingHorizontal: space.xs, borderTopLeftRadius: radius.sm },
+  osmTexto: { fontFamily: fonts.regular, fontSize: 10, lineHeight: 14, color: colors.textoSecundario },
+  legenda: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: space.lg,
+    rowGap: space.xs,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm + space.xs / 2,
+    backgroundColor: colors.superficie,
+    borderBottomWidth: borders.fina,
+    borderBottomColor: colors.divisoria,
+  },
+  legendaItem: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  amostraLinha: { width: 22, height: LINE, borderRadius: LINE / 2, backgroundColor: colors.km.gps },
+  amostraPino: { width: 12, height: 12, borderRadius: 6, backgroundColor: colors.marinho },
+  mini: { width: sizes.miniMapa, height: sizes.miniMapa, borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.neutroSuave },
+  miniPonto: { position: 'absolute', width: 10, height: 10, borderRadius: 5, borderWidth: 2, borderColor: colors.branco, backgroundColor: colors.marinho },
+})

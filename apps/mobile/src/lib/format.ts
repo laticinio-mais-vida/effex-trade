@@ -120,11 +120,59 @@ export function formatDateTime(iso: string | null | undefined) {
   return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${formatTime(iso)}`
 }
 
+/** Dia e mês de um instante: "10/12" */
+export function formatDiaMes(iso: string | null | undefined) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+/** Dia, mês e hora de um instante: "12/12 às 08:15" */
+export function formatDiaHora(iso: string | null | undefined) {
+  if (!iso) return ''
+  return `${formatDiaMes(iso)} às ${formatTime(iso)}`
+}
+
 const WEEKDAYS = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado']
 
 export function formatLongDate(date: string) {
   const d = new Date(`${date}T12:00:00`)
   return `${WEEKDAYS[d.getDay()]}, ${formatDate(date)}`
+}
+
+const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez']
+const maiuscula = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+/** "14 dez 2026" (sem o ano: "14 dez") */
+export function formatDataCurta(date: string, comAno = true) {
+  const [y, m, d] = date.slice(0, 10).split('-')
+  return `${Number(d)} ${MESES[Number(m) - 1]}${comAno ? ` ${y}` : ''}`
+}
+
+/** "Segunda-feira, 14 dez 2026": a data dos topos do supervisor (desenho do Codex). */
+export function formatDiaExtenso(date: string) {
+  const d = new Date(`${date}T12:00:00`)
+  return `${maiuscula(WEEKDAYS[d.getDay()]!)}, ${formatDataCurta(date)}`
+}
+
+/** Período: "9 a 15 dez 2026", "28 nov a 4 dez 2026", "28 dez 2025 a 3 jan 2026"; um dia só: "15 dez 2026". */
+export function formatPeriodo(from: string, to: string) {
+  if (from === to) return formatDataCurta(from)
+  const mesmoAno = from.slice(0, 4) === to.slice(0, 4)
+  const mesmoMes = mesmoAno && from.slice(5, 7) === to.slice(5, 7)
+  const inicio = mesmoMes ? String(Number(from.slice(8, 10))) : formatDataCurta(from, !mesmoAno)
+  return `${inicio} a ${formatDataCurta(to)}`
+}
+
+/** Mês curto em maiúsculas para o selo da data ("DEZ"). */
+export const mesCurto = (date: string) => MESES[Number(date.slice(5, 7)) - 1]!.toUpperCase()
+
+/** Dia relativo a hoje, por extenso e curto: "Hoje", "Ontem" ou o dia da semana ("Segunda", "Sábado"). */
+export function diaDaSemana(date: string, today: string) {
+  if (date === today) return 'Hoje'
+  if (date === addDays(today, -1)) return 'Ontem'
+  const d = new Date(`${date}T12:00:00`)
+  return maiuscula(WEEKDAYS[d.getDay()]!.replace('-feira', ''))
 }
 
 /** AAAA-MM-DD somado de alguns dias. */
