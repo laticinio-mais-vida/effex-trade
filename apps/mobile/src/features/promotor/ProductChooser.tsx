@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { ActivityIndicator, FlatList, Modal, Pressable, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Banner, Button, Muted, styles, TextAction } from '@/components/ui'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { papi } from '@/lib/offline/promotor'
 import { colors, space } from '@/lib/theme'
 import type { ProductOption } from '@/lib/types'
 
@@ -49,7 +50,7 @@ export function ProductChooser({
     if (!visible) return
     let cancelled = false
     setLoading(true)
-    api<ProductOption[]>(`/promotor/products${debounced ? `?search=${encodeURIComponent(debounced)}` : ''}`)
+    papi<ProductOption[]>(`/promotor/products${debounced ? `?search=${encodeURIComponent(debounced)}` : ''}`)
       .then((list) => {
         if (!cancelled) {
           setItems(list)

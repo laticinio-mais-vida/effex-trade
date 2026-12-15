@@ -1,10 +1,12 @@
 import { prisma, Prisma, type PhotoType, type Visit, type VisitModule } from '../db'
 import { nameKey } from '../lib/cities'
-import { fromDbDate, hourIn, minutesBetween, toDbDate, todayIn } from '../lib/dates'
+import { fromDbDate, hourIn, minutesBetween, toDbDate } from '../lib/dates'
 import { badRequest, conflict, forbidden, HttpError, notFound, ruleViolation } from '../lib/errors'
 import { distanceMeters, formatDistance } from '../lib/geo'
+import { isOfflineOp, opNow, opToday } from '../lib/moment'
 import type { UploadedImage } from '../lib/multipart'
 import type { LocationInput } from '../lib/validate'
+import { dropFalseLunchAlert } from './alerts'
 import { assertClientInArea, clientPoint } from './clients'
 import { requestGeofenceRelease } from './permissions'
 import { discardJustification } from './justification-reviews'
@@ -14,7 +16,7 @@ import { stampPhoto } from './photo-stamp'
 import { getSettings, routeOrderEnforced, type Settings } from './settings'
 import { removeUpload, saveUpload } from './storage'
 import { loadTaskContext, tasksOfVisit, type TaskContext } from './tasks'
-import { ensureWorkDay } from './workdays'
+import { ensureWorkDay, resetGpsKm } from './workdays'
 
 const visitInclude = {
   client: true,
@@ -38,8 +40,51 @@ async function loadOwnVisit(promotorId: string, visitId: string) {
   return visit
 }
 
+/**
+ * Ação feita sem internet e reenviada depois (lib/moment.ts): o app já conferiu as regras com o roteiro que tinha
+ * baixado, e o servidor grava o que foi feito em campo. `strict()` é falso nela: as conferências de regra (ordem do
+ * roteiro, sequência de fotos, tempo mínimo, cerca no check-out, mix) só valem para a ação feita na hora, com internet.
+ * Valem sempre: de quem é a visita, o status dela, o roteiro encerrado e o GPS falso.
+ */
+const strict = () => !isOfflineOp()
+
+/**
+ * O promotor atendeu offline um cliente que saiu do roteiro do dia enquanto ele estava sem internet (roteiro alterado
+ * no painel): a visita volta como cliente extra, com o mesmo id, e o atendimento dele é gravado.
+ */
+async function restoreVisit(promotorId: string, visitId: string, clientId: string) {
+  if (await prisma.visit.findUnique({ where: { id: visitId }, select: { id: true } })) return
+  if (!(await prisma.client.findUnique({ where: { id: clientId }, select: { id: true } }))) return
+  const date = opToday()
+  const workDay = await ensureWorkDay(promotorId, date)
+  const last = await prisma.visit.aggregate({ where: { workDayId: workDay.id }, _max: { position: true } })
+  await prisma.visit.create({
+    data: { id: visitId, workDayId: workDay.id, promotorId, clientId, date: toDbDate(date), position: (last._max.position ?? 0) + 1, origin: 'EXTRA' },
+  })
+}
+
+/**
+ * Depois de uma ação offline que mexe nos horários do dia: o km percorrido (GPS) calculado antes de ela chegar é
+ * apagado, para ser calculado de novo com o dia completo, e o alerta de almoço longo que ela desmentiu (o promotor já
+ * tinha voltado) sai da lista do supervisor.
+ */
+async function afterOfflineOp(tx: Tx | typeof prisma, workDayId: string) {
+  if (!isOfflineOp()) return
+  await resetGpsKm(tx, [workDayId])
+  await dropFalseLunchAlert(tx, workDayId)
+}
+
+/** Dos produtos informados, os que existem no cadastro (na ação offline, produto que sumiu não derruba o registro). */
+async function knownProducts(productIds: string[]) {
+  const unique = [...new Set(productIds)]
+  if (unique.length === 0) return []
+  const found = await prisma.product.findMany({ where: { id: { in: unique } }, select: { id: true } })
+  const known = new Set(found.map((p) => p.id))
+  return unique.filter((id) => known.has(id))
+}
+
 function assertToday(date: Date) {
-  if (fromDbDate(date) !== todayIn()) throw conflict('Esta visita não é do dia de hoje.', 'FORA_DO_DIA')
+  if (fromDbDate(date) !== opToday()) throw conflict('Esta visita não é do dia de hoje.', 'FORA_DO_DIA')
 }
 
 /** Cerca liberada pelo supervisor: só neste cliente ou no dia inteiro do promotor. */
@@ -227,7 +272,7 @@ export async function getVisitDetail(promotorId: string, visitId: string) {
 }
 
 export async function getDayForPromotor(promotorId: string, date: string) {
-  const today = todayIn()
+  const today = opToday()
   if (date > today) throw badRequest('O roteiro só pode ser aberto para hoje ou dias anteriores.')
   const settings = await getSettings(promotorId)
   const workDay =
@@ -334,7 +379,7 @@ type DayJustification = { visitId: string; reasonId: string; text?: string }
  */
 export async function endDay(promotorId: string, input: { location: LocationInput | null; justifications: DayJustification[] }) {
   const settings = await getSettings(promotorId)
-  const workDay = await ensureWorkDay(promotorId, todayIn())
+  const workDay = await ensureWorkDay(promotorId, opToday())
   if (isClosed(workDay)) throw conflict('O roteiro de hoje já foi encerrado.', 'ROTEIRO_ENCERRADO')
   const visits = await prisma.visit.findMany({ where: { workDayId: workDay.id, status: { in: ['PENDENTE', 'EM_ATENDIMENTO'] } }, include: { client: true } })
   if (visits.some((v) => v.status === 'EM_ATENDIMENTO')) {
@@ -342,12 +387,15 @@ export async function endDay(promotorId: string, input: { location: LocationInpu
   }
 
   const pending = visits.filter((v) => v.status === 'PENDENTE')
-  const byVisit = new Map(input.justifications.map((j) => [j.visitId, j]))
-  if (input.justifications.some((j) => !pending.some((v) => v.id === j.visitId))) {
+  // Encerramento feito offline: vale o que o promotor justificou com o roteiro que tinha no celular. Cliente que saiu do
+  // roteiro nesse meio tempo fica de fora; o que entrou e ficou pendente cai na trava da justificativa do dia seguinte
+  const justifications = strict() ? input.justifications : input.justifications.filter((j) => pending.some((v) => v.id === j.visitId))
+  const byVisit = new Map(justifications.map((j) => [j.visitId, j]))
+  if (justifications.some((j) => !pending.some((v) => v.id === j.visitId))) {
     throw conflict('Uma das visitas justificadas não está mais pendente. Atualize o roteiro.', 'ROTEIRO_MUDOU')
   }
   const missing = pending.filter((v) => !byVisit.has(v.id))
-  if (settings.requireCompleteRouteToEnd && missing.length > 0) {
+  if (strict() && settings.requireCompleteRouteToEnd && missing.length > 0) {
     throw ruleViolation(
       `O roteiro ainda tem ${missing.length} ${missing.length === 1 ? 'cliente sem atendimento' : 'clientes sem atendimento'}. Para encerrar agora, justifique cada um.`,
       'ROTEIRO_INCOMPLETO',
@@ -355,33 +403,35 @@ export async function endDay(promotorId: string, input: { location: LocationInpu
     )
   }
 
-  const reasons = await prisma.justificationReason.findMany({ where: { id: { in: input.justifications.map((j) => j.reasonId) }, active: true } })
-  for (const j of input.justifications) {
+  const reasons = await prisma.justificationReason.findMany({
+    where: { id: { in: justifications.map((j) => j.reasonId) }, ...(strict() ? { active: true } : {}) },
+  })
+  for (const j of justifications) {
     if (!reasons.some((r) => r.id === j.reasonId)) throw badRequest('Motivo de justificativa inválido.')
-    if ((j.text?.trim().length ?? 0) < settings.justificationMinLength) {
+    if (strict() && (j.text?.trim().length ?? 0) < settings.justificationMinLength) {
       const client = pending.find((v) => v.id === j.visitId)?.client.name
       throw ruleViolation(`Descreva a justificativa de ${client} com pelo menos ${settings.justificationMinLength} caracteres.`, 'JUSTIFICATIVA_CURTA', { visitId: j.visitId })
     }
   }
 
-  const now = new Date()
+  const now = opNow()
   // Ponto de fim = última atividade em campo, calculada antes das justificativas feitas no encerramento
   const lastActivity = await lastActivityAt(prisma, workDay.id)
   return prisma.$transaction(async (tx) => {
-    for (const j of input.justifications) {
+    for (const j of justifications) {
       await tx.visit.update({
         where: { id: j.visitId },
         data: {
           status: 'JUSTIFICADA',
           justificationReasonId: j.reasonId,
-          justificationText: j.text!.trim(),
+          justificationText: (j.text ?? '').trim(),
           justifiedAt: now,
           justifyLat: input.location?.latitude,
           justifyLng: input.location?.longitude,
         },
       })
     }
-    return tx.workDay.update({
+    const closed = await tx.workDay.update({
       where: { id: workDay.id },
       data: {
         endedAt: lastActivity ?? now,
@@ -391,35 +441,45 @@ export async function endDay(promotorId: string, input: { location: LocationInpu
         ...(onLunch(workDay) ? { lunchEndedAt: now } : {}),
       },
     })
+    await afterOfflineOp(tx, workDay.id)
+    return closed
   })
 }
 
 /** Abre o almoço. Só depois do primeiro atendimento, uma vez por dia e sem atendimento aberto. */
 export async function startLunch(promotorId: string, loc: LocationInput | null) {
   const settings = await getSettings(promotorId)
-  if (!settings.lunchBreakEnabled) throw forbidden('O bloqueio de almoço está desativado nas regras.', 'ALMOCO_DESATIVADO')
-  const workDay = await ensureWorkDay(promotorId, todayIn())
+  if (strict() && !settings.lunchBreakEnabled) throw forbidden('O bloqueio de almoço está desativado nas regras.', 'ALMOCO_DESATIVADO')
+  const workDay = await ensureWorkDay(promotorId, opToday())
   if (isClosed(workDay)) throw conflict('O roteiro de hoje já foi encerrado.', 'ROTEIRO_ENCERRADO')
   if (!workDay.startedAt) throw conflict('O almoço só pode ser aberto depois do primeiro atendimento do dia.', 'ROTEIRO_NAO_INICIADO')
   if (workDay.lunchStartedAt) throw conflict('O almoço de hoje já foi registrado.', 'ALMOCO_JA_FEITO')
   const open = await prisma.visit.findFirst({ where: { workDayId: workDay.id, status: 'EM_ATENDIMENTO' }, include: { client: true } })
   if (open) throw conflict(`Encerre o atendimento em ${open.client.name} antes de sair para o almoço.`, 'ATENDIMENTO_EM_ANDAMENTO', { visitId: open.id })
-  return prisma.workDay.update({
+  const updated = await prisma.workDay.update({
     where: { id: workDay.id },
-    data: { lunchStartedAt: new Date(), lunchLat: loc?.latitude, lunchLng: loc?.longitude },
+    data: { lunchStartedAt: opNow(), lunchLat: loc?.latitude, lunchLng: loc?.longitude },
   })
+  await afterOfflineOp(prisma, workDay.id)
+  return updated
 }
 
 /**
  * Almoço automático: depois do horário das regras (padrão 12h), o check-out de quem ainda não abriu o almoço abre o
  * almoço no horário do check-out. Só com cliente pendente no roteiro, porque a volta do almoço é a abertura do próximo.
- * Devolve o início do almoço, ou null se não abriu.
+ * Devolve o início do almoço, ou null se não abriu. No check-out feito offline vale o que o app decidiu e mostrou ao
+ * promotor na hora (`appDecision`), com o roteiro que ele tinha no celular.
  */
-async function autoStartLunch(tx: Tx, settings: Settings, visit: Visit & { workDay: LunchState }, at: Date, loc: LocationInput | null) {
-  if (!settings.lunchBreakEnabled || settings.autoLunchHour === 0 || visit.workDay.lunchStartedAt) return null
-  if (fromDbDate(visit.date) !== todayIn() || hourIn(undefined, at) < settings.autoLunchHour) return null
-  const pending = await tx.visit.count({ where: { workDayId: visit.workDayId, status: 'PENDENTE' } })
-  if (pending === 0) return null
+async function autoStartLunch(tx: Tx, settings: Settings, visit: Visit & { workDay: LunchState }, at: Date, loc: LocationInput | null, appDecision?: boolean) {
+  if (visit.workDay.lunchStartedAt) return null
+  if (isOfflineOp() && appDecision !== undefined) {
+    if (!appDecision) return null
+  } else {
+    if (!settings.lunchBreakEnabled || settings.autoLunchHour === 0) return null
+    if (fromDbDate(visit.date) !== opToday() || hourIn(undefined, at) < settings.autoLunchHour) return null
+    const pending = await tx.visit.count({ where: { workDayId: visit.workDayId, status: 'PENDENTE' } })
+    if (pending === 0) return null
+  }
   const { count } = await tx.workDay.updateMany({
     where: { id: visit.workDayId, lunchStartedAt: null, closedAt: null, endedAt: null },
     data: { lunchStartedAt: at, lunchLat: loc?.latitude, lunchLng: loc?.longitude },
@@ -434,7 +494,7 @@ async function closeForgottenWorkDays(tx: Tx, promotorId: string, today: string)
     const last = await lastActivityAt(tx, wd.id)
     await tx.workDay.update({
       where: { id: wd.id },
-      data: { endedAt: last ?? wd.startedAt, closedAt: new Date(), ...(onLunch(wd) ? { lunchEndedAt: last ?? wd.lunchStartedAt } : {}) },
+      data: { endedAt: last ?? wd.startedAt, closedAt: opNow(), ...(onLunch(wd) ? { lunchEndedAt: last ?? wd.lunchStartedAt } : {}) },
     })
   }
 }
@@ -446,7 +506,7 @@ async function closeForgottenWorkDays(tx: Tx, promotorId: string, today: string)
  */
 async function autoCloseVisit(tx: Tx, visit: Visit) {
   const session = await tx.visitSession.findFirst({ where: { visitId: visit.id, checkoutAt: null }, orderBy: { checkinAt: 'desc' } })
-  const checkin = session?.checkinAt ?? visit.checkinAt ?? new Date()
+  const checkin = session?.checkinAt ?? visit.checkinAt ?? opNow()
   // Última foto desta abertura (numa reabertura, as fotos das aberturas anteriores não contam)
   const last = await tx.photo.findFirst({ where: { visitId: visit.id, createdAt: { gte: checkin } }, orderBy: { takenAt: 'desc' } })
   let checkoutAt = checkin
@@ -485,7 +545,7 @@ async function reopenDay(tx: Tx, workDay: { id: string; endedAt: Date | null; cl
   })
   if (count === 0) return
   await tx.workDayReopen.create({
-    data: { workDayId: workDay.id, endedAt: workDay.endedAt, closedAt: workDay.closedAt ?? workDay.endedAt ?? new Date(), visitId },
+    data: { workDayId: workDay.id, endedAt: workDay.endedAt, closedAt: workDay.closedAt ?? workDay.endedAt ?? opNow(), visitId },
   })
 }
 
@@ -493,15 +553,23 @@ async function reopenDay(tx: Tx, workDay: { id: string; endedAt: Date | null; cl
  * Inclui um cliente extra no dia. Com o roteiro já encerrado, reabre o roteiro (o promotor volta às atividades); se o
  * cliente já estiver no dia (atendido ou pendente), reabre e devolve a visita dele, para ele ir até lá.
  */
-export async function addExtraVisit(promotorId: string, clientId: string) {
+export async function addExtraVisit(promotorId: string, clientId: string, id?: string) {
   const settings = await getSettings(promotorId)
-  if (!settings.allowExtraVisits) throw forbidden('A inclusão de clientes extras está desativada nas regras.', 'EXTRA_DESATIVADO')
+  // Cliente extra incluído offline: o id da visita vem do app. Reenviado, devolve a visita que já foi criada
+  if (id) {
+    const same = await prisma.visit.findUnique({ where: { id }, include: visitInclude })
+    if (same) {
+      if (same.promotorId !== promotorId) throw conflict('Este identificador de visita já está em uso.')
+      return { ...serializeFull(same, settings, await visitTaskContext(promotorId, same)), reopened: false }
+    }
+  }
+  if (strict() && !settings.allowExtraVisits) throw forbidden('A inclusão de clientes extras está desativada nas regras.', 'EXTRA_DESATIVADO')
   const client = await prisma.client.findUnique({ where: { id: clientId } })
-  if (!client || !client.active) throw notFound('Cliente')
-  await assertClientInArea({ id: promotorId, role: 'PROMOTOR' }, client, 'você')
+  if (!client || (strict() && !client.active)) throw notFound('Cliente')
+  if (strict()) await assertClientInArea({ id: promotorId, role: 'PROMOTOR' }, client, 'você')
   clientPoint(client)
 
-  const date = todayIn()
+  const date = opToday()
   const workDay = await ensureWorkDay(promotorId, date)
   const closed = isClosed(workDay)
   const existing = await prisma.visit.findFirst({ where: { workDayId: workDay.id, clientId, status: { in: ['PENDENTE', 'EM_ATENDIMENTO', 'CONCLUIDA'] } } })
@@ -533,12 +601,12 @@ export async function addExtraVisit(promotorId: string, clientId: string) {
     return { ...serializeFull(visit, settings, await visitTaskContext(promotorId, visit)), reopened: closed }
   }
   const extras = await prisma.visit.count({ where: { workDayId: workDay.id, origin: 'EXTRA', status: { not: 'CANCELADA' } } })
-  if (extras >= settings.maxExtraVisitsPerDay) throw ruleViolation(`Limite de ${settings.maxExtraVisitsPerDay} clientes extras por dia atingido.`, 'LIMITE_EXTRAS')
+  if (strict() && extras >= settings.maxExtraVisitsPerDay) throw ruleViolation(`Limite de ${settings.maxExtraVisitsPerDay} clientes extras por dia atingido.`, 'LIMITE_EXTRAS')
 
   const last = await prisma.visit.aggregate({ where: { workDayId: workDay.id }, _max: { position: true } })
   const visit = await prisma.$transaction(async (tx) => {
     const created = await tx.visit.create({
-      data: { workDayId: workDay.id, promotorId, clientId, date: toDbDate(date), position: (last._max.position ?? 0) + 1, origin: 'EXTRA' },
+      data: { ...(id ? { id } : {}), workDayId: workDay.id, promotorId, clientId, date: toDbDate(date), position: (last._max.position ?? 0) + 1, origin: 'EXTRA' },
       include: visitInclude,
     })
     if (closed) await reopenDay(tx, workDay, created.id)
@@ -558,15 +626,15 @@ export async function removeExtraVisit(promotorId: string, visitId: string) {
 // Abertura e encerramento do atendimento
 // ---------------------------------------------------------------------------
 
-type Facade = (UploadedImage & { takenAt?: Date }) | null
+type Facade = (UploadedImage & { takenAt?: Date; /** Id gerado pelo app */ id?: string }) | null
 
 /**
  * Abre o atendimento (check-in). Exige a ordem do roteiro e a foto da fachada. Fora da cerca eletrônica (sem liberação)
  * o atendimento abre, o pedido de liberação vai sozinho ao supervisor e o check-out fica travado até ele liberar.
  * O roteiro do dia começa no primeiro check-in. Atendimento esquecido aberto é encerrado sozinho.
  */
-export function checkin(promotorId: string, visitId: string, loc: LocationInput, facade: Facade) {
-  return openVisit(promotorId, visitId, loc, facade, 'checkin')
+export function checkin(promotorId: string, visitId: string, loc: LocationInput, facade: Facade, clientId?: string) {
+  return openVisit(promotorId, visitId, loc, facade, 'checkin', clientId)
 }
 
 /**
@@ -577,10 +645,17 @@ export function reopenVisit(promotorId: string, visitId: string, loc: LocationIn
   return openVisit(promotorId, visitId, loc, facade, 'reopen')
 }
 
-async function openVisit(promotorId: string, visitId: string, loc: LocationInput, facade: Facade, mode: 'checkin' | 'reopen') {
+async function openVisit(promotorId: string, visitId: string, loc: LocationInput, facade: Facade, mode: 'checkin' | 'reopen', clientId?: string) {
   const settings = await getSettings(promotorId)
-  const visit = await loadOwnVisit(promotorId, visitId)
+  if (isOfflineOp() && mode === 'checkin' && clientId) await restoreVisit(promotorId, visitId, clientId)
+  let visit = await loadOwnVisit(promotorId, visitId)
   assertToday(visit.date)
+  // Atendido offline e justificado por outra pessoa antes de o envio chegar (o administrador justifica pelo promotor os
+  // clientes de dias anteriores): vale o atendimento. A justificativa sai da visita e fica só no registro interno
+  if (isOfflineOp() && mode === 'checkin' && visit.status === 'JUSTIFICADA' && visit.justifiedById) {
+    await prisma.$transaction((tx) => discardJustification(tx, visitId))
+    visit = await loadOwnVisit(promotorId, visitId)
+  }
   const expected = mode === 'checkin' ? 'PENDENTE' : 'CONCLUIDA'
   if (visit.status !== expected) {
     throw conflict(mode === 'checkin' ? 'Esta visita não está pendente.' : 'Só é possível reabrir um atendimento concluído hoje.', 'STATUS_INVALIDO')
@@ -590,7 +665,7 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
   if (loc.mocked && settings.blockMockedLocation) {
     throw ruleViolation('Localização simulada detectada. Desative apps de GPS falso para continuar.', 'GPS_SIMULADO')
   }
-  if (settings.maxLocationAccuracyMeters > 0 && loc.accuracy != null && loc.accuracy > settings.maxLocationAccuracyMeters) {
+  if (strict() && settings.maxLocationAccuracyMeters > 0 && loc.accuracy != null && loc.accuracy > settings.maxLocationAccuracyMeters) {
     throw ruleViolation(`Sinal de GPS impreciso (${Math.round(loc.accuracy)} m). Vá para um local aberto e tente de novo.`, 'GPS_IMPRECISO', {
       accuracy: Math.round(loc.accuracy),
       max: settings.maxLocationAccuracyMeters,
@@ -598,11 +673,11 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
   }
 
   const open = await prisma.visit.findMany({ where: { promotorId, status: 'EM_ATENDIMENTO', id: { not: visit.id } }, include: { client: true } })
-  if (open.length > 0 && !settings.autoCloseForgottenVisit) {
+  if (strict() && open.length > 0 && !settings.autoCloseForgottenVisit) {
     throw conflict(`Finalize o atendimento em ${open[0]!.client.name} antes de iniciar outro.`, 'ATENDIMENTO_EM_ANDAMENTO', { visitId: open[0]!.id })
   }
 
-  if (mode === 'checkin' && routeOrderEnforced(settings, fromDbDate(visit.date)) && !visit.workDay.routeOrderWaived && inRouteOrder(visit)) {
+  if (strict() && mode === 'checkin' && routeOrderEnforced(settings, fromDbDate(visit.date)) && !visit.workDay.routeOrderWaived && inRouteOrder(visit)) {
     const next = await prisma.visit.findFirst({
       where: { workDayId: visit.workDayId, status: 'PENDENTE', origin: { notIn: [...OUTSIDE_ORDER] }, routeOrderWaived: false },
       orderBy: { position: 'asc' },
@@ -626,11 +701,11 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
   // fica travado até ele liberar
   const outsideGeofence = outside && !waived && !visit.client.geofenceExempt
 
-  if (settings.requireFacadePhotoOnCheckin && !visit.photosWaived && !facade) {
+  if (strict() && settings.requireFacadePhotoOnCheckin && !visit.photosWaived && !facade) {
     throw ruleViolation(`Tire a foto da fachada da loja para ${mode === 'checkin' ? 'abrir' : 'reabrir'} o atendimento.`, 'FOTO_FACHADA')
   }
 
-  const now = new Date()
+  const now = opNow()
   const facadeTakenAt = facade?.takenAt && facade.takenAt <= now ? facade.takenAt : now
   const facadePath = facade
     ? await saveUpload(await stampPhoto(facade.buffer, await stampInfo(promotorId, visit.client, 'FACHADA', facadeTakenAt)), facade.extension)
@@ -663,7 +738,9 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
               },
       })
       if (count === 0) throw conflict('O atendimento mudou enquanto você abria. Atualize a tela.', 'STATUS_INVALIDO')
-      const geofenceRequest = outsideGeofence ? await requestGeofenceRelease(tx, visit, loc, distance) : null
+      // Offline o app só abre o atendimento dentro da cerca. Se aqui deu fora (a localização do cliente mudou no painel
+      // até o envio chegar), a visita fica marcada como fora da cerca, sem pedido: o check-out dela já foi feito
+      const geofenceRequest = outsideGeofence && strict() ? await requestGeofenceRelease(tx, visit, loc, distance) : null
       await tx.visitSession.create({
         data: {
           visitId: visit.id,
@@ -680,14 +757,16 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
         const checkoutAt = await autoCloseVisit(tx, o)
         autoClosed.push({ visitId: o.id, clientName: o.client.name, checkoutAt })
       }
-      await closeForgottenWorkDays(tx, promotorId, todayIn())
+      await closeForgottenWorkDays(tx, promotorId, opToday())
       // O roteiro (ponto de início) só começa na abertura do primeiro atendimento
       await tx.workDay.updateMany({ where: { id: visit.workDayId, startedAt: null }, data: { startedAt: now, startLat: loc.latitude, startLng: loc.longitude } })
       // A abertura do próximo cliente é a volta do almoço
       const lunch = await tx.workDay.updateMany({ where: { id: visit.workDayId, lunchStartedAt: { not: null }, lunchEndedAt: null }, data: { lunchEndedAt: now } })
+      await afterOfflineOp(tx, visit.workDayId)
       if (facadePath) {
         await tx.photo.create({
           data: {
+            ...(facade?.id ? { id: facade.id } : {}),
             visitId: visit.id,
             type: 'FACHADA',
             path: facadePath,
@@ -720,7 +799,7 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
 }
 
 /** A localização só é obrigatória quando a regra exige cerca no check-out (GPS falhando não trava o promotor). */
-export async function checkout(promotorId: string, visitId: string, loc: LocationInput | null, notes?: string) {
+export async function checkout(promotorId: string, visitId: string, loc: LocationInput | null, notes?: string, lunchStarted?: boolean) {
   const settings = await getSettings(promotorId)
   const visit = await loadOwnVisit(promotorId, visitId)
   if (visit.status !== 'EM_ATENDIMENTO' || !visit.checkinAt) throw conflict('Não há atendimento em andamento nesta visita.', 'STATUS_INVALIDO')
@@ -728,12 +807,12 @@ export async function checkout(promotorId: string, visitId: string, loc: Locatio
   assertNotOnLunch(visit.workDay)
   const full = await prisma.visit.findUniqueOrThrow({ where: { id: visitId }, include: visitInclude })
   const progress = visitProgress(full, settings)
-  if (progress.missing.length > 0) {
+  if (strict() && progress.missing.length > 0) {
     throw ruleViolation(`Antes do check-out, ${progress.missing.map((m) => stepMessages[m]).join(', ')}.`, 'SEQUENCIA_INCOMPLETA', { missing: progress.missing })
   }
   const taskCtx = await visitTaskContext(promotorId, visit)
   const pendingTasks = pendingRequiredTasks(full, taskCtx)
-  if (pendingTasks.length > 0) {
+  if (strict() && pendingTasks.length > 0) {
     throw ruleViolation(
       `Conclua ${pendingTasks.length === 1 ? 'a atividade obrigatória' : 'as atividades obrigatórias'} antes do check-out: ${pendingTasks.map((t) => t.title).join('; ')}.`,
       'ATIVIDADE_PENDENTE',
@@ -741,11 +820,11 @@ export async function checkout(promotorId: string, visitId: string, loc: Locatio
     )
   }
 
-  const now = new Date()
+  const now = opNow()
   const session = full.sessions.find((x) => !x.checkoutAt)
   // Tempo mínimo vale para a abertura atual (numa reabertura, conta desde a reabertura)
   const minutes = minutesBetween(session?.checkinAt ?? visit.checkinAt, now)
-  if (settings.minVisitMinutes > 0 && minutes < settings.minVisitMinutes) {
+  if (strict() && settings.minVisitMinutes > 0 && minutes < settings.minVisitMinutes) {
     throw ruleViolation(`O tempo mínimo no cliente é de ${settings.minVisitMinutes} min (agora: ${Math.floor(minutes)} min).`, 'TEMPO_MINIMO', {
       minutes,
       min: settings.minVisitMinutes,
@@ -757,7 +836,7 @@ export async function checkout(promotorId: string, visitId: string, loc: Locatio
   const distance = loc ? distanceMeters(loc.latitude, loc.longitude, point.latitude, point.longitude) : null
   const geofenceOpen = geofenceWaivedFor(visit) || visit.client.geofenceExempt
   // Entrou fora da cerca: o check-out só sai com a cerca liberada pelo supervisor, mesmo que agora esteja na loja
-  if (visit.checkinOutsideGeofence && !geofenceOpen) {
+  if (strict() && visit.checkinOutsideGeofence && !geofenceOpen) {
     const pending = await prisma.permissionRequest.count({ where: { visitId: visit.id, type: 'CHECKIN_FORA_CERCA', status: 'PENDENTE' } })
     throw ruleViolation(
       pending > 0
@@ -767,7 +846,7 @@ export async function checkout(promotorId: string, visitId: string, loc: Locatio
       { requestPending: pending > 0 },
     )
   }
-  if (settings.requireGeofenceOnCheckout && !geofenceOpen) {
+  if (strict() && settings.requireGeofenceOnCheckout && !geofenceOpen) {
     if (distance == null) throw ruleViolation('Ative o GPS: o check-out precisa confirmar que você está no cliente.', 'LOCALIZACAO_OBRIGATORIA')
     if (distance > radius) {
       throw ruleViolation(`Você está a ${formatDistance(distance)} do cliente. O check-out precisa ser feito no local.`, 'FORA_DA_CERCA', {
@@ -785,7 +864,9 @@ export async function checkout(promotorId: string, visitId: string, loc: Locatio
       data: { status: 'CONCLUIDA', ...checkoutData, notes: notes ?? visit.notes },
       include: visitInclude,
     })
-    return { updated, lunchStartedAt: await autoStartLunch(tx, settings, visit, now, loc) }
+    const lunchStartedAt = await autoStartLunch(tx, settings, visit, now, loc, lunchStarted)
+    await afterOfflineOp(tx, visit.workDayId)
+    return { updated, lunchStartedAt }
   })
   return {
     ...serializeFull(result.updated, settings, taskCtx),
@@ -820,7 +901,7 @@ export async function updateClientLocation(promotorId: string, visitId: string, 
     )
   }
 
-  const now = new Date()
+  const now = opNow()
   const updated = await prisma.$transaction(async (tx) => {
     await tx.client.update({ where: { id: visit.clientId }, data: { latitude: loc.latitude, longitude: loc.longitude, locationSource: 'PAINEL' } })
     return tx.visit.update({
@@ -842,15 +923,15 @@ export async function justify(promotorId: string, visitId: string, input: { reas
   if (visit.status !== 'PENDENTE' && visit.status !== 'EM_ATENDIMENTO') throw conflict('Esta visita já foi finalizada.', 'STATUS_INVALIDO')
 
   const reason = await prisma.justificationReason.findUnique({ where: { id: input.reasonId } })
-  if (!reason || !reason.active) throw badRequest('Motivo de justificativa inválido.')
+  if (!reason || (strict() && !reason.active)) throw badRequest('Motivo de justificativa inválido.')
   const text = input.text?.trim() ?? ''
-  if (text.length < settings.justificationMinLength) {
+  if (strict() && text.length < settings.justificationMinLength) {
     throw ruleViolation(`Descreva a justificativa com pelo menos ${settings.justificationMinLength} caracteres.`, 'JUSTIFICATIVA_CURTA')
   }
 
   // Cliente fechado depois do almoço: a justificativa é a volta do almoço e precisa ser feita na cerca
   // deste cliente ou na do próximo cliente do roteiro
-  if (onLunch(visit.workDay)) {
+  if (strict() && onLunch(visit.workDay)) {
     if (input.latitude == null || input.longitude == null) {
       throw ruleViolation('Ative o GPS: a volta do almoço precisa confirmar que você está no cliente.', 'LOCALIZACAO_OBRIGATORIA')
     }
@@ -882,10 +963,11 @@ export async function justify(promotorId: string, visitId: string, input: { reas
     }
   }
 
-  const now = new Date()
+  const now = opNow()
   const updated = await prisma.$transaction(async (tx) => {
     // A justificativa durante o almoço encerra o almoço
     await tx.workDay.updateMany({ where: { id: visit.workDayId, lunchStartedAt: { not: null }, lunchEndedAt: null }, data: { lunchEndedAt: now } })
+    await afterOfflineOp(tx, visit.workDayId)
     return tx.visit.update({
       where: { id: visitId },
       data: {
@@ -910,11 +992,11 @@ export async function completeTask(promotorId: string, visitId: string, taskId: 
   const full = await prisma.visit.findUniqueOrThrow({ where: { id: visitId }, include: visitInclude })
   const task = tasksOfVisit(await visitTaskContext(promotorId, visit), full).find((t) => t.id === taskId)
   if (!task) throw notFound('Atividade extra')
-  if (task.requiresPhoto && !visit.photosWaived) throw ruleViolation('Esta atividade exige foto: conclua tirando a foto da atividade.', 'FOTO_OBRIGATORIA')
+  if (strict() && task.requiresPhoto && !visit.photosWaived) throw ruleViolation('Esta atividade exige foto: conclua tirando a foto da atividade.', 'FOTO_OBRIGATORIA')
   await prisma.taskCompletion.upsert({
     where: { taskId_visitId: { taskId, visitId } },
-    create: { taskId, visitId, notes: notes?.trim() || null },
-    update: { notes: notes?.trim() || null, completedAt: new Date() },
+    create: { taskId, visitId, notes: notes?.trim() || null, completedAt: opNow() },
+    update: { notes: notes?.trim() || null, completedAt: opNow() },
   })
   return getVisitDetail(promotorId, visitId)
 }
@@ -925,7 +1007,7 @@ export async function confirmStockCount(promotorId: string, visitId: string) {
   assertInProgress(visit)
   assertNotOnLunch(visit.workDay)
   if (!visit.modules.includes('ESTOQUE')) throw ruleViolation('Este atendimento não tem a etapa de contagem de estoque.', 'ETAPA_INEXISTENTE')
-  if (!visit.stockConfirmedAt) await prisma.visit.update({ where: { id: visitId }, data: { stockConfirmedAt: new Date() } })
+  if (!visit.stockConfirmedAt) await prisma.visit.update({ where: { id: visitId }, data: { stockConfirmedAt: opNow() } })
   return getVisitDetail(promotorId, visitId)
 }
 
@@ -952,10 +1034,20 @@ export async function addPhoto(
     longitude?: number
     takenAt?: Date
     productIds?: string[]
+    /** Id gerado pelo app (foto tirada offline) */
+    id?: string
   },
 ) {
   const settings = await getSettings(promotorId)
   const visit = await loadOwnVisit(promotorId, visitId)
+  // Foto com id do app reenviada: devolve a que já foi gravada
+  if (input.id) {
+    const same = await prisma.photo.findUnique({ where: { id: input.id }, include: { products: { include: { product: true } } } })
+    if (same) {
+      if (same.visitId !== visitId) throw conflict('Este identificador de foto já está em uso.')
+      return serializePhoto(same)
+    }
+  }
   assertInProgress(visit)
   assertNotOnLunch(visit.workDay)
   if (input.type === 'FACHADA') throw badRequest('A foto da fachada é tirada na abertura do atendimento.')
@@ -963,7 +1055,7 @@ export async function addPhoto(
   if (input.productIds?.length && input.type !== 'DEPOIS') throw badRequest('Produtos só são identificados nas fotos de depois.')
 
   const photos = await prisma.photo.findMany({ where: { visitId }, select: { type: true } })
-  const enforced = settings.enforceVisitSequence && !visit.photosWaived
+  const enforced = strict() && settings.enforceVisitSequence && !visit.photosWaived
   if (enforced && input.type === 'ANTES' && photos.some((p) => p.type === 'DEPOIS')) {
     throw ruleViolation('A foto de antes vem antes das fotos de depois. Siga a ordem do atendimento.', 'SEQUENCIA')
   }
@@ -973,24 +1065,28 @@ export async function addPhoto(
   if (enforced && input.type === 'DEPOIS' && !input.productIds?.length) {
     throw ruleViolation('Identifique os produtos que aparecem na foto de depois.', 'PRODUTOS_NAO_IDENTIFICADOS')
   }
-  const productIds = input.productIds?.length ? await assertProducts(input.productIds) : []
-  await assertProductsInMix(visit.clientId, productIds)
+  const productIds = !input.productIds?.length ? [] : strict() ? await assertProducts(input.productIds) : await knownProducts(input.productIds)
+  if (strict()) await assertProductsInMix(visit.clientId, productIds)
 
-  if (input.taskId) {
+  let taskId = input.taskId
+  if (taskId) {
     const full = await prisma.visit.findUniqueOrThrow({ where: { id: visitId }, include: visitInclude })
-    const task = tasksOfVisit(await visitTaskContext(promotorId, visit), full).find((t) => t.id === input.taskId)
-    if (!task) throw badRequest('Atividade extra não encontrada para este cliente.')
+    const task = tasksOfVisit(await visitTaskContext(promotorId, visit), full).find((t) => t.id === taskId)
+    if (!task && strict()) throw badRequest('Atividade extra não encontrada para este cliente.')
+    // Foto offline de uma atividade que foi apagada até o envio chegar: a foto entra, sem a atividade
+    if (!task && !(await prisma.task.findUnique({ where: { id: taskId }, select: { id: true } }))) taskId = undefined
   }
 
-  const now = new Date()
+  const now = opNow()
   const takenAt = input.takenAt && input.takenAt <= now ? input.takenAt : now
   const path = await saveUpload(await stampPhoto(file.buffer, await stampInfo(promotorId, visit.client, input.type, takenAt)), file.extension)
   const photo = await prisma.$transaction(async (tx) => {
     const created = await tx.photo.create({
       data: {
+        ...(input.id ? { id: input.id } : {}),
         visitId,
         type: input.type,
-        taskId: input.taskId,
+        taskId,
         path,
         takenAt,
         latitude: input.latitude,
@@ -1003,10 +1099,10 @@ export async function addPhoto(
     })
     if (input.type === 'DEPOIS') await resetRupture(tx, visitId)
     // A foto da atividade extra conclui a atividade
-    if (input.taskId) {
+    if (taskId) {
       await tx.taskCompletion.upsert({
-        where: { taskId_visitId: { taskId: input.taskId, visitId } },
-        create: { taskId: input.taskId, visitId, notes: input.notes },
+        where: { taskId_visitId: { taskId, visitId } },
+        create: { taskId, visitId, notes: input.notes, completedAt: now },
         update: {},
       })
     }
@@ -1025,16 +1121,18 @@ export async function setPhotoProducts(promotorId: string, photoId: string, prod
   assertInProgress(photo.visit)
   assertNotOnLunch(photo.visit.workDay)
   if (photo.type !== 'DEPOIS') throw badRequest('Produtos só são identificados nas fotos de depois.')
-  if (settings.enforceVisitSequence && !photo.visit.photosWaived && productIds.length === 0) {
+  if (strict() && settings.enforceVisitSequence && !photo.visit.photosWaived && productIds.length === 0) {
     throw ruleViolation('Marque ao menos um produto que aparece na foto.', 'PRODUTOS_NAO_IDENTIFICADOS')
   }
   // Só os produtos novos na foto são conferidos. Os já marcados continuam valendo mesmo que tenham saído do mix (a
   // sincronização com o ERP refaz o mix) ou sido desativados no meio do atendimento: o promotor não os vê mais na lista
   // para desmarcar, e a foto não pode ficar sem salvar por causa deles
-  const ids = [...new Set(productIds)]
+  const requested = [...new Set(productIds)]
   const marked = new Set(photo.products.map((p) => p.productId))
-  const added = await assertProducts(ids.filter((id) => !marked.has(id)))
-  await assertProductsInMix(photo.visit.clientId, added)
+  const fresh = requested.filter((id) => !marked.has(id))
+  const added = strict() ? await assertProducts(fresh) : await knownProducts(fresh)
+  if (strict()) await assertProductsInMix(photo.visit.clientId, added)
+  const ids = requested.filter((id) => marked.has(id) || added.includes(id))
   const updated = await prisma.$transaction(async (tx) => {
     await tx.photoProduct.deleteMany({ where: { photoId } })
     await tx.photoProduct.createMany({ data: ids.map((productId) => ({ photoId, productId })) })
@@ -1047,11 +1145,13 @@ export async function setPhotoProducts(promotorId: string, photoId: string, prod
 export async function deletePhoto(promotorId: string, photoId: string) {
   const settings = await getSettings(promotorId)
   const photo = await prisma.photo.findUnique({ where: { id: photoId }, include: { visit: true, _count: { select: { audits: true } } } })
+  // Apagada offline uma foto que nem chegou a ser gravada (o envio dela foi recusado): não há o que apagar
+  if (!photo && isOfflineOp()) return
   if (!photo || photo.visit.promotorId !== promotorId) throw notFound('Foto')
   if (photo.visit.status !== 'EM_ATENDIMENTO') throw conflict('Só é possível apagar fotos durante o atendimento.', 'STATUS_INVALIDO')
   if (photo._count.audits > 0) throw conflict('Esta foto já foi auditada e não pode ser apagada.', 'FOTO_AUDITADA')
   if (photo.type === 'FACHADA') throw conflict('A foto da fachada registra a abertura do atendimento e não pode ser apagada.', 'FOTO_FACHADA')
-  if (photo.type === 'ANTES' && settings.enforceVisitSequence && !photo.visit.photosWaived) {
+  if (strict() && photo.type === 'ANTES' && settings.enforceVisitSequence && !photo.visit.photosWaived) {
     const [before, after] = await Promise.all([
       prisma.photo.count({ where: { visitId: photo.visitId, type: 'ANTES' } }),
       prisma.photo.count({ where: { visitId: photo.visitId, type: 'DEPOIS' } }),
@@ -1112,20 +1212,22 @@ export async function confirmRupture(promotorId: string, visitId: string, produc
   const full = await prisma.visit.findUniqueOrThrow({ where: { id: visitId }, include: visitInclude })
   const progress = visitProgress({ ...full, ruptureConfirmedAt: null }, settings)
   const before = progress.missing.filter((m) => m !== 'RUPTURA' && m !== 'ESTOQUE')
-  if (progress.enforced && before.length > 0) {
+  if (strict() && progress.enforced && before.length > 0) {
     throw ruleViolation(`Antes de confirmar a ruptura, ${before.map((m) => stepMessages[m]).join(', ')}.`, 'SEQUENCIA', { missing: before })
   }
 
   const { missing } = await ruptureDiff(visitId)
   const expected = new Set(missing.map((p) => p.id))
-  if (productIds.length !== expected.size || productIds.some((id) => !expected.has(id))) {
+  if (strict() && (productIds.length !== expected.size || productIds.some((id) => !expected.has(id)))) {
     throw conflict('A lista de produtos mudou. Atualize a tela e confirme de novo.', 'LISTA_MUDOU', { missing: missing.map(productRef) })
   }
+  // Confirmada offline: vale a lista que o promotor viu no celular (o mix pode ter mudado até o envio chegar)
+  const ruptureIds = strict() ? missing.map((p) => p.id) : await knownProducts(productIds)
 
   await prisma.$transaction(async (tx) => {
     await tx.visitRupture.deleteMany({ where: { visitId } })
-    await tx.visitRupture.createMany({ data: missing.map((p) => ({ visitId, productId: p.id })) })
-    await tx.visit.update({ where: { id: visitId }, data: { ruptureConfirmedAt: new Date() } })
+    await tx.visitRupture.createMany({ data: ruptureIds.map((productId) => ({ visitId, productId })) })
+    await tx.visit.update({ where: { id: visitId }, data: { ruptureConfirmedAt: opNow() } })
   })
   return getVisitDetail(promotorId, visitId)
 }

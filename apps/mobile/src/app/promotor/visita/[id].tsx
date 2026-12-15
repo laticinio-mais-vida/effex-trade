@@ -1,5 +1,4 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { File as FsFile } from 'expo-file-system'
 import * as ImagePicker from 'expo-image-picker'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -11,7 +10,7 @@ import { PhotoInfoSheet, type PhotoExtra } from '@/features/promotor/PhotoInfoSh
 import { ProductPicker } from '@/features/promotor/ProductPicker'
 import { RuptureSheet } from '@/features/promotor/RuptureSheet'
 import { PhotoViewer } from '@/features/PhotoViewer'
-import { api, ApiError, errorMessage } from '@/lib/api'
+import { ApiError, errorMessage } from '@/lib/api'
 import { resolveUrl } from '@/lib/config'
 import {
   DEFAULT_MODULES,
@@ -30,6 +29,7 @@ import {
   visitStatusInfo,
 } from '@/lib/format'
 import { distanceMeters, getPreciseLocation, getQuickLocation, LocationError, type CurrentLocation } from '@/lib/location'
+import { papi, workingOffline } from '@/lib/offline/promotor'
 import { shrinkPhoto } from '@/lib/photo'
 import { borders, colors, elevated, sizes, space, type } from '@/lib/theme'
 import { applyTiming } from '@/lib/timing'
@@ -78,14 +78,6 @@ async function takePicture(): Promise<Asset | null> {
     Alert.alert('A câmera não abriu', `${errorMessage(e)}\n\nTente de novo. Se continuar, feche e abra o app.`)
     return null
   }
-}
-
-/**
- * Anexa a foto ao formulário. O fetch do Expo (SDK 58) não aceita o formato antigo do React Native
- * ({ uri, name, type }); precisa de um arquivo que implemente Blob, como o File do expo-file-system.
- */
-function appendFile(form: FormData, asset: Asset) {
-  form.append('file', new FsFile(asset.uri) as unknown as Blob)
 }
 
 const metaLabels: Record<string, string> = {
@@ -174,7 +166,9 @@ export default function VisitaScreen() {
   const { id, abrir } = useLocalSearchParams<{ id: string; abrir?: string }>()
   const router = useRouter()
   const { day, reload: reloadDay } = useDay()
-  const query = useQuery(() => api<Visit>(`/promotor/visits/${id}`), [id])
+  // papi: a mesma chamada à API, que sem internet responde com a cópia do dia guardada no celular e guarda as ações para
+  // enviar depois (lib/offline/promotor.ts)
+  const query = useQuery(() => papi<Visit>(`/promotor/visits/${id}`), [id])
   const visit = query.data
   const [busy, setBusy] = useState<Action | null>(null)
   const [uploading, setUploading] = useState<PhotoType | null>(null)
@@ -355,6 +349,10 @@ export default function VisitaScreen() {
       case 'ROTEIRO_ENCERRADO':
         void refreshAll()
         return Alert.alert('Roteiro encerrado', e.message)
+      case 'CERCA_SEM_INTERNET':
+        return Alert.alert('Fora da cerca, sem internet', e.message)
+      case 'PRECISA_INTERNET':
+        return Alert.alert('Precisa de internet', e.message)
       case 'STATUS_INVALIDO':
         void refreshAll()
         return Alert.alert(title, e.message)
@@ -391,16 +389,16 @@ export default function VisitaScreen() {
     const path = `/promotor/visits/${visit!.id}/${mode === 'reopen' ? 'reopen' : 'checkin'}`
     let result: CheckinResult
     if (facade) {
-      const form = new FormData()
-      form.append('latitude', String(loc.latitude))
-      form.append('longitude', String(loc.longitude))
-      if (loc.accuracy != null) form.append('accuracy', String(loc.accuracy))
-      form.append('mocked', loc.mocked ? 'true' : 'false')
-      form.append('takenAt', facade.takenAt)
-      appendFile(form, facade.asset)
-      result = await api<CheckinResult>(path, { form })
+      const fields: Record<string, string> = {
+        latitude: String(loc.latitude),
+        longitude: String(loc.longitude),
+        mocked: loc.mocked ? 'true' : 'false',
+        takenAt: facade.takenAt,
+      }
+      if (loc.accuracy != null) fields.accuracy = String(loc.accuracy)
+      result = await papi<CheckinResult>(path, { photo: { fields, uri: facade.asset.uri } })
     } else {
-      result = await api<CheckinResult>(path, { body: loc })
+      result = await papi<CheckinResult>(path, { body: loc })
     }
     await refreshAll()
     notifyCheckin(result)
@@ -429,6 +427,13 @@ export default function VisitaScreen() {
       // Fora da cerca o atendimento abre, mas o check-out espera a liberação do supervisor: confirma antes da câmera
       const distance = distanceMeters(loc.latitude, loc.longitude, visit!.client.latitude, visit!.client.longitude)
       if (distance > radius && !geofenceOpen) {
+        // Fora da cerca o atendimento só abre com o pedido de liberação chegando ao supervisor: sem internet, não abre
+        if (await workingOffline()) {
+          return Alert.alert(
+            'Fora da cerca, sem internet',
+            `Você está a ${formatDistance(distance)} do cliente (a cerca é de ${radius} m). Sem internet não dá para pedir a liberação da cerca ao supervisor: vá até a loja, ou procure sinal e tente de novo.`,
+          )
+        }
         const go = await confirm(
           'Fora da cerca eletrônica',
           `Você está a ${formatDistance(distance)} do cliente (a cerca é de ${radius} m). Pode ${mode === 'reopen' ? 'reabrir' : 'abrir'} o atendimento e seguir normalmente, mas o check-out só será liberado depois que o supervisor liberar a cerca. O pedido vai para ele automaticamente.`,
@@ -463,7 +468,7 @@ export default function VisitaScreen() {
     try {
       // GPS falhando não trava o check-out; a API recusa se a regra exigir a cerca no check-out
       const loc = await getPreciseLocation().catch(() => getQuickLocation())
-      const out = await api<CheckoutResult>(`/promotor/visits/${visit!.id}/checkout`, { body: { ...(loc ?? {}), notes: notes.trim() || undefined } })
+      const out = await papi<CheckoutResult>(`/promotor/visits/${visit!.id}/checkout`, { body: { ...(loc ?? {}), notes: notes.trim() || undefined } })
       await refreshAll()
       void applyTiming(out.timing, 'checkout')
       // Depois do horário das regras, sem almoço no dia, o check-out abre o almoço sozinho
@@ -489,7 +494,7 @@ export default function VisitaScreen() {
     setBusy('location')
     try {
       const loc = await getPreciseLocation()
-      await api(`/promotor/visits/${visit!.id}/client-location`, { body: loc })
+      await papi(`/promotor/visits/${visit!.id}/client-location`, { body: loc })
       await refreshAll()
       Alert.alert('Localização atualizada', `A localização de ${visit!.client.name} foi atualizada.`)
     } catch (e) {
@@ -508,7 +513,7 @@ export default function VisitaScreen() {
         onPress: async () => {
           setBusy('remove')
           try {
-            await api(`/promotor/visits/${visit!.id}`, { method: 'DELETE' })
+            await papi(`/promotor/visits/${visit!.id}`, { method: 'DELETE' })
             await reloadDay()
             router.back()
           } catch (e) {
@@ -525,19 +530,17 @@ export default function VisitaScreen() {
     setUploading(type)
     try {
       const loc = await getQuickLocation()
-      const form = new FormData()
-      form.append('type', type)
-      if (extra.taskId) form.append('taskId', extra.taskId)
-      if (extra.notes) form.append('notes', extra.notes)
-      if (extra.meta) form.append('meta', JSON.stringify(extra.meta))
-      if (extra.productIds) form.append('productIds', JSON.stringify(extra.productIds))
+      const fields: Record<string, string> = { type, takenAt: extra.takenAt ?? new Date().toISOString() }
+      if (extra.taskId) fields.taskId = extra.taskId
+      if (extra.notes) fields.notes = extra.notes
+      if (extra.meta) fields.meta = JSON.stringify(extra.meta)
+      if (extra.productIds) fields.productIds = JSON.stringify(extra.productIds)
       if (loc) {
-        form.append('latitude', String(loc.latitude))
-        form.append('longitude', String(loc.longitude))
+        fields.latitude = String(loc.latitude)
+        fields.longitude = String(loc.longitude)
       }
-      form.append('takenAt', extra.takenAt ?? new Date().toISOString())
-      appendFile(form, asset)
-      await api(`/promotor/visits/${visit!.id}/photos`, { form })
+      // Sem internet a foto fica guardada no celular e sobe depois: para o promotor, ela já está feita
+      await papi(`/promotor/visits/${visit!.id}/photos`, { photo: { fields, uri: asset.uri } })
       await refreshAll()
     } catch (e) {
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
@@ -583,7 +586,7 @@ export default function VisitaScreen() {
 
   async function completeTask(task: VisitTask, taskNotes: string) {
     try {
-      const updated = await api<Visit>(`/promotor/visits/${visit!.id}/tasks/${task.id}/complete`, { body: { notes: taskNotes.trim() || undefined } })
+      const updated = await papi<Visit>(`/promotor/visits/${visit!.id}/tasks/${task.id}/complete`, { body: { notes: taskNotes.trim() || undefined } })
       setCompletingTask(null)
       setHighlightTasks((prev) => {
         const nextSet = new Set(prev)
@@ -606,7 +609,7 @@ export default function VisitaScreen() {
         onPress: async () => {
           setBusy('stock')
           try {
-            query.setData(await api<Visit>(`/promotor/visits/${visit!.id}/stock-count/confirm`, { body: {} }))
+            query.setData(await papi<Visit>(`/promotor/visits/${visit!.id}/stock-count/confirm`, { body: {} }))
             void reloadDay()
           } catch (e) {
             handleError(e, 'Contagem não confirmada')
@@ -620,7 +623,7 @@ export default function VisitaScreen() {
 
   async function deletePhoto(photo: Photo) {
     try {
-      await api(`/promotor/photos/${photo.id}`, { method: 'DELETE' })
+      await papi(`/promotor/photos/${photo.id}`, { method: 'DELETE' })
       setViewing(null)
       await refreshAll()
     } catch (e) {
@@ -1133,7 +1136,7 @@ export default function VisitaScreen() {
         confirmLabel="Salvar produtos"
         onConfirm={async (productIds) => {
           try {
-            await api(`/promotor/photos/${editingPhoto!.id}/products`, { method: 'PUT', body: { productIds } })
+            await papi(`/promotor/photos/${editingPhoto!.id}/products`, { method: 'PUT', body: { productIds } })
             setEditingPhoto(null)
             await refreshAll()
           } catch (e) {
@@ -1166,7 +1169,7 @@ export default function VisitaScreen() {
           try {
             // No almoço a justificativa é a volta do almoço: precisa da posição exata, na cerca deste cliente ou do próximo
             const loc = wasOnLunch ? await getPreciseLocation() : await getQuickLocation()
-            await api(`/promotor/visits/${visit.id}/justify`, { body: { reasonId, text, latitude: loc?.latitude, longitude: loc?.longitude } })
+            await papi(`/promotor/visits/${visit.id}/justify`, { body: { reasonId, text, latitude: loc?.latitude, longitude: loc?.longitude } })
             setJustifyOpen(false)
             await refreshAll()
             if (wasOnLunch) Alert.alert('Volta do almoço', `Almoço encerrado às ${formatTime(new Date().toISOString())}.`)

@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react'
 import { Alert, Text } from 'react-native'
 import { Badge, Banner, Button, Card, EmptyState, ErrorView, LoadingView, Muted, PromptSheet, Row, Screen, SectionTitle, styles } from '@/components/ui'
 import { api, errorMessage } from '@/lib/api'
+import { papi } from '@/lib/offline/promotor'
 import { formatDiff, formatHms, formatLongDate, formatShort, formatTime } from '@/lib/format'
 import { colors, type } from '@/lib/theme'
 import type { PromotorTimeView, TimeOccurrence } from '@/lib/types'
@@ -111,7 +112,7 @@ export default function MeuTempo() {
         confirmLabel="Enviar"
         onConfirm={async (text) => {
           try {
-            await api(`/promotor/time-flags/${justify!.flag!.id}/justify`, { body: { text } })
+            await papi(`/promotor/time-flags/${justify!.flag!.id}/justify`, { body: { text } })
             setJustify(null)
             await query.refresh()
           } catch (e) {

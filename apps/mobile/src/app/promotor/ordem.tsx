@@ -4,7 +4,8 @@ import { Alert } from 'react-native'
 import { Banner, Button, EmptyState, Field, Muted, Screen } from '@/components/ui'
 import { useDay } from '@/features/promotor/DayContext'
 import { ReorderList } from '@/features/ReorderList'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { papi } from '@/lib/offline/promotor'
 import { placeOf } from '@/lib/format'
 import { getQuickLocation } from '@/lib/location'
 
@@ -29,7 +30,7 @@ export default function AlterarOrdem() {
     setError(null)
     try {
       const loc = await getQuickLocation()
-      await api('/promotor/requests', {
+      await papi('/promotor/requests', {
         body: { type: 'ALTERAR_ORDEM', payload: { order }, reason: reason.trim(), latitude: loc?.latitude, longitude: loc?.longitude },
       })
       await reload()

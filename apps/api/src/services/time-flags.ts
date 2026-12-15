@@ -2,6 +2,7 @@ import { prisma } from '../db'
 import { env } from '../env'
 import { toDbDate, todayIn } from '../lib/dates'
 import { badRequest, forbidden, notFound } from '../lib/errors'
+import { opNow, opToday } from '../lib/moment'
 import type { AuthUser } from '../auth'
 import { pushToTeamOf } from './push'
 import { clientRef, getBaseline, limitSeconds, timeReport, travelRef, userKey, type Occurrence, type PromotorDay } from './time-report'
@@ -43,7 +44,8 @@ export async function processTimeEvents(promotorId: string, event: 'checkin' | '
 }
 
 async function run(promotorId: string, event: 'checkin' | 'checkout'): Promise<Timing> {
-  const today = todayIn(env.timezone)
+  // O dia da ação: o check-in feito ontem sem internet e enviado hoje conta nos tempos de ontem
+  const today = opToday()
   const report = await timeReport(today, { promotorIds: [promotorId] })
   const day = report.promotores[0]
   if (!day || report.source !== 'EFFEX' || !report.baseline) return EMPTY
@@ -164,7 +166,7 @@ export async function justifyFlag(promotorId: string, flagId: string, text: stri
   const flag = await prisma.timeFlag.findUnique({ where: { id: flagId } })
   if (!flag || flag.promotorId !== promotorId || !flag.promotorNotified) throw notFound('Desvio')
   if (flag.acknowledgedAt) throw badRequest('O supervisor já deu ciente neste desvio.')
-  const saved = await prisma.timeFlag.update({ where: { id: flagId }, data: { justification: clean.slice(0, 1000), justifiedAt: new Date() } })
+  const saved = await prisma.timeFlag.update({ where: { id: flagId }, data: { justification: clean.slice(0, 1000), justifiedAt: opNow() } })
   return { id: saved.id, justification: saved.justification, justifiedAt: saved.justifiedAt }
 }
 

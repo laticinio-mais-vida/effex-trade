@@ -150,6 +150,7 @@ model User {
   timeFlags             TimeFlag[]          @relation("TimeFlagPromotor")
   timeFlagsAcked        TimeFlag[]          @relation("TimeFlagAck")
   pushDevices           PushDevice[]
+  clientOps             ClientOp[]
 }
 
 /// Cidade (ou UF inteira, sem cidade) atendida por promotor, vendedor ou supervisor: só os clientes dela aparecem para ele
@@ -865,6 +866,26 @@ model PushDevice {
   lastSeenAt DateTime @default(now())
 
   @@index([userId])
+}
+
+/// Ação enviada pelo app com identificador próprio (cabeçalho X-Op-Id). O app guarda as ações feitas sem internet e as
+/// reenvia quando a conexão volta; se a resposta se perdeu no caminho, a mesma ação chega de novo: ela não é executada
+/// outra vez, e o app recebe a resposta guardada aqui (src/lib/client-ops.ts). Apagada depois de 30 dias.
+model ClientOp {
+  /// Gerado pelo app
+  id         String    @id
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  method     String
+  path       String
+  /// Horário da ação no celular (só nas ações feitas offline: cabeçalho X-Occurred-At)
+  occurredAt DateTime?
+  receivedAt DateTime  @default(now())
+  /// Status HTTP da resposta; vazio = ainda em processamento
+  status     Int?
+  response   Json?
+
+  @@index([receivedAt])
 }
 
 enum JustificationDecision {

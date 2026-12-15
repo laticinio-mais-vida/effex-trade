@@ -1,5 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { Image } from 'expo-image'
+import { usePathname, useRouter } from 'expo-router'
 import { useEffect, useState, type ComponentRef, type ReactNode, type Ref } from 'react'
 import {
   ActivityIndicator,
@@ -20,9 +21,55 @@ import {
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { resolveUrl } from '@/lib/config'
+import { useOutbox } from '@/lib/offline/outbox'
 import { borders, colors, elevated, radius, sizes, space, tabular, tones, type, type Tone } from '@/lib/theme'
 
 // Componentes da base comum (briefing, seção 6). As telas montam com eles; cor, fonte e medida vêm de @/lib/theme.
+
+const hhmm = (iso: string) => {
+  const d = new Date(iso)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+const records = (n: number) => `${n} ${n === 1 ? 'registro' : 'registros'}`
+/** "às 14:32" ou, se não foi hoje, "em 12/12 às 14:32" */
+const savedWhen = (iso: string) => {
+  const d = new Date(iso)
+  const today = new Date().toDateString() === d.toDateString()
+  return today ? `às ${hhmm(iso)}` : `em ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} às ${hhmm(iso)}`
+}
+
+/**
+ * Faixa do modo offline, no alto de toda tela: aparece quando o app está sem internet, quando há registros guardados no
+ * celular esperando envio ou quando o servidor não aceitou algum. Tocar abre a tela Envios pendentes. Com internet e
+ * tudo enviado, não aparece (só o "Tudo enviado", por um minuto depois que a fila esvazia).
+ */
+export function SyncStrip() {
+  const { pending, refused, sending, online, lastSentAt, savedAt } = useOutbox()
+  const router = useRouter()
+  const pathname = usePathname()
+  const justSent = !!lastSentAt && Date.now() - new Date(lastSentAt).getTime() < 60_000
+  let text: string | null = null
+  let tone: 'info' | 'warning' | 'danger' | 'success' = 'info'
+  if (refused > 0) {
+    text = `${records(refused)} ${refused === 1 ? 'não foi aceito' : 'não foram aceitos'} pelo servidor. Toque para ver.`
+    tone = 'danger'
+  } else if (pending > 0) {
+    text = online ? `${sending ? 'Enviando' : 'Aguardando envio'}: ${records(pending)}` : `Sem internet · ${records(pending)} aguardando envio`
+    tone = online ? 'info' : 'warning'
+  } else if (!online) {
+    text = savedAt ? `Sem internet: mostrando os dados baixados ${savedWhen(savedAt)}.` : 'Sem internet: o app mostra o que já estava guardado no celular.'
+    tone = 'warning'
+  } else if (justSent) {
+    text = `Tudo enviado às ${hhmm(lastSentAt!)}`
+    tone = 'success'
+  }
+  if (!text || pathname === '/envios') return null
+  return (
+    <Pressable accessibilityRole="button" onPress={() => router.push('/envios')} style={({ pressed }) => pressed && styles.pressed}>
+      <Banner text={text} tone={tone} />
+    </Pressable>
+  )
+}
 
 export function Screen({
   children,
@@ -49,6 +96,7 @@ export function Screen({
         contentContainerStyle={[padded && { padding: space.lg, gap: space.sm }, { paddingBottom: space.xxl + space.sm }]}
         refreshControl={onRefresh ? <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} colors={[colors.marinho]} /> : undefined}
       >
+        {padded ? <SyncStrip /> : null}
         {children}
       </ScrollView>
       {footer}

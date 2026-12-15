@@ -5,6 +5,7 @@ import { Keyboard, Text, View } from 'react-native'
 import { Badge, Banner, Button, Card, EmptyState, ErrorView, Field, LoadingView, Muted, Row, Screen, styles } from '@/components/ui'
 import { PhotoViewer, useViewerTyping, ViewerFooter, ViewerInfo } from '@/features/PhotoViewer'
 import { api, errorMessage } from '@/lib/api'
+import { papi } from '@/lib/offline/promotor'
 import { resolveUrl } from '@/lib/config'
 import { contestStatusInfo, formatDate, formatDateTime, formatTime, MIN_JUSTIFICATION, photoTypeLabels, roleLabels } from '@/lib/format'
 import { colors, radius, sizes, space } from '@/lib/theme'
@@ -129,7 +130,7 @@ function ContestPanel({
     setBusy(true)
     setError(null)
     try {
-      const res = await api<{ item: RejectedPhoto; remainingToday: number }>(`/promotor/photos/${photo.id}/contest`, { body: { reason: reason.trim() } })
+      const res = await papi<{ item: RejectedPhoto; remainingToday: number }>(`/promotor/photos/${photo.id}/contest`, { body: { reason: reason.trim() } })
       setWriting(false)
       onContested(res)
     } catch (e) {

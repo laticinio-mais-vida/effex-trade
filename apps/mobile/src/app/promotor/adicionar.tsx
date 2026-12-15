@@ -3,7 +3,8 @@ import { Alert } from 'react-native'
 import { Muted, Screen } from '@/components/ui'
 import { ClientSearch } from '@/features/ClientSearch'
 import { dayClosed, useDay } from '@/features/promotor/DayContext'
-import { api, ApiError, errorMessage } from '@/lib/api'
+import { ApiError, errorMessage } from '@/lib/api'
+import { papi } from '@/lib/offline/promotor'
 import type { Client, Visit } from '@/lib/types'
 
 /** Visita de hoje que impede incluir o cliente de novo (a API recusa: o caminho é abrir ou reabrir a visita). */
@@ -25,7 +26,7 @@ export default function AdicionarCliente() {
 
   async function include(client: Client) {
     try {
-      const res = await api<Visit & { reopened?: boolean }>('/promotor/visits', { body: { clientId: client.id } })
+      const res = await papi<Visit & { reopened?: boolean }>('/promotor/visits', { body: { clientId: client.id } })
       await reload()
       // Reabriu o roteiro: vai direto para o cliente (novo ou o que já estava no dia)
       if (res.reopened) router.replace(`/promotor/visita/${res.id}`)
@@ -84,7 +85,7 @@ export default function AdicionarCliente() {
         {day ? ` (limite de ${day.rules.maxExtraVisitsPerDay} por dia)` : ''}. Para voltar a um cliente já atendido hoje, toque nele e reabra o atendimento.
       </Muted>
       <ClientSearch
-        fetcher={(search) => api<Client[]>(`/promotor/clients${search ? `?search=${encodeURIComponent(search)}` : ''}`)}
+        fetcher={(search) => papi<Client[]>(`/promotor/clients${search ? `?search=${encodeURIComponent(search)}` : ''}`)}
         onSelect={select}
         note={(c) => {
           const existing = blockingVisit(visits, c.id)

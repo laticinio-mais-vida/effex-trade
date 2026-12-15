@@ -1,6 +1,8 @@
 import * as SecureStore from 'expo-secure-store'
 import { loadApiUrl } from './config'
 import { emitLateJustificationRequired } from './events'
+import { reportSavedRead, reportServer } from './offline/net'
+import { loadRead, saveRead } from './offline/read-cache'
 
 const TOKEN_KEY = 'effex.token'
 const secureOptions: SecureStore.SecureStoreOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK }
@@ -36,7 +38,25 @@ export async function setToken(value: string | null) {
   else await SecureStore.deleteItemAsync(TOKEN_KEY, secureOptions).catch(() => {})
 }
 
-type Options = { method?: string; body?: unknown; form?: FormData; timeoutMs?: number; auth?: boolean }
+type Options = {
+  method?: string
+  body?: unknown
+  form?: FormData
+  timeoutMs?: number
+  auth?: boolean
+  /**
+   * Identificador da ação (X-Op-Id): a mesma ação reenviada depois de uma queda de conexão não é executada duas vezes
+   * pelo servidor, que devolve a resposta da primeira vez.
+   */
+  opId?: string
+  /** Horário em que a ação aconteceu no celular (X-Occurred-At), nas ações feitas sem internet e enviadas depois. */
+  occurredAt?: string
+  /**
+   * Consultas (GET): sem conexão, devolve a última resposta guardada no celular em vez do erro. false desliga (o dia do
+   * promotor tem cópia própria, em lib/offline/promotor.ts).
+   */
+  cache?: boolean
+}
 
 export async function api<T = any>(path: string, opts: Options = {}): Promise<T> {
   const base = await loadApiUrl()
@@ -44,30 +64,42 @@ export async function api<T = any>(path: string, opts: Options = {}): Promise<T>
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (auth) headers.Authorization = `Bearer ${auth}`
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
+  if (opts.opId) headers['X-Op-Id'] = opts.opId
+  if (opts.occurredAt) headers['X-Occurred-At'] = opts.occurredAt
+  const method = opts.method ?? (opts.body !== undefined || opts.form ? 'POST' : 'GET')
+  const cached = method === 'GET' && opts.cache !== false && !!auth
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? (opts.form ? 90_000 : 25_000))
   let res: Response
   try {
     res = await fetch(`${base}${path}`, {
-      method: opts.method ?? (opts.body !== undefined || opts.form ? 'POST' : 'GET'),
+      method,
       headers,
       body: opts.form ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
       signal: controller.signal,
     })
   } catch (e) {
-    if (controller.signal.aborted) {
-      throw new ApiError(0, `O servidor (${base}) demorou demais para responder. Verifique a internet e tente de novo.`, 'SEM_CONEXAO')
-    }
     // O fetch também falha antes de sair do aparelho (ex.: anexo em formato inválido): mostra a causa real
     const detail = e instanceof Error ? e.message : String(e)
-    const network = /network|failed to connect|unable to resolve|unreachable|connection|timed? ?out|host/i.test(detail)
-    if (network) throw new ApiError(0, `Sem conexão com o servidor (${base}). Verifique a internet e tente de novo.`, 'SEM_CONEXAO', { detail })
-    throw new ApiError(0, `Não foi possível enviar ao servidor: ${detail}`, 'FALHA_ENVIO', { detail })
+    const timedOut = controller.signal.aborted
+    const network = timedOut || /network|failed to connect|unable to resolve|unreachable|connection|timed? ?out|host/i.test(detail)
+    if (!network) throw new ApiError(0, `Não foi possível enviar ao servidor: ${detail}`, 'FALHA_ENVIO', { detail })
+    reportServer(false)
+    if (cached) {
+      const saved = await loadRead<T>(path)
+      if (saved) {
+        reportSavedRead(saved.at)
+        return saved.data
+      }
+    }
+    if (timedOut) throw new ApiError(0, `O servidor (${base}) demorou demais para responder. Verifique a internet e tente de novo.`, 'SEM_CONEXAO')
+    throw new ApiError(0, `Sem conexão com o servidor (${base}). Verifique a internet e tente de novo.`, 'SEM_CONEXAO', { detail })
   } finally {
     clearTimeout(timer)
   }
 
+  reportServer(true)
   const text = await res.text()
   let data: any = null
   if (text) {
@@ -83,7 +115,13 @@ export async function api<T = any>(path: string, opts: Options = {}): Promise<T>
     const message = (data && typeof data === 'object' && data.error) || `Erro ${res.status} no servidor.`
     throw new ApiError(res.status, message, data?.code, data?.details)
   }
+  if (cached && data !== null && typeof data === 'object') void saveRead(path, data)
   return data as T
+}
+
+/** Falha de conexão (sem internet ou o servidor não respondeu a tempo): a ação pode ir para a fila e ser enviada depois. */
+export function isConnectionError(error: unknown) {
+  return error instanceof ApiError && error.code === 'SEM_CONEXAO'
 }
 
 export function errorMessage(error: unknown) {

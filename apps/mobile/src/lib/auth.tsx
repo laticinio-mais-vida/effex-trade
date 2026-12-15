@@ -2,6 +2,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api, ApiError, getToken, setToken, setUnauthorizedHandler } from './api'
 import { loadApiUrl } from './config'
+import { flushOutbox, setOutboxUser } from './offline/outbox'
+import { setReadCacheUser } from './offline/read-cache'
 import { unregisterPush } from './push'
 import { clearTrackingData, flushQueue, stopTracking } from './tracking'
 import type { Role, User } from './types'
@@ -17,6 +19,16 @@ type AuthContextValue = {
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
+/**
+ * Quem está logado, para o modo offline: a fila de envio e as leituras guardadas são de cada usuário. A fila não é
+ * apagada ao sair: o que ficou sem enviar sobe quando o mesmo usuário entrar de novo.
+ */
+function setOfflineUser(id: string | null) {
+  setOutboxUser(id)
+  setReadCacheUser(id)
+  if (id) void flushOutbox()
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthContextValue['status']>('loading')
   const [user, setUser] = useState<User | null>(null)
@@ -28,6 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await clearTrackingData()
     await setToken(null)
     await AsyncStorage.removeItem(USER_KEY)
+    setOfflineUser(null)
     setUser(null)
     setStatus('signedOut')
   }, [])
@@ -48,7 +61,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setStatus('signedOut')
         return
       }
-      setUser(JSON.parse(cached))
+      const saved: User = JSON.parse(cached)
+      setOfflineUser(saved.id)
+      setUser(saved)
       setStatus('signedIn')
       // Atualiza perfil em segundo plano; sem internet segue com o cache.
       try {
@@ -65,6 +80,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const res = await api<{ token: string; user: User }>('/auth/login', { body: { login: loginName.trim(), password }, auth: false })
     await setToken(res.token)
     await AsyncStorage.setItem(USER_KEY, JSON.stringify(res.user))
+    setOfflineUser(res.user.id)
     setUser(res.user)
     setStatus('signedIn')
   }, [])

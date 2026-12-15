@@ -3,6 +3,7 @@ import { Alert, Linking, Text, Vibration } from 'react-native'
 import { Badge, Button, Card, Muted, Row, styles } from '@/components/ui'
 import { api } from '@/lib/api'
 import { formatMinutes, formatTime, minutesSince } from '@/lib/format'
+import { sendDecision } from '@/lib/offline/decisions'
 import { borders, colors, type } from '@/lib/theme'
 import type { SupervisorAlert } from '@/lib/types'
 
@@ -38,7 +39,7 @@ export function AlertCard({ alert, onAcknowledged }: { alert: SupervisorAlert; o
   async function acknowledge() {
     setBusy(true)
     try {
-      await api(`/supervisor/alerts/${alert.id}/ack`, { body: {} })
+      await sendDecision(`/supervisor/alerts/${alert.id}/ack`, { body: {} }, { label: `Ciente · almoço de ${alert.promotor.name}`, refs: [`alert:${alert.id}`] })
       onAcknowledged()
     } catch (e) {
       Alert.alert('Não foi possível marcar ciente', e instanceof Error ? e.message : String(e))

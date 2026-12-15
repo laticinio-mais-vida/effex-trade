@@ -4,6 +4,7 @@ import { requireRole, type AuthUser } from '../auth'
 import { prisma, Prisma, RequestStatus, ReviewVerdict } from '../db'
 import { photoToEvaluate } from '../services/photo-audits'
 import { addDays, fromDbDate, localDayRange, toDbDate, todayIn } from '../lib/dates'
+import { registerClientOps } from '../lib/client-ops'
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors'
 import { parse, zDate, zId, zIdParam, zPage } from '../lib/validate'
 import {
@@ -59,6 +60,8 @@ function serializeVendorAudit(a: VendorAudit) {
 
 export async function supervisorRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireRole('SUPERVISOR', 'ADMIN'))
+  // Decisão tomada sem internet e reenviada pelo app não é aplicada duas vezes (lib/client-ops.ts)
+  registerClientOps(app)
 
   app.get('/summary', async (req) => {
     await checkLunchAlerts()

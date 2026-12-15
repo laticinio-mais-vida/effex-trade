@@ -6,6 +6,8 @@ import { Badge, Banner, Button, Card, DecisionPair, EmptyState, Field, Muted, Pi
 import { FilterChip } from '@/features/audit/FilterChip'
 import { PhotoViewer, useViewerTyping, ViewerFooter, ViewerInfo } from '@/features/PhotoViewer'
 import { api, errorMessage } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
+import { sendDecision, usePendingRefs, useReloadWhenSent } from '@/lib/offline/decisions'
 import { resolveUrl } from '@/lib/config'
 import { emitBadgesChanged } from '@/lib/events'
 import { auditStatusInfo, formatDate, formatDateTime, formatTime, MIN_JUSTIFICATION, photoTypeLabels, reviewPendingInfo, reviewVerdictInfo } from '@/lib/format'
@@ -73,6 +75,10 @@ export function VendorAuditScreen() {
   )
 
   const current = items.find((a) => a.id === selected) ?? null
+  // Conferência feita sem internet: fica guardada no celular e sai da lista "a conferir" até o envio
+  const waiting = usePendingRefs()
+  const shown = state === 'pendentes' ? items.filter((a) => !waiting.has(`vendor-audit:${a.id}`)) : items
+  useReloadWhenSent(useCallback(() => void load(1, 'refresh'), [load]))
 
   // Depois de conferir, a próxima abre sozinha (em qualquer filtro)
   function onReviewed(updated: VendorAudit) {
@@ -113,7 +119,7 @@ export function VendorAuditScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.fundo }}>
       <FlatList
-        data={items}
+        data={shown}
         keyExtractor={(a) => a.id}
         contentContainerStyle={{ padding: space.lg, paddingBottom: space.xxl + space.sm }}
         ListHeaderComponent={header}
@@ -180,6 +186,7 @@ function AuditRow({ audit, onPress }: { audit: VendorAudit; onPress: () => void 
 }
 
 function ReviewPanel({ audit, onReviewed }: { audit: VendorAudit; onReviewed: (a: VendorAudit) => void }) {
+  const { user } = useAuth()
   const [marking, setMarking] = useState(false)
   const [comment, setComment] = useState('')
   const [busy, setBusy] = useState<'CORRETA' | 'INCORRETA' | null>(null)
@@ -192,11 +199,16 @@ function ReviewPanel({ audit, onReviewed }: { audit: VendorAudit; onReviewed: (a
     setBusy(verdict)
     setError(null)
     try {
-      const updated = await api<VendorAudit>(`/supervisor/vendor-audits/${audit.id}/review`, {
-        // A explicação é da conferência incorreta (é ela que vai no PDF do vendedor)
-        body: { verdict, comment: verdict === 'INCORRETA' ? comment.trim() : undefined },
-      })
-      onReviewed(updated)
+      // A explicação é da conferência incorreta (é ela que vai no PDF do vendedor)
+      const explanation = verdict === 'INCORRETA' ? comment.trim() : undefined
+      const res = await sendDecision<VendorAudit>(
+        `/supervisor/vendor-audits/${audit.id}/review`,
+        { body: { verdict, comment: explanation } },
+        { label: `Conferência (${verdict === 'CORRETA' ? 'correta' : 'incorreta'}) · ${audit.vendedor.name}`, refs: [`vendor-audit:${audit.id}`] },
+      )
+      // Sem internet a conferência ficou na fila: a tela segue para a próxima como se já tivesse sido gravada
+      const review = { verdict, comment: explanation ?? null, supervisor: { id: user?.id ?? '', name: user?.name ?? '' }, createdAt: new Date().toISOString() }
+      onReviewed(res.queued ? { ...audit, review } : res.data)
     } catch (e) {
       setError(errorMessage(e))
     } finally {

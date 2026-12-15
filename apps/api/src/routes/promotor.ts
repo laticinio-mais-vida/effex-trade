@@ -3,9 +3,11 @@ import { z } from 'zod'
 import { requireRole } from '../auth'
 import { PhotoType, prisma } from '../db'
 import { toDbDate, todayIn } from '../lib/dates'
+import { registerClientOps } from '../lib/client-ops'
 import { badRequest } from '../lib/errors'
+import { isOfflineOp, momentHook } from '../lib/moment'
 import { jsonField, readImageForm } from '../lib/multipart'
-import { parse, zDate, zId, zIdParam, zLat, zLng, zLocation } from '../lib/validate'
+import { parse, zDate, zId, zIdParam, zLat, zLng, zLocation, zNewId } from '../lib/validate'
 import {
   cancelPermissionRequest,
   createPermissionRequest,
@@ -17,6 +19,7 @@ import { clientSearch, located } from '../services/clients'
 import { justifyFlag, processTimeEvents, promotorTimeView } from '../services/time-flags'
 import { contestBodySchema, createContest, listRejectedForPromotor } from '../services/contests'
 import { assertNoLateJustifications, countLateJustifications, justifyLate, listLateJustifications } from '../services/late-justifications'
+import { offlineCatalog } from '../services/offline-catalog'
 import { promotorPremiacaoView } from '../services/premiacao'
 import { clientScope } from '../services/scope'
 import { serializeClient } from '../services/serializers'
@@ -57,6 +60,10 @@ const zFormLocation = z.object({
   accuracy: z.coerce.number().nonnegative().optional(),
   mocked: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
   takenAt: z.iso.datetime({ offset: true }).optional(),
+  /** Cliente da visita: no check-in feito offline, recria a visita que saiu do roteiro enquanto o promotor estava sem internet */
+  clientId: zId.optional(),
+  /** Id da foto da fachada, gerado pelo app (o mesmo que ele usa na cópia do dia guardada no celular) */
+  photoId: zNewId.optional(),
 })
 
 /** Junta ao resultado do check-in/check-out os desvios de tempo do momento e os limites para as notificações do app. */
@@ -65,12 +72,18 @@ async function withTiming<T extends object>(promotorId: string, event: 'checkin'
 }
 
 export async function promotorRoutes(app: FastifyInstance) {
+  // Ação feita sem internet e reenviada depois: vale o horário em que aconteceu no celular (lib/moment.ts)
+  app.addHook('onRequest', momentHook)
   app.addHook('preHandler', requireRole('PROMOTOR'))
+  // Ação reenviada pelo app depois de uma queda de conexão não é executada duas vezes (lib/client-ops.ts)
+  registerClientOps(app)
 
   // Trava da justificativa: com cliente de dia anterior sem justificativa, nenhuma ação do promotor passa, só a
-  // própria justificativa (services/late-justifications.ts). Leituras continuam liberadas.
+  // própria justificativa (services/late-justifications.ts). Leituras continuam liberadas. A ação feita offline também
+  // passa: o app conferiu a trava na hora, e é justamente o envio dela que mostra que o cliente foi atendido.
   app.addHook('preHandler', async (req) => {
     if (req.method === 'GET' || req.method === 'HEAD') return
+    if (isOfflineOp()) return
     if (req.routeOptions.url?.endsWith('/late-justifications')) return
     await assertNoLateJustifications(req.user.sub)
   })
@@ -81,6 +94,9 @@ export async function promotorRoutes(app: FastifyInstance) {
     /** Clientes de dias anteriores sem justificativa: maior que zero, o app trava até o promotor justificar */
     return { ...day, lateJustifications }
   })
+
+  /** Catálogo de produtos, mix por cliente e clientes da área, para o app trabalhar sem internet. */
+  app.get('/offline-catalog', async (req) => offlineCatalog(req.user))
 
   /** Cards de premiação da tela inicial: só os números do próprio promotor, mês corrente até ontem. */
   app.get('/premiacao', async (req) => promotorPremiacaoView(req.user.sub))
@@ -133,9 +149,10 @@ export async function promotorRoutes(app: FastifyInstance) {
     return clients.map(serializeClient)
   })
 
+  /** Inclui um cliente extra. `id`: o da visita, gerado pelo app quando o cliente é incluído sem internet. */
   app.post('/visits', async (req) => {
-    const body = parse(z.object({ clientId: zId }), req.body)
-    return addExtraVisit(req.user.sub, body.clientId)
+    const body = parse(z.object({ clientId: zId, id: zNewId.optional() }), req.body)
+    return addExtraVisit(req.user.sub, body.clientId, body.id)
   })
 
   app.get('/visits/:id', async (req) => getVisitDetail(req.user.sub, parse(zIdParam, req.params).id))
@@ -153,10 +170,11 @@ export async function promotorRoutes(app: FastifyInstance) {
     const { id } = parse(zIdParam, req.params)
     if (req.isMultipart()) {
       const { fields, file } = await readImageForm(req)
-      const { takenAt, ...loc } = parse(zFormLocation, fields)
-      return withTiming(req.user.sub, 'checkin', await checkin(req.user.sub, id, loc, file ? { ...file, takenAt: takenAt ? new Date(takenAt) : undefined } : null))
+      const { takenAt, clientId, photoId, ...loc } = parse(zFormLocation, fields)
+      return withTiming(req.user.sub, 'checkin', await checkin(req.user.sub, id, loc, file ? { ...file, takenAt: takenAt ? new Date(takenAt) : undefined, id: photoId } : null, clientId))
     }
-    return withTiming(req.user.sub, 'checkin', await checkin(req.user.sub, id, parse(zLocation, req.body), null))
+    const { clientId, ...loc } = parse(zLocation.extend({ clientId: zId.optional() }), req.body)
+    return withTiming(req.user.sub, 'checkin', await checkin(req.user.sub, id, loc, null, clientId))
   })
 
   /** Reabre um cliente já atendido hoje (mesmo formato do check-in: localização + foto da fachada). */
@@ -164,8 +182,8 @@ export async function promotorRoutes(app: FastifyInstance) {
     const { id } = parse(zIdParam, req.params)
     if (req.isMultipart()) {
       const { fields, file } = await readImageForm(req)
-      const { takenAt, ...loc } = parse(zFormLocation, fields)
-      return withTiming(req.user.sub, 'checkin', await reopenVisit(req.user.sub, id, loc, file ? { ...file, takenAt: takenAt ? new Date(takenAt) : undefined } : null))
+      const { takenAt, clientId: _clientId, photoId, ...loc } = parse(zFormLocation, fields)
+      return withTiming(req.user.sub, 'checkin', await reopenVisit(req.user.sub, id, loc, file ? { ...file, takenAt: takenAt ? new Date(takenAt) : undefined, id: photoId } : null))
     }
     return withTiming(req.user.sub, 'checkin', await reopenVisit(req.user.sub, id, parse(zLocation, req.body), null))
   })
@@ -176,8 +194,12 @@ export async function promotorRoutes(app: FastifyInstance) {
   )
 
   app.post('/visits/:id/checkout', async (req) => {
-    const { notes, ...loc } = parse(zOptionalLocation.and(z.object({ notes: z.string().max(2000).optional() })), req.body)
-    return withTiming(req.user.sub, 'checkout', await checkout(req.user.sub, parse(zIdParam, req.params).id, toLocation(loc), notes))
+    // lunchStarted: no check-out feito offline, se o app abriu o almoço automático (services/visits.ts, autoStartLunch)
+    const { notes, lunchStarted, ...loc } = parse(
+      zOptionalLocation.and(z.object({ notes: z.string().max(2000).optional(), lunchStarted: z.boolean().optional() })),
+      req.body,
+    )
+    return withTiming(req.user.sub, 'checkout', await checkout(req.user.sub, parse(zIdParam, req.params).id, toLocation(loc), notes, lunchStarted))
   })
 
   /** Seu dia no relatório de tempos: resumo, desvios acima da média (com a sua justificativa) e o que está em andamento. */
@@ -219,7 +241,7 @@ export async function promotorRoutes(app: FastifyInstance) {
 
   /**
    * Upload de foto (multipart): type, taskId?, notes?, meta? (JSON), productIds? (JSON, fotos de depois),
-   * latitude?, longitude?, takenAt? e o arquivo em "file".
+   * latitude?, longitude?, takenAt?, id? (gerado pelo app na foto tirada sem internet) e o arquivo em "file".
    */
   app.post('/visits/:id/photos', async (req) => {
     const { id } = parse(zIdParam, req.params)
@@ -235,6 +257,7 @@ export async function promotorRoutes(app: FastifyInstance) {
         latitude: z.coerce.number().min(-90).max(90).optional(),
         longitude: z.coerce.number().min(-180).max(180).optional(),
         takenAt: z.iso.datetime({ offset: true }).optional(),
+        id: zNewId.optional(),
       }),
       fields,
     )

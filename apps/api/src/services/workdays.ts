@@ -95,6 +95,22 @@ export async function ensureWorkDay(promotorId: string, date: string) {
   }
 }
 
+/**
+ * Apaga o km percorrido (GPS) já calculado das jornadas informadas, para ser calculado de novo na próxima rodada
+ * (services/gps-km.ts). Usado quando chegam, depois da conta, dados de um dia feito sem internet: atendimentos
+ * (services/visits.ts) ou pontos de GPS (routes/tracking.ts).
+ */
+export async function resetGpsKm(db: Tx | typeof prisma, workDayIds: string[]) {
+  const days = await db.workDay.findMany({ where: { id: { in: workDayIds }, gpsKmAt: { not: null } }, select: { id: true } })
+  if (days.length === 0) return
+  const ids = days.map((d) => d.id)
+  await db.visitSession.updateMany({ where: { visit: { workDayId: { in: ids } } }, data: { gpsMeters: null, gpsEstimatedMeters: null } })
+  await db.workDay.updateMany({
+    where: { id: { in: ids } },
+    data: { gpsKmAt: null, gpsKmMode: null, homeLat: null, homeLng: null, homeToFirstMeters: null, lastToHomeMeters: null },
+  })
+}
+
 /** Gera a jornada do dia para todos os promotores ativos (roda no início do dia e ao abrir o mapa). */
 export async function ensureWorkDaysForAll(date: string) {
   const promotores = await prisma.user.findMany({ where: { role: 'PROMOTOR', active: true }, select: { id: true } })

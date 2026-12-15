@@ -7,6 +7,7 @@ import { formatDate, formatDiff, formatHms, formatLongDate, formatShort, formatT
 import { colors, type } from '@/lib/theme'
 import type { TimeOccurrence, TimePromotorDay, TimeReport } from '@/lib/types'
 import { emitBadgesChanged } from '@/lib/events'
+import { sendDecision, usePendingRefs, useReloadWhenSent } from '@/lib/offline/decisions'
 import { pickDate } from '@/lib/pickDate'
 import { useQuery } from '@/lib/useQuery'
 
@@ -44,9 +45,13 @@ export default function Tempos() {
     notVisited: days.reduce((s, p) => s + p.notVisited, 0),
   }
 
+  // Ciente dado sem internet: fica guardado no celular e o desvio aparece como "aguardando envio"
+  const waiting = usePendingRefs()
+  useReloadWhenSent(reload)
+
   async function acknowledge(flagId: string) {
     try {
-      await api(`/supervisor/time-flags/${flagId}/ack`, { body: {} })
+      await sendDecision(`/supervisor/time-flags/${flagId}/ack`, { body: {} }, { label: 'Ciente · desvio de tempo', refs: [`flag:${flagId}`] })
       await query.refresh()
       emitBadgesChanged()
     } catch (e) {
@@ -81,7 +86,7 @@ export default function Tempos() {
 
           <SectionTitle>Promotores</SectionTitle>
           {days.map((p) => (
-            <PromotorCard key={p.key} p={p} ranged={ranged} expanded={!!open[p.key]} onToggle={() => setOpen((o) => ({ ...o, [p.key]: !o[p.key] }))} onAck={acknowledge} />
+            <PromotorCard key={p.key} p={p} ranged={ranged} expanded={!!open[p.key]} onToggle={() => setOpen((o) => ({ ...o, [p.key]: !o[p.key] }))} onAck={acknowledge} queued={waiting} />
           ))}
           {days.some((p) => p.occurrences.some((o) => o.fallback)) ? <Muted>* sem histórico suficiente para a referência própria: comparação feita contra a média geral.</Muted> : null}
         </>
@@ -90,7 +95,7 @@ export default function Tempos() {
   )
 }
 
-function PromotorCard({ p, ranged, expanded, onToggle, onAck }: { p: TimePromotorDay; ranged: boolean; expanded: boolean; onToggle: () => void; onAck: (flagId: string) => void }) {
+function PromotorCard({ p, ranged, expanded, onToggle, onAck, queued }: { p: TimePromotorDay; ranged: boolean; expanded: boolean; onToggle: () => void; onAck: (flagId: string) => void; queued: Set<string> }) {
   const waiting = p.pending + p.inProgress
   return (
     <Card onPress={onToggle}>
@@ -120,7 +125,13 @@ function PromotorCard({ p, ranged, expanded, onToggle, onAck }: { p: TimePromoto
                 </Muted>
                 <Text style={[type.textoForte, { color: tone }]}>{formatDiff(o.diffSeconds)} ({ratioText(o.ratio)})</Text>
                 {o.flag?.justification ? <Muted>Justificativa do promotor: {o.flag.justification}</Muted> : o.flag ? <Muted>Sem justificativa do promotor</Muted> : null}
-                {o.flag && !o.flag.acknowledgedAt ? <Button title="Ciente" variant="secondary" small onPress={() => onAck(o.flag!.id)} /> : null}
+                {o.flag && !o.flag.acknowledgedAt ? (
+                  queued.has(`flag:${o.flag.id}`) ? (
+                    <Muted>Ciente guardado no celular: será enviado quando a internet voltar.</Muted>
+                  ) : (
+                    <Button title="Ciente" variant="secondary" small onPress={() => onAck(o.flag!.id)} />
+                  )
+                ) : null}
                 {o.flag?.acknowledgedAt ? <Muted>Ciente</Muted> : null}
               </Card>
             )

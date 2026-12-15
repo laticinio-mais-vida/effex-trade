@@ -1,7 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, AppState } from 'react-native'
-import { api } from '@/lib/api'
 import { useLateJustificationRequired } from '@/lib/events'
+import { flushOutbox, onOutboxDrained } from '@/lib/offline/outbox'
+import { loadDay } from '@/lib/offline/promotor'
+import { cancelUploadReminder } from '@/lib/offline/reminder'
 import { flushQueue, pingNow, startTracking, stopTracking, type TrackingMode } from '@/lib/tracking'
 import type { Day, PermissionRequest } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
@@ -19,12 +21,12 @@ type DayContextValue = {
 
 const DayContext = createContext<DayContextValue | null>(null)
 
-/** Estado do dia do promotor compartilhado entre as telas (roteiro, pedidos e rastreamento). */
+/**
+ * Estado do dia do promotor compartilhado entre as telas (roteiro, pedidos e rastreamento). O dia vem do servidor ou,
+ * sem internet (ou com ações ainda na fila de envio), da cópia guardada no celular: lib/offline/promotor.ts.
+ */
 export function DayProvider({ children }: { children: ReactNode }) {
-  const query = useQuery(async () => {
-    const [day, requests] = await Promise.all([api<Day>('/promotor/day'), api<PermissionRequest[]>('/promotor/requests')])
-    return { day, requests }
-  })
+  const query = useQuery(loadDay)
   const day = query.data?.day ?? null
   const requests = query.data?.requests ?? []
   const [tracking, setTracking] = useState<DayContextValue['tracking']>({ mode: 'off' })
@@ -77,17 +79,29 @@ export function DayProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(timer)
   }, [active, tracking.mode, interval, moving, movingSeconds])
 
-  // Ao voltar para o app: reenvia pings pendentes e atualiza o dia
+  // Ao voltar para o app: reenvia o que ficou guardado (posições e ações feitas sem internet) e atualiza o dia
   const reload = query.reload
   useEffect(() => {
+    void flushOutbox()
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         void flushQueue()
+        void flushOutbox()
         void reload()
       }
     })
     return () => sub.remove()
   }, [reload])
+
+  // A fila de envio esvaziou: o servidor já tem tudo, e o dia volta a vir dele
+  useEffect(
+    () =>
+      onOutboxDrained(() => {
+        void cancelUploadReminder()
+        void reload()
+      }),
+    [reload],
+  )
 
   // A API recusou uma ação por cliente de dia anterior sem justificativa: recarrega o dia para a trava aparecer
   useLateJustificationRequired(reload)

@@ -3,6 +3,7 @@
  * Uso: npm run smoke   (API_URL=http://localhost:3333 por padrão)
  * Atenção: altera dados (faz check-in, fotos, liberações). Rode `npm run db:seed` depois para restaurar.
  */
+import { createHmac, randomUUID } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { shelfPng } from '../prisma/seed-image'
 import { checkLunchAlerts } from '../src/services/alerts'
@@ -11,7 +12,9 @@ import { pausedMinutesWithin, travelLegs } from '../src/services/reports'
 import { ensureWorkDay } from '../src/services/workdays'
 import { prisma } from '../src/db'
 import { env } from '../src/env'
-import { addDays, hourIn, todayIn, toDbDate } from '../src/lib/dates'
+import { apply as applyInApp, RuleError, ruptureInfo, type Action as AppAction, type LocalState } from '../../mobile/src/lib/offline/engine'
+import { purgeClientOps } from '../src/lib/client-ops'
+import { addDays, hourIn, localDayRange, todayIn, toDbDate } from '../src/lib/dates'
 import { HttpError } from '../src/lib/errors'
 import { distanceMeters } from '../src/lib/geo'
 import { signSync } from '../src/routes/sync'
@@ -21,11 +24,11 @@ import { syncErpClients } from '../src/services/erp-sync'
 const API = process.env.API_URL ?? 'http://localhost:3333'
 let failures = 0
 
-async function call(token: string | null, method: string, path: string, body?: unknown) {
+async function call(token: string | null, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   const isForm = body instanceof FormData
   const res = await fetch(`${API}${path}`, {
     method,
-    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body && !isForm ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body && !isForm ? { 'Content-Type': 'application/json' } : {}), ...headers },
     body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
   })
   const type = res.headers.get('content-type') ?? ''
@@ -2112,6 +2115,349 @@ console.log('Ida e volta de casa no km')
   report = await reportOf()
   const after = report.days.find((d: any) => d.promotor.id === pid && d.date === earlier.date)
   check('km de casa já calculado não muda com o cadastro', after?.homeKm === day?.homeKm, { antes: day?.homeKm, depois: after?.homeKm })
+}
+
+console.log('Modo offline (ação feita sem internet e enviada depois)')
+{
+  // Token montado aqui: o login tem limite de tentativas por minuto, e este teste já usa todas
+  const tokenFor = (user: { id: string; role: string; name: string }) => {
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url')
+    const iat = Math.floor(Date.now() / 1000)
+    const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: user.id, role: user.role, name: user.name, iat, exp: iat + 3600 })}`
+    return `${body}.${createHmac('sha256', env.jwtSecret).update(body).digest('base64url')}`
+  }
+  const created = await call(admin, 'POST', '/admin/users', { name: 'Promotor Offline', login: 'teste.offline', password: '123456', role: 'PROMOTOR', supervisorId, areas: [{ state: 'BA', city: 'Salvador' }] })
+  const offId: string = created.status === 200 ? created.data.id : (await call(admin, 'GET', '/admin/users?search=teste.offline')).data[0].id
+  const off = tokenFor({ id: offId, role: 'PROMOTOR', name: 'Promotor Offline' })
+  const located = (await call(admin, 'GET', '/admin/clients?pageSize=200&located=true&state=BA&city=Salvador')).data.items as any[]
+  const [ca, cb, cc, cExtra] = located.filter((c) => !c.geofenceExempt && c.active)
+  await call(admin, 'PUT', `/admin/routes/${offId}`, { days: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, clientIds: [ca.id, cb.id, cc.id] })) })
+
+  const lockKey = 'justificationLockFrom'
+  const savedLock = await prisma.setting.findUnique({ where: { key: lockKey } })
+  const today = todayIn()
+  const yesterday = addDays(today, -1)
+  await prisma.setting.upsert({ where: { key: lockKey }, create: { key: lockKey, value: addDays(today, -3) }, update: { value: addDays(today, -3) } })
+
+  /** Horário (ISO) a tantos minutos da meia-noite do dia, no fuso da operação. */
+  const at = (date: string, minutes: number) => new Date(localDayRange(date).start.getTime() + minutes * 60_000).toISOString()
+  const iso = (value: unknown) => (value ? new Date(value as string).toISOString() : null)
+  const opId = () => `smoke-${randomUUID()}`
+  /** Cabeçalhos da ação feita offline naquele horário. */
+  const offline = (date: string, minutes: number, id = opId()) => ({ 'X-Occurred-At': at(date, minutes), 'X-Op-Id': id })
+  const newId = () => randomUUID().replace(/-/g, '').slice(0, 24)
+
+  // O dia de ontem existe no servidor (gerado sozinho) e ninguém atendeu: para o servidor, 3 clientes "não feitos"
+  const yDay = await ensureWorkDay(offId, yesterday)
+  const [y1, y2, y3] = await prisma.visit.findMany({ where: { workDayId: yDay.id }, include: { client: true }, orderBy: { position: 'asc' } })
+  const yWorkDay = () => prisma.workDay.findUniqueOrThrow({ where: { id: yDay.id } })
+  let d = await call(off, 'GET', '/promotor/day')
+  check('ontem sem atendimento trava o app hoje', d.status === 200 && d.data.lateJustifications === 3, d.data.lateJustifications)
+  r = await call(off, 'POST', '/promotor/lunch/start', {})
+  check('a ação feita agora continua travada', r.status === 409 && r.data.code === 'JUSTIFICATIVA_PENDENTE', r.data)
+
+  // Check-in de ontem às 9h, enviado hoje
+  const op1 = opId()
+  const checkinY1 = () => call(off, 'POST', `/promotor/visits/${y1!.id}/checkin`, checkinForm(near(y1!.client as any), { clientId: y1!.clientId, takenAt: at(yesterday, 539) }), offline(yesterday, 540, op1))
+  r = await checkinY1()
+  check('check-in feito ontem sem internet entra hoje, passando pela trava', r.status === 200 && r.data.status === 'EM_ATENDIMENTO', r.data)
+  check('o check-in fica com o horário do celular', iso(r.data.checkinAt) === at(yesterday, 540), r.data.checkinAt)
+  check('a foto da fachada fica com o horário em que foi tirada', iso(r.data.photos?.find((p: any) => p.type === 'FACHADA')?.takenAt) === at(yesterday, 539), r.data.photos)
+  check('o roteiro de ontem começou no horário do check-in', (await yWorkDay()).startedAt?.toISOString() === at(yesterday, 540))
+  const repeated = await checkinY1()
+  check(
+    'a mesma ação reenviada devolve a resposta guardada, sem executar de novo',
+    repeated.status === 200 && repeated.data.id === y1!.id && (await prisma.visitSession.count({ where: { visitId: y1!.id } })) === 1 && (await prisma.photo.count({ where: { visitId: y1!.id } })) === 1,
+    repeated.data,
+  )
+  const savedOp = await prisma.clientOp.findUnique({ where: { id: op1 } })
+  check('a ação fica registrada com o horário do celular', savedOp?.status === 200 && savedOp.occurredAt?.toISOString() === at(yesterday, 540), savedOp)
+
+  // Foto com id do app: sem a foto de antes e sem produtos (o app já conferiu a sequência com as regras que tinha)
+  const photoId = newId()
+  const sendPhoto = () =>
+    call(off, 'POST', `/promotor/visits/${y1!.id}/photos`, photoForm({ type: 'DEPOIS', id: photoId, takenAt: at(yesterday, 545) }, 'DEPOIS'), offline(yesterday, 545))
+  r = await sendPhoto()
+  check('foto tirada offline entra com o id do app e o horário do celular', r.status === 200 && r.data.id === photoId && iso(r.data.takenAt) === at(yesterday, 545), r.data)
+  r = await sendPhoto()
+  check('a mesma foto enviada como outra ação não duplica', r.status === 200 && r.data.id === photoId && (await prisma.photo.count({ where: { visitId: y1!.id, type: 'DEPOIS' } })) === 1, r.data)
+
+  // Ruptura: vale a lista que o promotor viu no celular
+  const someProduct = await prisma.product.findFirstOrThrow({ where: { active: true } })
+  r = await call(off, 'POST', `/promotor/visits/${y1!.id}/rupture/confirm`, { productIds: [someProduct.id, 'produto-que-nao-existe'] }, offline(yesterday, 550))
+  check(
+    'ruptura confirmada offline grava a lista do celular (produto que sumiu fica de fora)',
+    r.status === 200 && r.data.ruptures?.length === 1 && r.data.ruptures[0].id === someProduct.id && iso(r.data.ruptureConfirmedAt) === at(yesterday, 550),
+    r.data.ruptures,
+  )
+
+  // Check-out de ontem: o km do dia, se já tinha sido calculado, é apagado para ser refeito
+  await prisma.workDay.update({ where: { id: yDay.id }, data: { gpsKmAt: new Date(), gpsKmMode: 'linha_reta' } })
+  r = await call(off, 'POST', `/promotor/visits/${y1!.id}/checkout`, { ...near(y1!.client as any), lunchStarted: false }, offline(yesterday, 580))
+  check('check-out de ontem com o horário do celular', r.status === 200 && r.data.status === 'CONCLUIDA' && iso(r.data.checkoutAt) === at(yesterday, 580) && !r.data.lunchStartedAt, r.data)
+  check('o km já calculado do dia é apagado para ser refeito', (await yWorkDay()).gpsKmAt === null)
+
+  // Fora da ordem (o terceiro antes do segundo): o app é quem confere a ordem offline
+  r = await call(off, 'POST', `/promotor/visits/${y3!.id}/checkin`, checkinForm(near(y3!.client as any), { clientId: y3!.clientId }), offline(yesterday, 600))
+  check('offline o servidor não confere de novo a ordem do roteiro', r.status === 200 && r.data.status === 'EM_ATENDIMENTO', r.data)
+  r = await call(off, 'POST', `/promotor/visits/${y3!.id}/checkout`, { ...near(y3!.client as any), lunchStarted: true }, offline(yesterday, 630))
+  check('almoço automático: vale o que o app decidiu no check-out', r.status === 200 && iso(r.data.lunchStartedAt) === at(yesterday, 630), r.data.lunchStartedAt)
+
+  // Cliente tirado do roteiro enquanto o promotor estava sem internet, e atendido assim mesmo
+  await prisma.visit.delete({ where: { id: y2!.id } })
+  r = await call(off, 'POST', `/promotor/visits/${y2!.id}/checkin`, checkinForm(near(y2!.client as any)), offline(yesterday, 700))
+  check('visita que não existe mais, sem o cliente: recusada', r.status === 404 && r.data.code === 'NAO_ENCONTRADO', r.data)
+  r = await call(off, 'POST', `/promotor/visits/${y2!.id}/checkin`, checkinForm(near(y2!.client as any), { clientId: y2!.clientId }), offline(yesterday, 700))
+  check('cliente tirado do roteiro e atendido offline volta como extra, com o mesmo id', r.status === 200 && r.data.id === y2!.id && r.data.origin === 'EXTRA', r.data)
+  check('essa abertura foi a volta do almoço, no horário do celular', iso(r.data.lunchEndedAt) === at(yesterday, 700), r.data.lunchEndedAt)
+  r = await call(off, 'POST', `/promotor/visits/${y2!.id}/checkout`, near(y2!.client as any), offline(yesterday, 730))
+  check('check-out do cliente recriado', r.status === 200 && r.data.status === 'CONCLUIDA', r.data)
+
+  // Encerramento de ontem às 17h
+  r = await call(off, 'POST', '/promotor/day/end', { justifications: [] }, offline(yesterday, 1020))
+  check(
+    'roteiro de ontem encerrado no horário do celular, com o fim na última atividade',
+    r.status === 200 && iso(r.data.closedAt) === at(yesterday, 1020) && iso(r.data.endedAt) === at(yesterday, 730),
+    r.data,
+  )
+  d = await call(off, 'GET', '/promotor/day')
+  check('com o dia de ontem enviado, a trava some', d.data.lateJustifications === 0 && d.data.isToday === true, d.data.lateJustifications)
+  check('o dia de hoje continua intacto (nada começou)', d.data.workDay.startedAt === null && d.data.visits.length === 3, d.data.workDay)
+
+  // Ponto de GPS que chega depois da conta do km
+  await prisma.workDay.update({ where: { id: yDay.id }, data: { gpsKmAt: new Date(), gpsKmMode: 'linha_reta' } })
+  r = await call(off, 'POST', '/tracking/pings', { pings: [{ latitude: y1!.client.latitude, longitude: y1!.client.longitude, recordedAt: at(yesterday, 590) }] })
+  check('ponto de GPS atrasado zera o km calculado do dia', r.status === 200 && (await yWorkDay()).gpsKmAt === null, r.data)
+
+  // Prazo
+  r = await call(off, 'POST', '/promotor/lunch/start', {}, { 'X-Occurred-At': new Date(Date.now() - 8 * 86_400_000).toISOString() })
+  check('registro feito há mais de 7 dias é recusado', r.status === 409 && r.data.code === 'FORA_DO_PRAZO', r.data)
+
+  // Hoje: alerta de almoço longo que o envio desmente (só se já passou tempo bastante desde a meia-noite)
+  const [t1, t2] = d.data.visits as any[]
+  const minutesNow = Math.floor((Date.now() - localDayRange(today).start.getTime()) / 60_000)
+  if (minutesNow > 240) {
+    const ago = (minutes: number) => minutesNow - minutes
+    r = await call(off, 'POST', `/promotor/visits/${t1.id}/checkin`, checkinForm(near(t1.client), { clientId: t1.client.id }), offline(today, ago(200)))
+    check('hoje: check-in offline', r.status === 200, r.data)
+    r = await call(off, 'POST', `/promotor/visits/${t1.id}/checkout`, { ...near(t1.client), lunchStarted: false }, offline(today, ago(190)))
+    check('hoje: check-out offline sem as fotos (o app conferiu a sequência)', r.status === 200 && r.data.status === 'CONCLUIDA', r.data)
+    r = await call(off, 'POST', '/promotor/lunch/start', near(t1.client), offline(today, ago(150)))
+    check('hoje: almoço aberto offline no horário do celular', r.status === 200 && iso(r.data.lunchStartedAt) === at(today, ago(150)), r.data)
+    await checkLunchAlerts()
+    const todayWd = (await call(off, 'GET', '/promotor/day')).data.workDay
+    check('o servidor, sem saber da volta, avisa o supervisor do almoço longo', (await prisma.alert.count({ where: { workDayId: todayWd.id, type: 'ALMOCO_LONGO' } })) === 1)
+    r = await call(off, 'POST', `/promotor/visits/${t2.id}/checkin`, checkinForm(near(t2.client), { clientId: t2.client.id }), offline(today, ago(100)))
+    check('a volta do almoço chega depois, com o horário certo', r.status === 200 && iso(r.data.lunchEndedAt) === at(today, ago(100)), r.data.lunchEndedAt)
+    check('o alerta de almoço longo desmentido é apagado', (await prisma.alert.count({ where: { workDayId: todayWd.id, type: 'ALMOCO_LONGO' } })) === 0)
+  } else {
+    console.log('  (alerta de almoço: pulado, o teste rodou cedo demais no dia)')
+  }
+
+  // Cliente extra incluído offline: o id da visita vem do app
+  const extraId = newId()
+  r = await call(off, 'POST', '/promotor/visits', { clientId: cExtra.id, id: extraId }, { 'X-Op-Id': opId() })
+  check('cliente extra entra com o id gerado pelo app', r.status === 200 && r.data.id === extraId && r.data.origin === 'EXTRA', r.data)
+  r = await call(off, 'POST', '/promotor/visits', { clientId: cExtra.id, id: extraId }, { 'X-Op-Id': opId() })
+  check('o mesmo cliente extra enviado como outra ação devolve a visita já criada', r.status === 200 && r.data.id === extraId, r.data)
+  r = await call(off, 'POST', '/promotor/visits', { clientId: cExtra.id, id: 'curto' })
+  check('id de visita fora do formato recusado', r.status === 400, r.data)
+  const future = new Date(Date.now() + 3_600_000).toISOString()
+  r = await call(off, 'POST', `/promotor/visits/${extraId}/checkin`, checkinForm(near(cExtra)), { 'X-Occurred-At': future })
+  check('horário no futuro vira o do recebimento', r.status === 200 && Math.abs(new Date(r.data.checkinAt).getTime() - Date.now()) < 60_000, r.data.checkinAt)
+
+  // Decisão do supervisor guardada no celular e reenviada
+  r = await call(off, 'POST', '/promotor/requests', { type: 'DISPENSA_FOTOS', visitId: extraId, reason: 'Loja em reforma, sem gôndola' })
+  check('pedido de liberação feito com internet', r.status === 200 && r.data.status === 'PENDENTE', r.data)
+  const decideOp = opId()
+  const decide = (headers: Record<string, string> = {}) => call(supervisor, 'POST', `/supervisor/requests/${r.data.id}/decide`, { approve: true }, headers)
+  const first = await decide({ 'X-Op-Id': decideOp })
+  const second = await decide({ 'X-Op-Id': decideOp })
+  check('decisão do supervisor reenviada devolve a mesma resposta', first.status === 200 && second.status === 200 && second.data.status === 'APROVADA' && second.data.id === first.data.id, second.data)
+  const third = await decide()
+  check('sem o identificador, decidir de novo continua recusado', third.status === 409 && third.data.code === 'JA_DECIDIDO', third.data)
+  const strangerOp = await call(off, 'POST', '/promotor/lunch/start', {}, { 'X-Op-Id': decideOp })
+  check('identificador de ação de outro usuário recusado', strangerOp.status === 409, strangerOp.data)
+
+  // Catálogo que o app guarda para trabalhar sem internet
+  r = await call(off, 'GET', '/promotor/offline-catalog')
+  const mixOf = (await call(admin, 'GET', `/admin/clients/${ca.id}/mix`)).data as any[]
+  check(
+    'catálogo offline: produtos, mix por cliente e clientes da área',
+    r.status === 200 && r.data.products.length > 0 && r.data.clients.some((c: any) => c.id === cExtra.id && c.latitude != null) && (r.data.mix[ca.id]?.length ?? 0) === mixOf.length,
+    { produtos: r.data.products?.length, clientes: r.data.clients?.length, mix: r.data.mix?.[ca.id]?.length, painel: mixOf.length },
+  )
+  check('promotor não vê o catálogo de outro perfil', (await call(supervisor, 'GET', '/promotor/offline-catalog')).status === 403)
+
+  check('registros antigos de ações são apagados depois de 30 dias', (await purgeClientOps(new Date(Date.now() + 31 * 86_400_000))) > 0)
+  if (savedLock) await prisma.setting.update({ where: { key: lockKey }, data: { value: savedLock.value as any } })
+  else await prisma.setting.deleteMany({ where: { key: lockKey } })
+}
+
+console.log('Regras do app iguais às do servidor (o mesmo dia nos dois lados)')
+{
+  // O app repete as regras do atendimento para o promotor trabalhar sem internet (apps/mobile/src/lib/offline/engine.ts).
+  // Aqui cada ação vai para a API (com internet, regras valendo) e para as regras do app, a partir do mesmo dia: as duas
+  // precisam aceitar ou recusar com o mesmo código, e o dia resultante precisa ser o mesmo.
+  const tokenFor = (user: { id: string; role: string; name: string }) => {
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url')
+    const iat = Math.floor(Date.now() / 1000)
+    const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: user.id, role: user.role, name: user.name, iat, exp: iat + 3600 })}`
+    return `${body}.${createHmac('sha256', env.jwtSecret).update(body).digest('base64url')}`
+  }
+  const created = await call(admin, 'POST', '/admin/users', { name: 'Promotor Regras', login: 'teste.regras', password: '123456', role: 'PROMOTOR', supervisorId, areas: [{ state: 'BA', city: 'Salvador' }] })
+  const pid: string = created.status === 200 ? created.data.id : (await call(admin, 'GET', '/admin/users?search=teste.regras')).data[0].id
+  const token = tokenFor({ id: pid, role: 'PROMOTOR', name: 'Promotor Regras' })
+  const located = ((await call(admin, 'GET', '/admin/clients?pageSize=200&located=true&state=BA&city=Salvador')).data.items as any[]).filter((c) => !c.geofenceExempt && c.active)
+  // Clientes com mix, para a foto de depois e a ruptura terem o que conferir
+  const withMix: any[] = []
+  for (const c of located) {
+    if (withMix.length === 3) break
+    if (((await call(admin, 'GET', `/admin/clients/${c.id}/mix`)).data as any[]).length >= 2) withMix.push(c)
+  }
+  const extraClient = located.find((c) => !withMix.includes(c))
+  check('há clientes com mix para o teste', withMix.length === 3 && !!extraClient, withMix.length)
+  await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: withMix.map((c) => c.id) })
+
+  const serverDay = async () => (await call(token, 'GET', '/promotor/day')).data
+  const catalog = (await call(token, 'GET', '/promotor/offline-catalog')).data
+  let state: LocalState = { day: await serverDay(), requests: [], late: null, catalog }
+
+  /** O que precisa ser igual nos dois lados (sem horários: cada lado usa o seu relógio). */
+  const project = (day: any) => ({
+    nextVisitId: day.nextVisitId,
+    inProgressVisitId: day.inProgressVisitId,
+    workDay: { started: !!day.workDay.startedAt, lunchStarted: !!day.workDay.lunchStartedAt, lunchEnded: !!day.workDay.lunchEndedAt, closed: !!day.workDay.closedAt, ended: !!day.workDay.endedAt },
+    visits: (day.visits as any[]).map((v) => ({
+      id: v.id,
+      client: v.client.id,
+      position: v.position,
+      origin: v.origin,
+      status: v.status,
+      checkedIn: !!v.checkinAt,
+      checkedOut: !!v.checkoutAt,
+      outside: !!v.checkinOutsideGeofence,
+      autoClosed: !!v.autoClosed,
+      justified: v.justification ? v.justification.reasonId : null,
+      sessions: (v.sessions ?? []).map((s: any) => !!s.checkoutAt),
+      photos: (v.photos ?? []).map((p: any) => `${p.id}:${p.type}:${(p.products ?? []).map((x: any) => x.id).sort().join(',')}`).sort(),
+      ruptures: (v.ruptures ?? []).map((p: any) => p.id).sort(),
+      ruptureConfirmed: !!v.ruptureConfirmedAt,
+      progress: { enforced: v.progress.enforced, facade: v.progress.facade, before: v.progress.before, after: v.progress.after, noProducts: v.progress.afterWithoutProducts, missing: v.progress.missing, next: v.progress.next },
+    })),
+  })
+  const newId = () => randomUUID().replace(/-/g, '').slice(0, 24)
+
+  /** Roda a ação nos dois lados e compara. Devolve true se os dois aceitaram. */
+  async function both(name: string, action: AppAction, send: () => Promise<{ status: number; data: any }>) {
+    let appCode: string | null = null
+    let next: LocalState | null = null
+    try {
+      next = applyInApp(state, action, new Date()).state
+    } catch (e) {
+      if (!(e instanceof RuleError)) throw e
+      appCode = e.code
+    }
+    const res = await send()
+    const apiCode: string | null = res.status === 200 ? null : (res.data?.code ?? `HTTP ${res.status}`)
+    check(`${name}: app e servidor ${apiCode ? `recusam (${apiCode})` : 'aceitam'}`, appCode === apiCode, { app: appCode, servidor: apiCode, resposta: res.data?.error })
+    if (appCode || apiCode || !next) return false
+    state = next
+    const a = JSON.stringify(project(state.day))
+    const b = JSON.stringify(project(await serverDay()))
+    check(`${name}: o dia fica igual nos dois lados`, a === b, a === b ? undefined : { app: JSON.parse(a), servidor: JSON.parse(b) })
+    return true
+  }
+
+  const visit = (i: number) => state.day.visits[i]!
+  const locOf = (c: any, far = false) => ({ latitude: c.latitude + (far ? 0.02 : 0.0003), longitude: c.longitude, accuracy: 12 })
+  const checkin = (i: number, opts: { facade?: boolean; mocked?: boolean; far?: boolean } = {}) => {
+    const v = visit(i)
+    const loc = { ...locOf(v.client, opts.far), mocked: !!opts.mocked }
+    const photoId = newId()
+    const facade = opts.facade === false ? null : { photoId, uri: 'file:///fachada.jpg', takenAt: new Date().toISOString() }
+    return both(
+      `check-in ${i + 1}${opts.facade === false ? ' sem fachada' : ''}${opts.mocked ? ' com GPS falso' : ''}`,
+      { type: 'checkin', visitId: v.id, loc, facade },
+      () =>
+        facade
+          ? call(token, 'POST', `/promotor/visits/${v.id}/checkin`, checkinForm(loc, { photoId, mocked: String(loc.mocked) }))
+          : call(token, 'POST', `/promotor/visits/${v.id}/checkin`, loc),
+    )
+  }
+  const photo = (i: number, type: string, productIds?: string[]) => {
+    const v = visit(i)
+    const photoId = newId()
+    const takenAt = new Date().toISOString()
+    return both(
+      `foto ${type}${productIds ? ` com ${productIds.length} produto(s)` : ''}`,
+      { type: 'photo', visitId: v.id, photoId, uri: 'file:///foto.jpg', photoType: type as any, takenAt, productIds },
+      () => call(token, 'POST', `/promotor/visits/${v.id}/photos`, photoForm({ type, id: photoId, takenAt, ...(productIds ? { productIds: JSON.stringify(productIds) } : {}) }, type)),
+    )
+  }
+  const checkout = (i: number) => {
+    const v = visit(i)
+    const loc = locOf(v.client)
+    return both(`check-out ${i + 1}`, { type: 'checkout', visitId: v.id, loc }, () => call(token, 'POST', `/promotor/visits/${v.id}/checkout`, loc))
+  }
+  const justify = (i: number, far = false) => {
+    const v = visit(i)
+    const loc = locOf(v.client, far)
+    const input = { reasonId: state.day.reasons[0]!.id, text: 'Loja fechada para balanço no dia de hoje.', latitude: loc.latitude, longitude: loc.longitude }
+    return both(`justificativa ${i + 1}${far ? ' longe do cliente' : ''}`, { type: 'justify', visitId: v.id, ...input }, () => call(token, 'POST', `/promotor/visits/${v.id}/justify`, input))
+  }
+  const lunch = () => both('almoço', { type: 'startLunch', loc: null }, () => call(token, 'POST', '/promotor/lunch/start', {}))
+  const endDay = (justifications: { visitId: string; reasonId: string; text: string }[] = []) =>
+    both('encerrar o roteiro', { type: 'endDay', justifications }, () => call(token, 'POST', '/promotor/day/end', { justifications }))
+
+  await lunch() // antes do primeiro atendimento
+  await checkin(1) // fora da ordem
+  await checkin(0, { facade: false })
+  await checkin(0, { mocked: true })
+  await checkin(0)
+  await checkout(0) // sem as fotos
+  await photo(0, 'DEPOIS', [catalog.mix[visit(0).client.id][0]]) // sem a de antes
+  await photo(0, 'ANTES')
+  await photo(0, 'DEPOIS') // sem produtos
+  await photo(0, 'DEPOIS', ['produto-que-nao-existe'])
+  await photo(0, 'DEPOIS', [catalog.mix[visit(0).client.id][0]])
+  await photo(0, 'VENCIMENTO')
+
+  // Ruptura: a lista que o app monta é a que o servidor espera
+  const appRupture = ruptureInfo(state, visit(0).id)
+  const apiRupture = (await call(token, 'GET', `/promotor/visits/${visit(0).id}/rupture`)).data
+  const ids = (list: any[]) => list.map((p) => p.id).sort().join()
+  check('ruptura: o app chega na mesma lista do servidor', ids(appRupture.missing) === ids(apiRupture.missing) && appRupture.mixSize === apiRupture.mixSize && appRupture.missing.length > 0, { app: appRupture.missing.length, servidor: apiRupture.missing?.length })
+  const rupture = (productIds: string[], label: string) =>
+    both(`ruptura ${label}`, { type: 'confirmRupture', visitId: visit(0).id, productIds }, () => call(token, 'POST', `/promotor/visits/${visit(0).id}/rupture/confirm`, { productIds }))
+  await rupture([], 'com a lista errada')
+  await rupture(appRupture.missing.map((p) => p.id), 'com a lista certa')
+
+  await lunch() // com atendimento aberto
+  if (await checkout(0)) {
+    await lunch()
+    await lunch() // de novo
+    await photo(0, 'VENCIMENTO') // atendimento já encerrado
+    await justify(1, true) // na volta do almoço, longe do cliente
+    await justify(1)
+
+    // Cliente extra, com o id gerado pelo app
+    const extraId = newId()
+    const addExtra = (id: string, label: string) =>
+      both(`cliente extra ${label}`, { type: 'addExtra', visitId: id, clientId: extraClient.id }, () => call(token, 'POST', '/promotor/visits', { clientId: extraClient.id, id }))
+    await addExtra(extraId, 'novo')
+    await addExtra(newId(), 'repetido')
+
+    // Abrir o extra com o terceiro cliente aberto: o esquecido é encerrado sozinho
+    await checkin(2)
+    const extraIndex = state.day.visits.findIndex((v) => v.id === extraId)
+    await checkin(extraIndex)
+    await endDay() // com atendimento aberto
+    await justify(extraIndex)
+    await endDay()
+    await checkin(0) // roteiro encerrado
+  }
+  await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: [] })
 }
 
 await prisma.$disconnect()

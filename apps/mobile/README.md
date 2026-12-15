@@ -54,6 +54,12 @@ As fotos chegam ao servidor e recebem uma faixa gravada na imagem com data e hor
 - **No app instalado** (development build ou APK), uma tarefa em segundo plano envia a posição mesmo com a tela desligada. No Android aparece a notificação fixa "jornada em andamento". O app pede a permissão de localização "o tempo todo".
 - As posições ficam numa fila no aparelho e são reenviadas em lote quando a internet volta.
 
+## Sem internet
+
+Com o roteiro do dia baixado, o promotor trabalha sem sinal e o app envia tudo quando a conexão volta; o supervisor vê os últimos dados baixados e as decisões dele sobem depois. Uma faixa no alto das telas mostra "Sem internet" e quantos registros aguardam envio; a tela **Envios pendentes** (em Conta) lista o que falta subir, o que o servidor não aceitou e se o celular já tem o roteiro e o catálogo do dia. O que funciona offline, o que só funciona com internet e como a fila é enviada: [README da raiz](../../README.md#modo-offline-app-do-promotor-e-do-supervisor).
+
+Para testar: abra o app com internet (o roteiro e o catálogo são baixados), ligue o modo avião, faça um atendimento inteiro, feche e abra o app, desligue o modo avião e confira no painel os horários e as fotos.
+
 ## APK e atualizações
 
 O app é distribuído como APK (sem Play Store, só Android), gerado neste computador com `deploy\gerar-apk.ps1` (antes, uma vez: `deploy\preparar-android.ps1`, que instala o Android SDK e cria a chave de assinatura), na pasta `apk\` da raiz do projeto. O código novo chega aos celulares por atualização automática (expo-updates), servida pela própria API (`/updates`) e publicada com `deploy\atualizar-app.ps1`; APK novo só quando muda a parte nativa (o script avisa). O `gerar-apk.ps1` publica o APK no servidor, e do build 3 em diante o app avisa "Nova versão do app", baixa e abre o instalador do Android (`src/lib/apkUpdate.ts`). A tela Conta (todos os perfis) mostra a versão e o código em uso e tem o botão **Buscar atualização**, que aplica na hora. Passo a passo, mensagem para os usuários e cuidados: [docs/app_android.md](../../docs/app_android.md).

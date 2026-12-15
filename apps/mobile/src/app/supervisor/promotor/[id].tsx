@@ -7,6 +7,7 @@ import { ReorderList } from '@/features/ReorderList'
 import { VisitCard } from '@/features/VisitCard'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
+import { QUEUED_NOTICE, sendDecision } from '@/lib/offline/decisions'
 import { addDays, DEFAULT_MODULES, formatLongDate, formatShortDay, formatTime, isDefaultStructure, MODULE_ORDER, moduleLabels, placeOf, structureLabel } from '@/lib/format'
 import { borders, colors, radius, sizes, space, type as typeScale } from '@/lib/theme'
 import type { Client, PermissionTypeDef, ScheduledVisit, SupervisorDay, Visit, VisitModule } from '@/lib/types'
@@ -116,11 +117,16 @@ export default function PromotorDia() {
     setBusy(true)
     setError(null)
     try {
-      await api('/supervisor/permissions', { body: { promotorId: day.promotor.id, note: note.trim() || undefined, ...payload } })
+      const res = await sendDecision(
+        '/supervisor/permissions',
+        { body: { promotorId: day.promotor.id, note: note.trim() || undefined, ...payload } },
+        { label: `Liberação direta · ${day.promotor.name}`, refs: [] },
+      )
       closeAll()
       emitBadgesChanged()
       await query.reload()
-      Alert.alert('Liberação concedida', 'O promotor já vê a mudança no app dele.')
+      if (res.queued) Alert.alert('Liberação guardada', `${QUEUED_NOTICE} O promotor só vê a liberação depois disso.`)
+      else Alert.alert('Liberação concedida', 'O promotor já vê a mudança no app dele.')
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -142,23 +148,29 @@ export default function PromotorDia() {
     setError(null)
     try {
       const title = activityTitle.trim()
-      await api(`/supervisor/promotores/${day.promotor.id}/scheduled-visits`, {
-        body: {
-          clientId: client.id,
-          date: scheduleDate,
-          note: note.trim() || undefined,
-          modules,
-          activity: modules.includes('ATIVIDADES') && title ? { title, requiresPhoto: activityPhoto } : undefined,
+      const res = await sendDecision(
+        `/supervisor/promotores/${day.promotor.id}/scheduled-visits`,
+        {
+          body: {
+            clientId: client.id,
+            date: scheduleDate,
+            note: note.trim() || undefined,
+            modules,
+            activity: modules.includes('ATIVIDADES') && title ? { title, requiresPhoto: activityPhoto } : undefined,
+          },
         },
-      })
+        { label: `Visita pontual · ${client.name} · ${day.promotor.name}`, refs: [] },
+      )
       closeAll()
       await query.reload()
-      Alert.alert(
-        'Visita pontual incluída',
-        scheduleDate === day.date
-          ? `${client.name} entrou no fim do roteiro de hoje do promotor.`
-          : `${client.name} vai aparecer no roteiro do promotor em ${formatLongDate(scheduleDate)}.`,
-      )
+      if (res.queued) Alert.alert('Visita pontual guardada', `${QUEUED_NOTICE} ${client.name} entra no roteiro do promotor depois disso.`)
+      else
+        Alert.alert(
+          'Visita pontual incluída',
+          scheduleDate === day.date
+            ? `${client.name} entrou no fim do roteiro de hoje do promotor.`
+            : `${client.name} vai aparecer no roteiro do promotor em ${formatLongDate(scheduleDate)}.`,
+        )
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -174,9 +186,10 @@ export default function PromotorDia() {
         style: 'destructive',
         onPress: async () => {
           try {
-            await api(`/supervisor/scheduled-visits/${s.id}`, { method: 'DELETE' })
+            const res = await sendDecision(`/supervisor/scheduled-visits/${s.id}`, { method: 'DELETE' }, { label: `Visita pontual removida · ${s.clientName}`, refs: [] })
             closeAll()
             await query.reload()
+            if (res.queued) Alert.alert('Remoção guardada', QUEUED_NOTICE)
           } catch (e) {
             Alert.alert('Não foi possível remover', errorMessage(e))
           }

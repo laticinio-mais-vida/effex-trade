@@ -1,6 +1,7 @@
 import { prisma, type Prisma } from '../db'
 import { fromDbDate, toDbDate, todayIn } from '../lib/dates'
 import { badRequest, conflict, notFound, ruleViolation } from '../lib/errors'
+import { isOfflineOp, opNow } from '../lib/moment'
 import { assertMonthsOpen, reviewFromDate } from './justification-reviews'
 import { getSettings } from './settings'
 
@@ -85,32 +86,36 @@ export async function justifyLate(promotorId: string, items: LateJustification[]
   if (new Set(items.map((i) => i.visitId)).size !== items.length) throw badRequest('Há um cliente repetido nas justificativas.')
   const where = await lateWhere(promotorId)
   if (!where) throw conflict('Não há clientes de dias anteriores para justificar.', 'ROTEIRO_MUDOU')
+  const offline = isOfflineOp()
 
   const settings = await getSettings(promotorId)
   const min = settings.justificationMinLength
   const [visits, reasons] = await Promise.all([
     prisma.visit.findMany({ where: { ...where, id: { in: items.map((i) => i.visitId) } }, select: { id: true, client: { select: { name: true } } } }),
-    prisma.justificationReason.findMany({ where: { id: { in: items.map((i) => i.reasonId) }, active: true }, select: { id: true } }),
+    prisma.justificationReason.findMany({ where: { id: { in: items.map((i) => i.reasonId) }, ...(offline ? {} : { active: true }) }, select: { id: true } }),
   ])
+  // Justificado offline: cliente que deixou de estar pendente até o envio chegar (o administrador justificou pelo
+  // promotor) fica de fora, e os demais entram
+  if (offline) items = items.filter((i) => visits.some((v) => v.id === i.visitId))
   if (visits.length !== items.length) {
     throw conflict('Um dos clientes não está mais pendente. Atualize a lista.', 'ROTEIRO_MUDOU')
   }
   for (const item of items) {
     if (!reasons.some((r) => r.id === item.reasonId)) throw badRequest('Motivo de justificativa inválido.')
-    if ((item.text?.trim().length ?? 0) < min) {
+    if (!offline && (item.text?.trim().length ?? 0) < min) {
       const client = visits.find((v) => v.id === item.visitId)?.client.name ?? 'cliente'
       throw ruleViolation(`Descreva a justificativa de ${client} com pelo menos ${min} caracteres.`, 'JUSTIFICATIVA_CURTA', { visitId: item.visitId })
     }
   }
 
-  const now = new Date()
+  const now = opNow()
   await prisma.$transaction(async (tx) => {
     for (const item of items) {
       const { count } = await tx.visit.updateMany({
         where: { id: item.visitId, promotorId, status: 'PENDENTE' },
-        data: { status: 'JUSTIFICADA', justificationReasonId: item.reasonId, justificationText: item.text!.trim(), justifiedAt: now },
+        data: { status: 'JUSTIFICADA', justificationReasonId: item.reasonId, justificationText: (item.text ?? '').trim(), justifiedAt: now },
       })
-      if (count === 0) throw conflict('Um dos clientes não está mais pendente. Atualize a lista.', 'ROTEIRO_MUDOU')
+      if (count === 0 && !offline) throw conflict('Um dos clientes não está mais pendente. Atualize a lista.', 'ROTEIRO_MUDOU')
     }
   })
   return { justified: items.length, remaining: await countLateJustifications(promotorId) }

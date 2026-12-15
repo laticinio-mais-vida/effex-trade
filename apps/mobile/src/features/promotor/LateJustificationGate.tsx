@@ -5,9 +5,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Banner, Button, Card, ErrorView, Field, LoadingView, Muted, Screen, SectionTitle, styles, TextAction } from '@/components/ui'
 import { useDay } from '@/features/promotor/DayContext'
 import { ReasonOptions } from '@/features/promotor/ReasonOptions'
-import { api, ApiError, errorMessage } from '@/lib/api'
+import { ApiError, errorMessage } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { formatLongDate } from '@/lib/format'
+import { flushOutbox, useOutbox } from '@/lib/offline/outbox'
+import { papi } from '@/lib/offline/promotor'
 import { borders, colors, elevated, sizes, space, type } from '@/lib/theme'
 import { useQuery } from '@/lib/useQuery'
 
@@ -28,9 +30,46 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  */
 export function LateJustificationGate() {
   const { day } = useDay()
+  const outbox = useOutbox()
   const locked = !!day?.lateJustifications && day.lateJustifications > 0
   if (!locked) return null
+  // O promotor trabalhou sem internet e os registros ainda estão subindo: para o servidor, os clientes desses dias seguem
+  // "não atendidos" até o envio chegar. Em vez de pedir justificativa do que foi atendido, o app espera o envio
+  const waiting = outbox.ops.filter((op) => op.status === 'pending' && op.path !== '/promotor/late-justifications').length
+  if (waiting > 0) return <SendingGate waiting={waiting} online={outbox.online} sending={outbox.sending} />
   return <LateJustificationScreen />
+}
+
+function SendingGate({ waiting, online, sending }: { waiting: number; online: boolean; sending: boolean }) {
+  const insets = useSafeAreaInsets()
+  const [busy, setBusy] = useState(false)
+  return (
+    <Modal visible animationType="fade" statusBarTranslucent onRequestClose={() => {}}>
+      <View style={{ flex: 1, backgroundColor: colors.fundo, paddingTop: insets.top + space.md, paddingHorizontal: space.lg, gap: space.md }}>
+        <Text style={type.titulo}>Enviando seus registros</Text>
+        <Banner
+          tone={online ? 'info' : 'warning'}
+          text={`${plural(waiting, 'registro feito', 'registros feitos')} sem internet ainda ${waiting === 1 ? 'não chegou' : 'não chegaram'} ao servidor. ${
+            online ? 'O envio é automático e leva poucos minutos.' : 'Sem internet agora: procure sinal para o envio começar.'
+          }`}
+        />
+        <Muted>Enquanto o envio não termina, o servidor ainda não sabe dos clientes que você atendeu nos dias anteriores. Assim que terminar, o app é liberado.</Muted>
+        <Button
+          title={busy || sending ? 'Enviando...' : 'Enviar agora'}
+          loading={busy}
+          disabled={sending && !busy}
+          onPress={async () => {
+            setBusy(true)
+            try {
+              await flushOutbox()
+            } finally {
+              setBusy(false)
+            }
+          }}
+        />
+      </View>
+    </Modal>
+  )
 }
 
 /**
@@ -42,7 +81,7 @@ function LateJustificationScreen() {
   const insets = useSafeAreaInsets()
   const { reload: reloadDay } = useDay()
   const { logout } = useAuth()
-  const query = useQuery(() => api<LateList>('/promotor/late-justifications'))
+  const query = useQuery(() => papi<LateList>('/promotor/late-justifications'))
   const data = query.data
   const [selected, setSelected] = useState<string[]>([])
   const [writing, setWriting] = useState(false)
@@ -100,7 +139,7 @@ function LateJustificationScreen() {
     setBusy(true)
     setError(null)
     try {
-      const res = await api<{ justified: number; remaining: number }>('/promotor/late-justifications', {
+      const res = await papi<{ justified: number; remaining: number }>('/promotor/late-justifications', {
         body: { justifications: selected.map((visitId) => ({ visitId, reasonId, text: text.trim() })) },
       })
       setSelected([])

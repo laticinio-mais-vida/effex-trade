@@ -4,7 +4,8 @@ import { Alert } from 'react-native'
 import { EmptyState, ErrorView, LoadingView, Muted, Screen, TextAction } from '@/components/ui'
 import { useDay } from '@/features/promotor/DayContext'
 import { RequestCard } from '@/features/RequestCard'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { papi } from '@/lib/offline/promotor'
 
 export default function MinhasLiberacoes() {
   const { requests, loading, error, refreshing, refresh, reload } = useDay()
@@ -22,7 +23,7 @@ export default function MinhasLiberacoes() {
   async function cancel(id: string) {
     setCancelling(id)
     try {
-      await api(`/promotor/requests/${id}/cancel`, { method: 'POST' })
+      await papi(`/promotor/requests/${id}/cancel`, { method: 'POST' })
       await reload()
     } catch (e) {
       Alert.alert('Não foi possível cancelar', errorMessage(e))

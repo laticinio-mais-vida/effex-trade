@@ -6,6 +6,8 @@ import { Badge, Banner, Button, Card, CheckOption, DecisionPair, EmptyState, Fie
 import { FilterChip } from '@/features/audit/FilterChip'
 import { PhotoViewer, useViewerTyping, ViewerFooter, ViewerInfo } from '@/features/PhotoViewer'
 import { api, errorMessage } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
+import { sendDecision, usePendingRefs, useReloadWhenSent } from '@/lib/offline/decisions'
 import { resolveUrl } from '@/lib/config'
 import { emitBadgesChanged } from '@/lib/events'
 import { auditStatusInfo, formatDate, formatTime, MIN_JUSTIFICATION, photoPendingInfo, photoTypeLabels, todayLocal } from '@/lib/format'
@@ -146,6 +148,10 @@ export function PhotoAuditScreen() {
   )
 
   const current = items.find((p) => p.id === selected) ?? null
+  // Avaliação feita sem internet: fica guardada no celular e a foto sai da lista de pendentes até o envio
+  const waiting = usePendingRefs()
+  const shown = status === 'pendentes' ? items.filter((p) => !waiting.has(`photo:${p.id}`)) : items
+  useReloadWhenSent(useCallback(() => void load(1, 'refresh'), [load]))
 
   // Depois de decidir, a próxima foto abre sozinha (em qualquer filtro), como no painel
   function onAudited(updated: AuditPhoto) {
@@ -196,7 +202,7 @@ export function PhotoAuditScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.fundo }}>
       <FlatList
-        data={items}
+        data={shown}
         keyExtractor={(p) => p.id}
         contentContainerStyle={{ padding: space.lg, paddingBottom: space.xxl + space.sm }}
         ListHeaderComponent={header}
@@ -384,6 +390,7 @@ function AuditLine({ audit, title }: { audit: Audit; title: string }) {
 }
 
 function AuditPanel({ photo, onAudited }: { photo: AuditPhoto; onAudited: (p: AuditPhoto) => void }) {
+  const { user } = useAuth()
   const [rejecting, setRejecting] = useState(false)
   const [justification, setJustification] = useState('')
   const [busy, setBusy] = useState<'APROVADA' | 'REPROVADA' | null>(null)
@@ -396,10 +403,15 @@ function AuditPanel({ photo, onAudited }: { photo: AuditPhoto; onAudited: (p: Au
     setBusy(statusValue)
     setError(null)
     try {
-      const updated = await api<AuditPhoto>(`/audit/photos/${photo.id}`, {
-        body: { status: statusValue, justification: statusValue === 'REPROVADA' ? justification.trim() : undefined },
-      })
-      onAudited(updated)
+      const reason = statusValue === 'REPROVADA' ? justification.trim() : undefined
+      const res = await sendDecision<AuditPhoto>(
+        `/audit/photos/${photo.id}`,
+        { body: { status: statusValue, justification: reason } },
+        { label: `${statusValue === 'APROVADA' ? 'Aprovação' : 'Reprovação'} de foto · ${photo.client.name}`, refs: [`photo:${photo.id}`] },
+      )
+      // Sem internet a avaliação ficou na fila: a tela segue para a próxima foto como se já tivesse sido gravada
+      const mine = { id: `fila-${photo.id}`, status: statusValue, justification: reason ?? null, createdAt: new Date().toISOString(), auditor: { id: user?.id ?? '', name: user?.name ?? '', role: user?.role ?? 'SUPERVISOR' }, review: null }
+      onAudited(res.queued ? { ...photo, myAudit: mine } : res.data)
     } catch (e) {
       setError(errorMessage(e))
     } finally {

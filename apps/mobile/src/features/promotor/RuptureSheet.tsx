@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ActivityIndicator, Alert, Text, View } from 'react-native'
 import { Banner, Button, Muted, Sheet, styles } from '@/components/ui'
-import { api, ApiError, errorMessage } from '@/lib/api'
+import { ApiError, errorMessage } from '@/lib/api'
 import { formatTime } from '@/lib/format'
+import { papi } from '@/lib/offline/promotor'
 import { colors, space } from '@/lib/theme'
 import type { RuptureInfo, Visit } from '@/lib/types'
 
@@ -17,7 +18,7 @@ export function RuptureSheet({ visible, visitId, onClose, onConfirmed }: { visib
 
   const load = useCallback(async () => {
     try {
-      setInfo(await api<RuptureInfo>(`/promotor/visits/${visitId}/rupture`))
+      setInfo(await papi<RuptureInfo>(`/promotor/visits/${visitId}/rupture`))
       setError(null)
     } catch (e) {
       setError(errorMessage(e))
@@ -34,7 +35,7 @@ export function RuptureSheet({ visible, visitId, onClose, onConfirmed }: { visib
     if (!info) return
     setBusy(true)
     try {
-      const visit = await api<Visit>(`/promotor/visits/${visitId}/rupture/confirm`, { body: { productIds: info.missing.map((p) => p.id) } })
+      const visit = await papi<Visit>(`/promotor/visits/${visitId}/rupture/confirm`, { body: { productIds: info.missing.map((p) => p.id) } })
       onConfirmed(visit)
     } catch (e) {
       if (e instanceof ApiError && e.code === 'LISTA_MUDOU') {

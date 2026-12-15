@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router'
 import { useState } from 'react'
 import { Alert, Text } from 'react-native'
 import { Banner, Button, Card, Field, Muted, Screen, SectionTitle, styles } from '@/components/ui'
@@ -5,9 +6,12 @@ import { AppVersionCard } from '@/features/AppVersionCard'
 import { api, errorMessage } from '@/lib/api'
 import { roleLabels, useAuth } from '@/lib/auth'
 import { apiUrl } from '@/lib/config'
+import { useOutbox } from '@/lib/offline/outbox'
 
 export function AccountScreen({ extra }: { extra?: React.ReactNode }) {
   const { user, logout } = useAuth()
+  const router = useRouter()
+  const outbox = useOutbox()
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [busy, setBusy] = useState(false)
@@ -57,14 +61,31 @@ export function AccountScreen({ extra }: { extra?: React.ReactNode }) {
       </Card>
       <AppVersionCard />
       <Button
+        title={outbox.pending > 0 ? `Envios pendentes (${outbox.pending})` : 'Envios pendentes'}
+        variant="secondary"
+        onPress={() => router.push('/envios')}
+      />
+      <Button
         title="Sair"
         variant="exit"
-        onPress={() =>
+        onPress={() => {
+          // O que foi feito sem internet está guardado neste celular, no nome deste usuário: sair antes do envio deixa o
+          // trabalho parado aqui até ele entrar de novo
+          if (outbox.pending > 0) {
+            return Alert.alert(
+              'Há registros não enviados',
+              `${outbox.pending} ${outbox.pending === 1 ? 'registro feito' : 'registros feitos'} sem internet ainda ${outbox.pending === 1 ? 'está' : 'estão'} só neste celular. Conecte à internet e espere o envio terminar antes de sair.`,
+              [
+                { text: 'Fechar', style: 'cancel' },
+                { text: 'Ver envios pendentes', onPress: () => router.push('/envios') },
+              ],
+            )
+          }
           Alert.alert('Sair do app?', user.role === 'PROMOTOR' ? 'O envio da sua localização será interrompido.' : undefined, [
             { text: 'Cancelar', style: 'cancel' },
             { text: 'Sair', style: 'destructive', onPress: () => void logout() },
           ])
-        }
+        }}
       />
     </Screen>
   )

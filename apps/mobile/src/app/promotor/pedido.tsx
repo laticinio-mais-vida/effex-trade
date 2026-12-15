@@ -4,7 +4,8 @@ import { Alert, Pressable, Text } from 'react-native'
 import { Banner, Button, Card, Field, Muted, Screen, SectionTitle, styles } from '@/components/ui'
 import { ClientSearch } from '@/features/ClientSearch'
 import { permissionLabels, useDay } from '@/features/promotor/DayContext'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { papi } from '@/lib/offline/promotor'
 import { getQuickLocation } from '@/lib/location'
 import { type as typeScale } from '@/lib/theme'
 import type { Client } from '@/lib/types'
@@ -47,7 +48,7 @@ export default function PedidoLiberacao() {
     setError(null)
     try {
       const loc = await getQuickLocation()
-      await api('/promotor/requests', {
+      await papi('/promotor/requests', {
         body: {
           type,
           visitId,
@@ -101,7 +102,7 @@ export default function PedidoLiberacao() {
           <SectionTitle>Cliente substituto</SectionTitle>
           {replacement ? <Banner tone="success" text={`Selecionado: ${replacement.name}`} /> : null}
           <ClientSearch
-            fetcher={(search) => api<Client[]>(`/promotor/clients${search ? `?search=${encodeURIComponent(search)}` : ''}`)}
+            fetcher={(search) => papi<Client[]>(`/promotor/clients${search ? `?search=${encodeURIComponent(search)}` : ''}`)}
             onSelect={setReplacement}
             selectedId={replacement?.id}
           />

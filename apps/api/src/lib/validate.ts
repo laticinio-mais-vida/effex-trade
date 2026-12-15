@@ -14,6 +14,8 @@ export function parse<T extends z.ZodType>(schema: T, data: unknown): z.infer<T>
 
 export const zDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use o formato AAAA-MM-DD')
 export const zId = z.string().min(1).max(64)
+/** Id gerado pelo app para o que nasce sem internet (cliente extra, foto). */
+export const zNewId = z.string().regex(/^[A-Za-z0-9_-]{16,40}$/, 'identificador inválido')
 export const zLat = z.number().min(-90).max(90)
 export const zLng = z.number().min(-180).max(180)
 

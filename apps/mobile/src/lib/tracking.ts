@@ -6,6 +6,9 @@ import * as TaskManager from 'expo-task-manager'
 import { api, getToken } from './api'
 import { colors } from './theme'
 import { distanceMeters } from './location'
+import { flushOutbox } from './offline/outbox'
+// Carregado aqui para valer também na tarefa de segundo plano: é ele que acerta a cópia do dia depois de cada envio
+import './offline/promotor'
 
 /**
  * Rastreamento do promotor durante a jornada.
@@ -145,6 +148,8 @@ export async function clearTrackingData() {
 TaskManager.defineTask<{ locations: Location.LocationObject[] }>(LOCATION_TASK, async ({ data, error }) => {
   if (error || !data?.locations) return
   await recordLocations(data.locations)
+  // A cada ponto de GPS da jornada, tenta também enviar o que foi feito sem internet (inclusive com o app em segundo plano)
+  await flushOutbox().catch(() => {})
 })
 
 /**

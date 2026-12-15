@@ -1,7 +1,8 @@
 import { useCallback, useState } from 'react'
 import { Alert, Text } from 'react-native'
 import { Button, Muted, PromptSheet, Sheet, styles } from '@/components/ui'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { papi } from '@/lib/offline/promotor'
 import { describeFlag, useTimingFlags } from '@/lib/timing'
 import type { TimingFlag } from '@/lib/types'
 
@@ -37,7 +38,7 @@ export function TimingPrompt() {
         confirmLabel="Enviar"
         onConfirm={async (text) => {
           try {
-            await api(`/promotor/time-flags/${current!.id}/justify`, { body: { text } })
+            await papi(`/promotor/time-flags/${current!.id}/justify`, { body: { text } })
             next()
           } catch (e) {
             Alert.alert('Não foi possível enviar', errorMessage(e))

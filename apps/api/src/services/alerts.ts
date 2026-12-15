@@ -47,6 +47,21 @@ export async function checkLunchAlerts(now = new Date()) {
   }
 }
 
+/**
+ * O promotor voltou do almoço sem internet e o registro só chegou depois: o servidor achou que o almoço continuava e
+ * avisou o supervisor. Se, com o horário certo da volta, o almoço não passou do limite, o alerta (ainda sem "ciente")
+ * é apagado. Chamado depois das ações feitas offline (services/visits.ts).
+ */
+export async function dropFalseLunchAlert(db: Prisma.TransactionClient | typeof prisma, workDayId: string) {
+  const alert = await db.alert.findFirst({ where: { type: ALERT_LUNCH, workDayId, acknowledgedAt: null }, include: { workDay: true } })
+  const start = alert?.workDay?.lunchStartedAt
+  const end = alert?.workDay?.lunchEndedAt
+  if (!alert || !start || !end) return
+  const limit = (await getSettings(alert.promotorId)).lunchAlertMinutes
+  if (limit > 0 && (end.getTime() - start.getTime()) / 60_000 >= limit) return
+  await db.alert.delete({ where: { id: alert.id } })
+}
+
 export const alertInclude = {
   promotor: { select: { id: true, name: true, phone: true } },
   acknowledgedBy: { select: { id: true, name: true } },

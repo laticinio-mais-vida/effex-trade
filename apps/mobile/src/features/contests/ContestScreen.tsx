@@ -5,6 +5,8 @@ import { ActivityIndicator, Alert, FlatList, Keyboard, RefreshControl, Text, Vie
 import { Badge, Banner, Button, Card, DecisionPair, EmptyState, Field, Muted, Row, Segmented, styles } from '@/components/ui'
 import { PhotoViewer, useViewerTyping, ViewerFooter, ViewerInfo } from '@/features/PhotoViewer'
 import { api, errorMessage } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
+import { sendDecision, usePendingRefs, useReloadWhenSent } from '@/lib/offline/decisions'
 import { resolveUrl } from '@/lib/config'
 import { emitBadgesChanged } from '@/lib/events'
 import { auditStatusInfo, contestStatusInfo, formatDate, formatDateTime, formatTime, MIN_JUSTIFICATION, photoTypeLabels, roleLabels } from '@/lib/format'
@@ -68,6 +70,10 @@ export function ContestScreen() {
   )
 
   const current = items.find((c) => c.id === selected) ?? null
+  // Decisão tomada sem internet: fica guardada no celular e sai da lista "aguardando" até o envio
+  const waiting = usePendingRefs()
+  const shown = state === 'pendentes' ? items.filter((c) => !waiting.has(`contest:${c.id}`)) : items
+  useReloadWhenSent(useCallback(() => void load(1, 'refresh'), [load]))
 
   // Depois de decidir, a próxima contestação abre sozinha (em qualquer filtro)
   function onDecided(updated: SupervisorContest) {
@@ -107,7 +113,7 @@ export function ContestScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.fundo }}>
       <FlatList
-        data={items}
+        data={shown}
         keyExtractor={(c) => c.id}
         contentContainerStyle={{ padding: space.lg, paddingBottom: space.xxl + space.sm }}
         ListHeaderComponent={header}
@@ -163,6 +169,7 @@ function ContestRow({ contest, onPress }: { contest: SupervisorContest; onPress:
 }
 
 function DecidePanel({ contest, onDecided }: { contest: SupervisorContest; onDecided: (c: SupervisorContest) => void }) {
+  const { user } = useAuth()
   const [denying, setDenying] = useState(false)
   const [response, setResponse] = useState('')
   const [busy, setBusy] = useState<'ACEITA' | 'NEGADA' | null>(null)
@@ -177,11 +184,16 @@ function DecidePanel({ contest, onDecided }: { contest: SupervisorContest; onDec
     setBusy(decision)
     setError(null)
     try {
-      const updated = await api<SupervisorContest>(`/supervisor/contests/${contest.id}/decide`, {
-        body: { decision, response: decision === 'NEGADA' ? response.trim() : undefined },
-      })
+      const answer = decision === 'NEGADA' ? response.trim() : undefined
+      const res = await sendDecision<SupervisorContest>(
+        `/supervisor/contests/${contest.id}/decide`,
+        { body: { decision, response: answer } },
+        { label: `Contestação ${decision === 'ACEITA' ? 'aceita' : 'negada'} · ${contest.promotor.name}`, refs: [`contest:${contest.id}`] },
+      )
       setDenying(false)
-      onDecided(updated)
+      // Sem internet a decisão ficou na fila: a tela segue para a próxima como se já tivesse sido gravada
+      const decided = { status: decision, response: answer ?? null, decidedAt: new Date().toISOString(), decidedBy: { id: user?.id ?? '', name: user?.name ?? '' } }
+      onDecided(res.queued ? { ...contest, ...decided } : res.data)
     } catch (e) {
       setError(errorMessage(e))
     } finally {

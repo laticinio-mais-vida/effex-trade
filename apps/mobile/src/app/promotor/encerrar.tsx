@@ -4,8 +4,11 @@ import { Alert, Switch, Text, View } from 'react-native'
 import { Banner, Button, Card, Field, LoadingView, Muted, Row, Screen, styles } from '@/components/ui'
 import { dayClosed, useDay } from '@/features/promotor/DayContext'
 import { ReasonOptions } from '@/features/promotor/ReasonOptions'
-import { api, ApiError, errorMessage } from '@/lib/api'
+import { ApiError, errorMessage } from '@/lib/api'
 import { getQuickLocation } from '@/lib/location'
+import { pendingOps } from '@/lib/offline/outbox'
+import { papi } from '@/lib/offline/promotor'
+import { scheduleUploadReminder } from '@/lib/offline/reminder'
 import { borders, colors, elevated, space } from '@/lib/theme'
 import { cancelTimeAlerts } from '@/lib/timing'
 import { flushQueue, stopTracking } from '@/lib/tracking'
@@ -51,7 +54,7 @@ export default function EncerrarRoteiro() {
       // Antes de encerrar, manda as posições ainda guardadas no celular (o km percorrido do dia é calculado logo depois).
       // Sem internet boa, não segura o encerramento por mais de 10 s: elas vão depois.
       await Promise.race([flushQueue(), new Promise((resolve) => setTimeout(resolve, 10_000))])
-      await api('/promotor/day/end', {
+      await papi('/promotor/day/end', {
         body: {
           latitude: loc?.latitude,
           longitude: loc?.longitude,
@@ -61,7 +64,16 @@ export default function EncerrarRoteiro() {
       await stopTracking()
       void cancelTimeAlerts()
       await reload()
-      Alert.alert('Roteiro encerrado', 'Bom descanso!', [{ text: 'OK', onPress: () => router.back() }])
+      // Com o roteiro encerrado o envio em segundo plano para: o que ficou no celular sobe quando o app for aberto com internet
+      const waiting = (await pendingOps()).length
+      if (waiting > 0) void scheduleUploadReminder(waiting)
+      Alert.alert(
+        'Roteiro encerrado',
+        waiting > 0
+          ? `Bom descanso!\n\n${waiting} ${waiting === 1 ? 'registro de hoje ainda está' : 'registros de hoje ainda estão'} só neste celular, esperando internet. Quando tiver sinal, abra o app para enviar.`
+          : 'Bom descanso!',
+        [{ text: 'OK', onPress: () => router.back() }],
+      )
     } catch (e) {
       if (e instanceof ApiError) {
         if (e.code === 'JUSTIFICATIVA_CURTA' && e.details?.visitId) {

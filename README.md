@@ -119,7 +119,7 @@ Para criar uma regra nova: acrescente o campo em `settingsSchema`, `defaultSetti
 Cada trecho vai da saída de um cliente (check-out) até a abertura do seguinte (check-in). O relatório mostra dois números:
 
 - **Km pela rota:** caminho mais curto de carro entre a localização cadastrada de um cliente e a do seguinte (sem ela, onde foi a saída e o check-in), calculado na hora pelo servidor de rotas (OSRM, [infra/osrm](infra/osrm/README.md)); sem ele, em linha reta. **É o que conta no km:** se o promotor sai no meio do expediente para resolver alguma coisa pessoal, o desvio não entra. O trecho com almoço no meio conta inteiro, de um cliente ao outro. A sugestão de ordenação dos roteiros usa as mesmas distâncias.
-- **Km percorrido (GPS):** o caminho que o celular registrou no trecho, com os pontos encaixados nas ruas pelo mesmo servidor (`src/services/gps-km.ts`). O almoço não conta: do início dele até a volta (a abertura do próximo cliente, ou uma justificativa, ou o encerramento do dia) o trecho fica sem km. Antes do encaixe saem os pontos de GPS falso, os com margem de erro acima de 100 m, os saltos que vão e voltam acima de 180 km/h, as paradas (3 min ou mais num raio de 150 m: o rabisco que o GPS desenha dentro de uma loja vira um ponto só; um pulo para fora do raio que volta em até 2 min também é da parada) e os "pulos" com o promotor parado (menos de 50 m ou da margem de erro do ponto). Onde faltam pontos por mais de dois intervalos de envio (sem sinal, celular desligado ou sem permissão), aquele pedaço é a rota estimada e o trecho fica marcado ("parte estimada" ou "estimado"). É calculado uma vez, 5 minutos depois que o dia é encerrado (o dia esquecido aberto, depois da meia-noite), e gravado em `VisitSession.gpsMeters`: o relatório só lê e o número não muda. Em produção, sem o servidor de rotas o dia espera o servidor voltar; no computador, sem `OSRM_URL`, os pontos são ligados em linha reta.
+- **Km percorrido (GPS):** o caminho que o celular registrou no trecho, com os pontos encaixados nas ruas pelo mesmo servidor (`src/services/gps-km.ts`). O almoço não conta: do início dele até a volta (a abertura do próximo cliente, ou uma justificativa, ou o encerramento do dia) o trecho fica sem km. Antes do encaixe saem os pontos de GPS falso, os com margem de erro acima de 100 m, os saltos que vão e voltam acima de 180 km/h, as paradas (3 min ou mais num raio de 150 m: o rabisco que o GPS desenha dentro de uma loja vira um ponto só; um pulo para fora do raio que volta em até 2 min também é da parada) e os "pulos" com o promotor parado (menos de 50 m ou da margem de erro do ponto). Onde faltam pontos por mais de dois intervalos de envio (sem sinal, celular desligado ou sem permissão), aquele pedaço é a rota estimada e o trecho fica marcado ("parte estimada" ou "estimado"). É calculado 5 minutos depois que o dia é encerrado (o dia esquecido aberto, depois da meia-noite) e gravado em `VisitSession.gpsMeters`: o relatório só lê. O número só muda se chegarem depois atendimentos ou pontos de GPS de um dia feito sem internet: aí a conta é apagada e refeita na rodada seguinte (`resetGpsKm` em `src/services/workdays.ts`). Em produção, sem o servidor de rotas o dia espera o servidor voltar; no computador, sem `OSRM_URL`, os pontos são ligados em linha reta.
 
 O km percorrido não entra no km do dia: serve para conferir. A diferença entre os dois mostra desvios e trajetos fora do esperado. No trecho com almoço, o km pela rota é o caminho inteiro entre os dois clientes e o km percorrido é só o que veio antes do almoço (e depois dele, se a volta foi uma justificativa); por isso a diferença usa só os trechos sem almoço.
 
@@ -158,15 +158,46 @@ Compara o **tempo em cada cliente** e o **deslocamento** (do check-out do client
 
 Ficam em `apps/api/src/services/permissions.ts`, cada um com `validate` (o pedido ainda faz sentido?) e `apply` (o que muda quando aprovado). Hoje: check-in fora da cerca, liberar sem fotos, alterar ordem de atendimento e substituir cliente. Para criar outro, acrescente um item na lista `permissionTypes`; o pedido, a aprovação, o histórico e o relatório já funcionam para ele.
 
+## Modo offline (app do promotor e do supervisor)
+
+O painel web e a sincronização com o ERP só funcionam com internet. O app trabalha sem ela, e envia sozinho quando a conexão volta.
+
+**Promotor.** Com o roteiro do dia baixado (o app precisa abrir com internet uma vez por dia), ele faz sem sinal: check-in e check-out na cerca, fotos, produtos, ruptura, contagem de estoque, atividades, almoço, justificativa, cliente extra e encerramento do roteiro. Só com internet: login, baixar o roteiro do dia, abrir atendimento fora da cerca, qualquer pedido ao supervisor (cerca, ordem, troca de cliente, dispensa de fotos), reabrir o roteiro encerrado, incluir de novo um cliente justificado, atualizar a localização do cliente, contestar foto e justificar desvio de tempo. O cliente extra incluído offline só mostra as atividades extras dele depois do envio. Os avisos de tempo acima do normal também só aparecem depois do envio.
+
+**Supervisor (e vendedor).** As telas mostram os últimos dados baixados, com o horário deles na faixa do alto. As decisões (aprovar ou negar pedido, ciente, avaliar foto, conferir auditoria, contestação, justificativa, liberação direta, visita pontual) ficam guardadas e sobem depois; o item aparece como "aguardando envio". Fotos, só as que já tinham sido abertas.
+
+Como funciona:
+
+| Peça | Onde | O que faz |
+|---|---|---|
+| Fila de envio | `apps/mobile/src/lib/offline/outbox.ts` | Guarda em arquivo cada ação feita sem internet e envia em ordem, uma por vez: ao guardar, quando a rede volta, ao abrir o app e a cada ponto de GPS da jornada (inclusive em segundo plano). A ação recusada pelo servidor não trava a fila: aparece em Envios pendentes (tela Conta), com o motivo. |
+| Regras no celular | `apps/mobile/src/lib/offline/engine.ts` | Espelho de `apps/api/src/services/visits.ts`: confere e aplica cada ação na cópia do dia guardada no celular. **Regra nova ou alterada no servidor precisa ser repetida aqui.** |
+| Camada do promotor | `apps/mobile/src/lib/offline/promotor.ts` | `papi`: com internet e fila vazia, chama a API na hora; sem resposta, usa as regras do celular e a fila. Guarda o dia (`/promotor/day`) e o catálogo (`/promotor/offline-catalog`: produtos, mix por cliente e clientes da área). |
+| Decisões do supervisor | `apps/mobile/src/lib/offline/decisions.ts` | Mesma fila, sem regra no celular: o servidor confere quando a decisão chega. |
+| Leituras guardadas | `apps/mobile/src/lib/offline/read-cache.ts` | Última resposta de cada consulta; sem conexão, a tela mostra essa. |
+| Envio repetido não duplica | `apps/api/src/lib/client-ops.ts` | Cada ação vai com um identificador (`X-Op-Id`, tabela `ClientOp`); reenviada, o servidor devolve a resposta da primeira vez. |
+| Horário da ação | `apps/api/src/lib/moment.ts` | A ação feita offline chega com o horário do celular (`X-Occurred-At`), aceito como está, até 7 dias depois e nunca no futuro. Os serviços do promotor usam `opNow()` e `opToday()` no lugar de `new Date()` e `todayIn()`. |
+
+Regras do envio de uma ação feita offline (o que foi feito em campo é gravado):
+
+- O servidor não repete as conferências que o app já fez com o roteiro que tinha baixado (ordem, sequência de fotos, tempo mínimo, cerca no check-out, mix, trava de justificativa). Continuam valendo: de quem é a visita, o status dela, o roteiro encerrado e o GPS falso (`strict()` em `services/visits.ts`).
+- Cliente tirado do roteiro no painel enquanto o promotor estava sem internet, e atendido assim mesmo, volta ao dia como cliente extra.
+- Se a localização do cliente mudou no painel e o check-in ficou fora da cerca, a visita entra marcada como fora da cerca, sem pedido de liberação.
+- O km do dia e o alerta de almoço longo já gerados são refeitos com os horários certos.
+- O horário vem do relógio do celular: não há marca nem conferência no painel.
+- O que não foi enviado existe só no celular: celular perdido, app desinstalado ou "limpar dados" antes do envio perde o trabalho.
+
 ## Testes
 
 Com a API rodando e o seed carregado:
 
 ```bash
 cd apps/api
-npm run smoke        # verificações de ponta a ponta (login, cerca, ordem, fachada, sequência, ruptura, encerramentos, liberações, auditorias, relatório, PDF)
+npm run smoke        # verificações de ponta a ponta (login, cerca, ordem, fachada, sequência, ruptura, encerramentos, liberações, auditorias, relatório, PDF, modo offline)
 npm run db:seed      # restaura os dados depois do teste
 ```
+
+O smoke também roda o mesmo dia nas regras do app (`engine.ts`) e na API e compara o resultado ("Regras do app iguais às do servidor"): se uma regra mudar só de um lado, ele falha.
 
 ## Produção
 

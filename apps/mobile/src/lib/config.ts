@@ -52,7 +52,7 @@ export async function saveApiUrl(url: string) {
   return current
 }
 
-/** URLs de foto vêm relativas (/uploads/...). */
+/** URLs de foto vêm relativas (/uploads/...). A foto tirada sem internet ainda aponta para o arquivo no celular. */
 export function resolveUrl(path: string) {
-  return /^https?:\/\//.test(path) ? path : `${apiUrl()}${path}`
+  return /^(https?|file|content):\/\//.test(path) ? path : `${apiUrl()}${path}`
 }

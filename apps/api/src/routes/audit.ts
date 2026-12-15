@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { requireRole, type AuthUser } from '../auth'
 import { PhotoType, prisma, Prisma } from '../db'
 import { addDays, fromDbDate, toDbDate, todayIn } from '../lib/dates'
+import { registerClientOps } from '../lib/client-ops'
 import { notFound } from '../lib/errors'
 import { parse, zDate, zId, zIdParam, zList, zPage } from '../lib/validate'
 import { auditBodySchema, photoToEvaluate, saveAudit } from '../services/photo-audits'
@@ -72,6 +73,8 @@ async function auditWhere(user: AuthUser, q: z.infer<typeof listQuery>): Promise
  */
 export async function auditRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireRole('VENDEDOR', 'SUPERVISOR', 'ADMIN'))
+  // Avaliação feita sem internet e reenviada pelo app não é gravada duas vezes (lib/client-ops.ts)
+  registerClientOps(app)
 
   app.get('/photos', async (req) => {
     const q = parse(listQuery, req.query)

@@ -6,6 +6,7 @@ import { RequestCard } from '@/features/RequestCard'
 import { AlertCard, fetchOpenAlerts, notifyNewAlerts, useMinuteTick } from '@/features/supervisor/alerts'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
+import { sendDecision, usePendingRefs, useReloadWhenSent } from '@/lib/offline/decisions'
 import type { PermissionRequest, SupervisorAlert } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
 
@@ -22,6 +23,14 @@ export function RequestsScreen() {
   const reload = query.reload
   const reloadAlerts = alertsQuery.reload
   useMinuteTick()
+  // Decisões tomadas sem internet ficam guardadas no celular: o pedido aparece como "aguardando envio" até subir
+  const waiting = usePendingRefs()
+  useReloadWhenSent(
+    useCallback(() => {
+      void reload()
+      void reloadAlerts()
+    }, [reload, reloadAlerts]),
+  )
 
   // Atualiza ao abrir a aba e a cada 30 s enquanto ela estiver visível
   useFocusEffect(
@@ -36,7 +45,7 @@ export function RequestsScreen() {
     }, [reload, reloadAlerts]),
   )
 
-  const alerts: SupervisorAlert[] = alertsQuery.data ?? []
+  const alerts: SupervisorAlert[] = (alertsQuery.data ?? []).filter((a) => !waiting.has(`alert:${a.id}`))
   const refreshAll = () => {
     void alertsQuery.refresh()
     return query.refresh()
@@ -51,7 +60,11 @@ export function RequestsScreen() {
 
   async function decide(request: PermissionRequest, approve: boolean, note: string, updateLocation?: boolean) {
     try {
-      await api(`/supervisor/requests/${request.id}/decide`, { body: { approve, note: note || undefined, updateClientLocation: updateLocation || undefined } })
+      await sendDecision(
+        `/supervisor/requests/${request.id}/decide`,
+        { body: { approve, note: note || undefined, updateClientLocation: updateLocation || undefined } },
+        { label: `${approve ? 'Aprovação' : 'Negativa'} · ${request.typeLabel} · ${request.promotor.name}`, refs: [`request:${request.id}`] },
+      )
       setDeciding(null)
       emitBadgesChanged()
       await reload()
@@ -89,6 +102,9 @@ export function RequestsScreen() {
           request={r}
           showPromotor
           actions={
+            waiting.has(`request:${r.id}`) ? (
+              <Muted>Sua decisão está guardada no celular e será enviada quando a internet voltar.</Muted>
+            ) : (
             <>
               <DecisionPair
                 negative={{ title: 'Negar', onPress: () => setDeciding({ request: r, approve: false }) }}
@@ -102,6 +118,7 @@ export function RequestsScreen() {
                 />
               ) : null}
             </>
+            )
           }
         />
       ))}

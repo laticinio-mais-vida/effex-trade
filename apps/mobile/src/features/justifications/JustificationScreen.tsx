@@ -5,6 +5,7 @@ import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, Text, Vi
 import { Badge, Banner, Button, Card, DecisionPair, EmptyState, Muted, PickerSheet, PromptSheet, Row, Segmented, styles } from '@/components/ui'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
+import { QUEUED_NOTICE, sendDecision, usePendingRefs, useReloadWhenSent } from '@/lib/offline/decisions'
 import { formatDate, formatDateTime } from '@/lib/format'
 import { borders, colors, radius, sizes, space } from '@/lib/theme'
 import type { JustificationItem, JustificationList } from '@/lib/types'
@@ -100,21 +101,30 @@ export function JustificationScreen() {
   const items = data?.items ?? []
   const total = data?.total ?? 0
   const pages = Math.max(1, Math.ceil(total / Number(pageSize)))
-  const selectable = items.filter((i) => !i.locked)
+  // Decisão tomada sem internet: fica guardada no celular, e a justificativa não pode ser marcada de novo até o envio
+  const waiting = usePendingRefs()
+  const isWaiting = (i: JustificationItem) => waiting.has(`justification:${i.id}`)
+  useReloadWhenSent(useCallback(() => void load('silent'), [load]))
+  const selectable = items.filter((i) => !i.locked && !isWaiting(i))
   const allSelected = selectable.length > 0 && selectable.every((i) => selected.includes(i.id))
 
   function toggle(item: JustificationItem) {
-    if (item.locked) return
+    if (item.locked || isWaiting(item)) return
     setSelected((prev) => (prev.includes(item.id) ? prev.filter((s) => s !== item.id) : [...prev, item.id]))
   }
 
   async function decide(decision: 'ACEITA' | 'RECUSADA', note: string) {
     try {
-      const res = await api<{ decided: number }>('/supervisor/justifications/decide', { body: { visitIds: selected, decision, note: note || undefined } })
+      const res = await sendDecision<{ decided: number }>(
+        '/supervisor/justifications/decide',
+        { body: { visitIds: selected, decision, note: note || undefined } },
+        { label: `${selected.length} justificativa(s) ${decision === 'ACEITA' ? 'aceita(s)' : 'recusada(s)'}`, refs: selected.map((id) => `justification:${id}`) },
+      )
       setDeciding(null)
       setSelected([])
       emitBadgesChanged()
-      Alert.alert(decision === 'ACEITA' ? 'Aceitas' : 'Recusadas', `${res.decided} justificativa(s) ${decision === 'ACEITA' ? 'aceita(s)' : 'recusada(s)'}.`)
+      if (res.queued) Alert.alert('Guardado', QUEUED_NOTICE)
+      else Alert.alert(decision === 'ACEITA' ? 'Aceitas' : 'Recusadas', `${res.data.decided} justificativa(s) ${decision === 'ACEITA' ? 'aceita(s)' : 'recusada(s)'}.`)
       await load('reset')
     } catch (e) {
       setDeciding(null)
@@ -197,7 +207,7 @@ export function JustificationScreen() {
             <EmptyState title={state === 'pendentes' ? 'Nenhuma justificativa esperando' : 'Nenhuma justificativa'} />
           )
         }
-        renderItem={({ item }) => <JustificationRow item={item} checked={selected.includes(item.id)} onPress={() => toggle(item)} />}
+        renderItem={({ item }) => <JustificationRow item={item} checked={selected.includes(item.id)} waiting={isWaiting(item)} onPress={() => toggle(item)} />}
       />
 
       {selected.length > 0 ? (
@@ -285,12 +295,12 @@ function FilterButton({ label, onPress }: { label: string; onPress: () => void }
   )
 }
 
-function JustificationRow({ item, checked, onPress }: { item: JustificationItem; checked: boolean; onPress: () => void }) {
+function JustificationRow({ item, checked, waiting, onPress }: { item: JustificationItem; checked: boolean; waiting: boolean; onPress: () => void }) {
   const r = item.review
   return (
     <Card onPress={onPress} style={{ flexDirection: 'row', gap: space.md, padding: space.md, ...(checked ? { borderColor: colors.marinho, borderWidth: borders.campo } : {}) }}>
       <Ionicons
-        name={item.locked ? 'lock-closed-outline' : checked ? 'checkbox' : 'square-outline'}
+        name={item.locked ? 'lock-closed-outline' : waiting ? 'time-outline' : checked ? 'checkbox' : 'square-outline'}
         size={sizes.icone}
         color={item.locked ? colors.neutroSuave : colors.marinho}
       />
@@ -305,7 +315,13 @@ function JustificationRow({ item, checked, onPress }: { item: JustificationItem;
         {item.text ? <Text style={styles.text}>"{item.text}"</Text> : null}
         <Row>
           {item.late ? <Badge label={`Depois do dia${item.justifiedAt ? ` (${formatDateTime(item.justifiedAt)})` : ''}`} tone="justificado" /> : null}
-          {r ? <Badge label={r.decision === 'ACEITA' ? 'Aceita' : 'Recusada'} tone={r.decision === 'ACEITA' ? 'feito' : 'naoFeito'} /> : <Badge label="Aguardando" tone="neutro" />}
+          {waiting ? (
+            <Badge label="Decisão aguardando envio" tone="neutro" />
+          ) : r ? (
+            <Badge label={r.decision === 'ACEITA' ? 'Aceita' : 'Recusada'} tone={r.decision === 'ACEITA' ? 'feito' : 'naoFeito'} />
+          ) : (
+            <Badge label="Aguardando" tone="neutro" />
+          )}
         </Row>
         {r ? (
           <Muted>
