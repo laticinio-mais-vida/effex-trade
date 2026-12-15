@@ -1,7 +1,7 @@
 import type Ionicons from '@expo/vector-icons/Ionicons'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useState } from 'react'
-import { Alert, StyleSheet, Text, View } from 'react-native'
+import { Alert, StyleSheet, Text } from 'react-native'
 import Animated from 'react-native-reanimated'
 import { Banner, BarraFixa, Button, CabecalhoSecao, CartaoItem, Field, Pressavel, Screen, styles } from '@/components/ui'
 import { ClientSearch } from '@/features/ClientSearch'

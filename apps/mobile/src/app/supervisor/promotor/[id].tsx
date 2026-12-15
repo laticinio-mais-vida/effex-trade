@@ -2,18 +2,20 @@ import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useState, type ReactNode } from 'react'
 import { Alert, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native'
 import Animated, { LayoutAnimationConfig, useAnimatedRef } from 'react-native-reanimated'
+import Ionicons from '@expo/vector-icons/Ionicons'
 import {
   Banner,
   Button,
   CabecalhoSecao,
+  Carregando,
   CartaoItem,
   CheckOption,
   EmptyState,
-  ErrorView,
+  ErroCarregar,
   Field,
   LinkAcao,
   ListaAcoes,
-  LoadingView,
+  ListaAgrupada,
   Muted,
   Pressavel,
   ProgressBar,
@@ -21,17 +23,30 @@ import {
   Segmented,
   Sheet,
   styles,
-  TopoTela,
+  TopoMarca,
 } from '@/components/ui'
 import { ClientSearch } from '@/features/ClientSearch'
 import { ReorderList } from '@/features/ReorderList'
-import { VisitCard } from '@/features/VisitCard'
+import { LinhaVisita } from '@/features/supervisor/LinhaVisita'
+import { MiniMapa } from '@/features/supervisor/RouteMap'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
-import { addDays, DEFAULT_MODULES, formatLongDate, formatShortDay, formatTime, isDefaultStructure, MODULE_ORDER, moduleLabels, placeOf, structureLabel } from '@/lib/format'
+import {
+  addDays,
+  DEFAULT_MODULES,
+  formatDiaExtenso,
+  formatLongDate,
+  formatShortDay,
+  formatTime,
+  isDefaultStructure,
+  MODULE_ORDER,
+  moduleLabels,
+  placeOf,
+  structureLabel,
+} from '@/lib/format'
 import { cascata, entradaFade, entradaNumero, saidaFade, saidaNumero, transicaoPasso, useCascataLista, useMovimento } from '@/lib/motion'
 import { borders, colors, motion, radius, sizes, space, tabular, type as typeScale } from '@/lib/theme'
-import type { Client, PermissionTypeDef, ScheduledVisit, SupervisorDay, Visit, VisitModule } from '@/lib/types'
+import type { Client, Coord, PermissionTypeDef, ScheduledVisit, SupervisorDay, Visit, VisitModule } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
 
 /**
@@ -87,9 +102,10 @@ function SaiSeco({ children }: { children: ReactNode }) {
 /**
  * Dia de um promotor da equipe, com liberação direta (sem pedido do promotor) e inclusão de visita pontual.
  *
- * Topo marinho com o nome e o andamento do dia (o número grande, a barra e a legenda, como o Meu dia do promotor); a
- * lista de clientes no card padrão (tocar abre as liberações); as ações do dia numa lista no fim. Na primeira abertura
- * da sessão, o resumo do topo entra em fade e os primeiros clientes sobem um a um.
+ * Desenho do Codex: topo marinho com o nome, a data e o andamento do dia (o número grande, a barra e a legenda, como o
+ * Meu dia do promotor); o atalho do trajeto com a miniatura do mapa; os clientes numa lista só (tocar abre as
+ * liberações); as ações do dia numa lista no fim. Na primeira abertura da sessão, o resumo do topo entra em fade e a
+ * lista sobe.
  */
 export default function PromotorDia() {
   const router = useRouter()
@@ -127,12 +143,15 @@ export default function PromotorDia() {
   // Enquanto carrega (ou se falhar), o topo marinho já está lá, com o voltar
   const casca = (conteudo: ReactNode) => (
     <View style={estilos.casca}>
-      <TopoTela titulo={titulo} onVoltar={voltar} />
-      {conteudo}
+      <TopoMarca titulo={titulo} onVoltar={voltar} />
+      <View style={estilos.corpo}>{conteudo}</View>
     </View>
   )
-  if (query.loading && !query.data) return casca(<LoadingView />)
-  if (query.error && !query.data) return casca(<ErrorView message={query.error} onRetry={query.refresh} />)
+  if (query.loading && !query.data) return casca(<Carregando texto={`Buscando o roteiro de ${titulo.split(' ')[0]}…`} linhas={5} />)
+  if (query.error && !query.data)
+    return casca(
+      <ErroCarregar title="Não foi possível abrir o roteiro" text="Confira sua conexão e tente carregar os clientes do dia novamente." onRetry={query.refresh} />,
+    )
   const { day, types } = query.data!
   const pending = day.visits.filter((v) => v.status === 'PENDENTE')
   const done = day.visits.filter((v) => v.status === 'CONCLUIDA').length
@@ -268,12 +287,10 @@ export default function PromotorDia() {
 
   // Ações do dia (as raras): as mesmas regras de quando eram botões no topo da tela
   const acoes: Parameters<typeof ListaAcoes>[0]['acoes'] = []
-  if (day.workDay?.startedAt) {
-    acoes.push({ titulo: 'Ver trajeto e km do dia', onPress: () => router.push(`/supervisor/trajeto/${day.promotor.id}?date=${day.date}`) })
-  }
   if (pending.length >= 2) {
     acoes.push({
       titulo: 'Alterar ordem',
+      icone: 'shuffle-outline',
       onPress: () => {
         setOrder(original)
         setNote('')
@@ -282,10 +299,11 @@ export default function PromotorDia() {
       },
     })
   }
-  acoes.push({ titulo: 'Incluir visita pontual', onPress: openScheduling })
+  acoes.push({ titulo: 'Incluir visita pontual', icone: 'add', onPress: openScheduling })
   if (dayOpen && day.workDay && !dayGeofenceWaived && day.visits.length > 0) {
     acoes.push({
       titulo: 'Liberar a cerca eletrônica do dia',
+      icone: 'location-outline',
       onPress: () => {
         setNote('')
         setError(null)
@@ -296,6 +314,7 @@ export default function PromotorDia() {
   if (orderApplies && pending.length >= 2) {
     acoes.push({
       titulo: 'Liberar o dia sem ordem do roteiro',
+      icone: 'list-outline',
       onPress: () => {
         setNote('')
         setError(null)
@@ -306,9 +325,8 @@ export default function PromotorDia() {
 
   return (
     <Screen padded={false} refreshing={query.refreshing} onRefresh={query.refresh}>
-      <TopoTela titulo={titulo} onVoltar={voltar}>
+      <TopoMarca titulo={titulo} subtitulo={formatDiaExtenso(day.date)} onVoltar={voltar}>
         <Animated.View style={[estilos.resumo, entradaTopo]}>
-          <Text style={estilos.topoTexto}>{formatLongDate(day.date)}</Text>
           <View style={estilos.contagem}>
             <Animated.Text key={finished} entering={reduzido ? entradaFade : entradaNumero} exiting={reduzido ? saidaFade : saidaNumero} style={typeScale.numeroTopo}>
               {finished}
@@ -326,7 +344,7 @@ export default function PromotorDia() {
           </View>
           <Text style={[estilos.topoTexto, tabular]}>{jornada}</Text>
         </Animated.View>
-      </TopoTela>
+      </TopoMarca>
 
       <View style={estilos.corpo}>
         {day.workDay?.routeOrderWaived ? <Banner tone="success" text="Ordem do roteiro liberada no dia inteiro." /> : null}
@@ -338,14 +356,40 @@ export default function PromotorDia() {
           />
         ) : null}
 
-        <CabecalhoSecao semLinha titulo="Clientes" contador={total > 0 ? String(total) : null} />
-        <Text style={typeScale.secundario}>Toque num cliente para conceder uma liberação.</Text>
-        {day.visits.length === 0 ? <EmptyState icone="calendar-outline" title="Sem clientes neste dia" /> : null}
-        {day.visits.map((v, i) => (
-          <SaiSeco key={v.id}>
-            <VisitCard visit={v} dayOpen={dayOpen} dayGeofenceWaived={dayGeofenceWaived} entrada={entrada(i)} onPress={() => openVisit(v)} />
-          </SaiSeco>
-        ))}
+        {day.workDay?.startedAt ? (
+          <Animated.View style={entrada(0)}>
+            <AtalhoTrajeto
+              pontos={day.visits.flatMap((v): Coord[] => (v.client.latitude != null && v.client.longitude != null ? [[v.client.latitude, v.client.longitude]] : []))}
+              onPress={() => router.push(`/supervisor/trajeto/${day.promotor.id}?date=${day.date}&nome=${encodeURIComponent(day.promotor.name)}`)}
+            />
+          </Animated.View>
+        ) : null}
+
+        {day.visits.length === 0 ? (
+          <EmptyState
+            icone="calendar-outline"
+            tomIcone="verde"
+            title="Sem visitas programadas"
+            text="Este promotor não tem clientes no roteiro deste dia."
+            acao={<Button title="Incluir visita pontual" icone="add" small onPress={openScheduling} />}
+          />
+        ) : (
+          <>
+            <CabecalhoSecao
+              semLinha
+              titulo="Clientes do dia"
+              acao={<Text style={[typeScale.secundario, tabular]}>{total === 1 ? '1 cliente' : `${total} clientes`}</Text>}
+            />
+            <Animated.View style={entrada(1)}>
+              <ListaAgrupada>
+                {day.visits.map((v) => (
+                  <LinhaVisita key={v.id} visit={v} dayOpen={dayOpen} dayGeofenceWaived={dayGeofenceWaived} onPress={() => openVisit(v)} />
+                ))}
+              </ListaAgrupada>
+            </Animated.View>
+            <Text style={typeScale.secundario}>Toque num cliente para conceder uma liberação.</Text>
+          </>
+        )}
 
         <Lugar style={estilos.acoes}>
           <ListaAcoes acoes={acoes} />
@@ -523,6 +567,20 @@ export default function PromotorDia() {
 }
 
 /** Item da legenda do topo: o ponto na cor clara do status e o texto. */
+/** Atalho do trajeto (desenho do Codex): a miniatura do mapa com os clientes do dia, o título e a seta. */
+function AtalhoTrajeto({ pontos, onPress }: { pontos: Coord[]; onPress: () => void }) {
+  return (
+    <Pressavel onPress={onPress} accessibilityRole="button" escala={motion.escala.cartao} cores style={estilos.atalho}>
+      <MiniMapa pontos={pontos} />
+      <View style={estilos.atalhoTextos}>
+        <Text style={typeScale.tituloAtividade}>Ver trajeto e km do dia</Text>
+        <Text style={typeScale.secundario}>Mapa e distâncias por trecho</Text>
+      </View>
+      <Ionicons name="arrow-forward" size={sizes.iconeComTexto} color={colors.marinho} />
+    </Pressavel>
+  )
+}
+
 function ItemLegenda({ cor, texto }: { cor: string; texto: string }) {
   return (
     <View style={estilos.legendaItem}>
@@ -577,8 +635,20 @@ const estilos = StyleSheet.create({
   legenda: { flexDirection: 'row', flexWrap: 'wrap', columnGap: space.md, rowGap: space.xs },
   legendaItem: { flexDirection: 'row', alignItems: 'center', gap: space.xs + space.xs / 2 },
   legendaPonto: { width: space.sm, height: space.sm, borderRadius: space.xs },
-  corpo: { paddingHorizontal: space.lg, paddingTop: space.lg, gap: space.sm },
-  acoes: { marginTop: space.md },
+  corpo: { paddingHorizontal: space.lg, paddingTop: space.lg, gap: space.md },
+  acoes: { marginTop: space.sm },
+  atalho: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    padding: space.sm + space.xs / 2,
+    paddingRight: space.md + space.xs / 2,
+    backgroundColor: colors.superficie,
+    borderRadius: radius.cartaoAtividade,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
+  },
+  atalhoTextos: { flex: 1, gap: space.xs / 2 },
   chip: {
     minHeight: sizes.toque,
     justifyContent: 'center',

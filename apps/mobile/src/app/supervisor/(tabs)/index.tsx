@@ -1,26 +1,25 @@
 import { useLocalSearchParams } from 'expo-router'
 import { useEffect, useState } from 'react'
-import { StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, View } from 'react-native'
 import Animated, { LayoutAnimationConfig } from 'react-native-reanimated'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import Svg, { Path, Rect } from 'react-native-svg'
-import { etiqueta } from '@/components/marca'
-import { AbasSublinhadas, ToastHost } from '@/components/ui'
+import { AbasSublinhadas, ToastHost, TopoMarca } from '@/components/ui'
 import { ContestScreen } from '@/features/contests/ContestScreen'
 import { JustificationScreen } from '@/features/justifications/JustificationScreen'
 import { usePendentesGestao } from '@/features/supervisor/pendentesGestao'
 import { RequestsScreen } from '@/features/supervisor/RequestsScreen'
+import { TemposScreen } from '@/features/supervisor/TemposScreen'
 import { entradaFade } from '@/lib/motion'
-import { colors, sizes, space, type } from '@/lib/theme'
+import { colors, space } from '@/lib/theme'
 
-type Section = 'liberacoes' | 'justificativas' | 'contestacoes'
-const SECTIONS: Section[] = ['liberacoes', 'justificativas', 'contestacoes']
+type Section = 'liberacoes' | 'justificativas' | 'contestacoes' | 'tempos'
+const SECTIONS: Section[] = ['liberacoes', 'justificativas', 'contestacoes', 'tempos']
 const secaoValida = (s: string | undefined): s is Section => !!s && (SECTIONS as string[]).includes(s)
 
 /**
  * Aba Gestão do supervisor: o que ele decide no dia a dia (liberações e alertas, justificativas e contestações de
- * fotos). Tem topo próprio (o título grande e a etiqueta da marca) e, logo abaixo, as abas sublinhadas. Trocar de parte
- * é como trocar de aba: nada desliza, a parte nova só entra em fade curto. Ao abrir a tela, nada anima.
+ * fotos) e os tempos da equipe fora da média, que antes tinham aba própria. Tem topo próprio (o título grande e a
+ * etiqueta da marca) e, logo abaixo, as abas sublinhadas, que rolam de lado por serem quatro. Trocar de parte é como
+ * trocar de aba: nada desliza, a parte nova só entra em fade curto. Ao abrir a tela, nada anima.
  */
 export default function Gestao() {
   // ?secao=justificativas abre direto numa das partes (já na primeira pintura, para não trocar em fade ao abrir)
@@ -34,7 +33,7 @@ export default function Gestao() {
 
   return (
     <View style={estilos.tela}>
-      <TopoGestao />
+      <TopoMarca titulo="Gestão" subtitulo="Revisão de atendimentos" />
       <AbasSublinhadas
         value={section}
         onChange={setSection}
@@ -42,13 +41,22 @@ export default function Gestao() {
           { value: 'liberacoes', label: 'Liberações', contador: pendentes?.liberacoes },
           { value: 'justificativas', label: 'Justificativas', contador: pendentes?.justificativas },
           { value: 'contestacoes', label: 'Contestações', contador: pendentes?.contestacoes },
+          { value: 'tempos', label: 'Tempos', contador: pendentes?.tempos },
         ]}
       />
       {/* A parte que sai some seca (as saídas dos cards de dentro não seguram a tela antiga por cima da nova) */}
       <LayoutAnimationConfig skipEntering>
         <LayoutAnimationConfig key={section} skipExiting>
           <Animated.View entering={entradaFade} style={estilos.parte}>
-            {section === 'liberacoes' ? <RequestsScreen /> : section === 'justificativas' ? <JustificationScreen /> : <ContestScreen />}
+            {section === 'liberacoes' ? (
+              <RequestsScreen />
+            ) : section === 'justificativas' ? (
+              <JustificationScreen />
+            ) : section === 'contestacoes' ? (
+              <ContestScreen />
+            ) : (
+              <TemposScreen />
+            )}
           </Animated.View>
         </LayoutAnimationConfig>
       </LayoutAnimationConfig>
@@ -58,58 +66,7 @@ export default function Gestao() {
   )
 }
 
-/**
- * Topo da Gestão: marinho, com o canto de baixo reto (as abas encostam nele), o título grande e reto, o subtítulo e, à
- * direita, a etiqueta da marca.
- */
-function TopoGestao() {
-  const insets = useSafeAreaInsets()
-  return (
-    <View style={[estilos.topo, { paddingTop: insets.top + space.md }]}>
-      <View style={estilos.topoTextos}>
-        <Text style={type.tituloTopo} accessibilityRole="header">
-          Gestão
-        </Text>
-        <Text style={[type.secundario, estilos.subtitulo]}>Revisão de atendimentos</Text>
-      </View>
-      <EtiquetaMarca />
-    </View>
-  )
-}
-
-/** Etiqueta da marca (a mesma geometria da abertura do login): corpo verde com o furo, prateleiras e caixas em marinho. */
-function EtiquetaMarca() {
-  const { x, y, w, h } = etiqueta.caixa
-  return (
-    <Svg
-      width={sizes.etiquetaMarca.largura}
-      height={sizes.etiquetaMarca.altura}
-      viewBox={`${x} ${y} ${w} ${h}`}
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-    >
-      <Path d={etiqueta.corpo} fill={colors.verdeMarca} fillRule="evenodd" />
-      {etiqueta.prateleiras.map((r, i) => (
-        <Rect key={`p${i}`} x={r.x} y={r.y} width={r.w} height={r.h} rx={r.r} fill={colors.marinho} />
-      ))}
-      {etiqueta.caixas.map((r, i) => (
-        <Rect key={`c${i}`} x={r.x} y={r.y} width={r.w} height={r.h} rx={r.r} fill={colors.marinho} />
-      ))}
-    </Svg>
-  )
-}
-
 const estilos = StyleSheet.create({
   tela: { flex: 1, backgroundColor: colors.fundo },
-  topo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.md,
-    backgroundColor: colors.marinho,
-    paddingHorizontal: space.lg,
-    paddingBottom: space.lg,
-  },
-  topoTextos: { flex: 1, flexShrink: 1, gap: space.xs / 2 },
-  subtitulo: { color: colors.sobreMarinhoTexto },
   parte: { flex: 1 },
 })

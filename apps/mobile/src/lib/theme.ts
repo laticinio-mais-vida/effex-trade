@@ -60,6 +60,9 @@ export const colors = {
     aFazer: 'rgba(255, 255, 255, 0.35)',
     /** Botão redondo (atualizar) */
     botao: 'rgba(255, 255, 255, 0.12)',
+    /** Seletores do topo da Quilometragem (período e promotor): pílula escura com contorno claro */
+    seletor: 'rgba(255, 255, 255, 0.08)',
+    seletorBorda: 'rgba(255, 255, 255, 0.18)',
   },
   /** Pílula atrás do ícone da aba ativa */
   abaAtiva: '#E8EDF5',
@@ -99,19 +102,30 @@ export const colors = {
   naoFeitoBorda: '#F0B4AC',
   /** Fundo do cartão marcado no modo de seleção (Justificativas): um marinho bem claro, junto da borda marinho */
   selecionado: '#EDF1F7',
+  /**
+   * Quilometragem (desenho do Codex, aprovado em 15/12): o km entre clientes em marinho e a ida e volta de casa no verde
+   * do traço das abas; o caminho registrado pelo GPS em azul, também no "+12%" da comparação.
+   */
+  km: { entreClientes: marinho, casa: '#1E7342', gps: '#2F62D9', gpsSuave: '#E4ECFC' },
+  /** Blocos cinza do carregando (parados: nada em loop) */
+  esqueleto: '#E9EBEF',
+  /** Selo da data nas jornadas ("DEZ 15"): o creme da tela, um pouco mais escuro */
+  seloData: '#F3EDE1',
 }
 
 /**
  * Quadrado do ícone dos cards (atividade, pedido, justificativa, foto): fundo claro e ícone no tom. Azul: foto e coisas
  * neutras de trabalho; verde: resposta ou feito; âmbar: espera; vermelho: problema.
  */
-export type TomIcone = 'azul' | 'verde' | 'ambar' | 'vermelho' | 'neutro'
+export type TomIcone = 'azul' | 'verde' | 'ambar' | 'vermelho' | 'neutro' | 'gps'
 export const tonsIcone: Record<TomIcone, { fundo: string; cor: string }> = {
   azul: { fundo: colors.atividade.fotoFundo, cor: colors.atividade.fotoIcone },
   verde: { fundo: colors.atividade.respostaFundo, cor: colors.atividade.respostaIcone },
   ambar: { fundo: colors.avisoSuave, cor: colors.aviso },
   vermelho: { fundo: colors.naoFeitoSuave, cor: colors.naoFeito },
   neutro: { fundo: colors.neutroSuave, cor: colors.neutro },
+  /** O GPS da quilometragem: o azul do traço no mapa */
+  gps: { fundo: colors.km.gpsSuave, cor: colors.km.gps },
 }
 
 /** Status no rodapé dos cards: pendente em âmbar, feito em verde (com ✓), problema em vermelho, o resto em cinza. */
@@ -186,6 +200,16 @@ export const type = {
   sobretitulo: { fontFamily: fonts.semibold, fontSize: 13, lineHeight: 18, color: colors.textoSecundario },
   /** Título grande do topo próprio da Gestão: Bold reto (sem itálico), em branco sobre o marinho */
   tituloTopo: { fontFamily: fonts.bold, fontSize: 30, lineHeight: 36, color: colors.branco },
+  /** Título do topo das telas de dentro (o nome do promotor, o do cliente no Atendimento): um degrau abaixo */
+  tituloTopoMenor: { fontFamily: fonts.bold, fontSize: 26, lineHeight: 32, color: colors.branco },
+  /** Rótulo pequeno do topo, acima do título ("Atendimento") e o subtítulo (a data, o filtro) */
+  subtituloTopo: { fontFamily: fonts.regular, fontSize: 14, lineHeight: 20, color: colors.sobreMarinhoTexto },
+  /** Total de km do topo ("1.248,6"): o maior número do app; a unidade ao lado, menor */
+  numeroHeroi: { fontFamily: fonts.bold, fontSize: 44, lineHeight: 50, color: colors.branco, ...tabular },
+  unidadeHeroi: { fontFamily: fonts.semibold, fontSize: 20, lineHeight: 26, color: colors.sobreMarinhoTexto },
+  /** Selo da data das jornadas: o mês em cima, pequeno, e o dia embaixo */
+  seloMes: { fontFamily: fonts.semibold, fontSize: 11, lineHeight: 14, color: colors.textoSecundario },
+  seloDia: { fontFamily: fonts.bold, fontSize: 20, lineHeight: 24, color: colors.texto, ...tabular },
   /** Rótulo das abas sublinhadas (a ativa troca para o Bold) */
   aba: { fontFamily: fonts.semibold, fontSize: 14, lineHeight: 20 },
   /** Contagem que serve de título da lista ("19 pendentes") */
@@ -293,6 +317,16 @@ export const sizes = {
   miniaturaFolha: 68,
   /** Ícone sozinho no meio de uma área (a foto que não carregou) */
   iconeGrande: 32,
+  /** Quadrado do ícone dos estados vazio e de erro */
+  iconeEstado: 52,
+  /** Selo da data das jornadas ("DEZ 15") */
+  seloData: 48,
+  /** Mapa do trajeto: altura em fração da largura; pino numerado; miniatura do atalho no dia do promotor */
+  alturaMapa: 0.82,
+  pinoMapa: 28,
+  miniMapa: 96,
+  /** Altura de cada linha das listas agrupadas (trechos, clientes do dia) */
+  linhaAgrupada: 56,
 }
 
 /**

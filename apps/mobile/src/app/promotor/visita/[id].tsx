@@ -6,7 +6,7 @@ import { StatusBar } from 'expo-status-bar'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, Keyboard, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import Animated from 'react-native-reanimated'
-import { Badge, Banner, Button, Card, ErrorView, Field, ListaAcoes, LoadingView, Muted, Row, Screen, SectionTitle, Sheet, styles, TextAction } from '@/components/ui'
+import { Badge, Banner, Button, Card, Carregando, CartaoInfo, ErroCarregar, Field, ListaAcoes, Muted, Row, Screen, SectionTitle, Sheet, styles, TextAction } from '@/components/ui'
 import {
   AvisoGps,
   BarraAtendimento,
@@ -195,12 +195,14 @@ export default function VisitaScreen() {
     <View style={localStyles.casca}>
       {focado ? <StatusBar style="light" /> : null}
       <TopoAtendimento sobre="Atendimento" onVoltar={voltar} />
-      {conteudo}
+      <View style={localStyles.corpo}>{conteudo}</View>
     </View>
   )
-  if (query.loading && !visit) return casca(<LoadingView />)
-  if (query.error && !visit) return casca(<ErrorView message={query.error} onRetry={query.refresh} />)
-  if (!visit || !day) return casca(<LoadingView />)
+  const carregando = <Carregando texto="Carregando o atendimento…" linhas={4} />
+  if (query.loading && !visit) return casca(carregando)
+  if (query.error && !visit)
+    return casca(<ErroCarregar title="O atendimento não carregou" text="Confira sua conexão para consultar as etapas da visita." onRetry={query.refresh} />)
+  if (!visit || !day) return casca(carregando)
 
   const rules = day.rules
   const status = visitStatusInfo[visit.status]
@@ -866,9 +868,14 @@ export default function VisitaScreen() {
           controles: (
             <>
               {lunchOnCheckout ? (
-                <Banner tone="warning" text={`Já passou das ${autoLunchHour}h e você ainda não saiu para o almoço: o check-out abre o almoço sozinho.`} />
+                <CartaoInfo
+                  icone="restaurant-outline"
+                  tom="ambar"
+                  titulo="O almoço começa no check-out"
+                  texto={`Já passou das ${autoLunchHour}h e você ainda não fez a pausa. Ao concluir a visita, o almoço começa automaticamente.`}
+                />
               ) : null}
-              <Field label="Observações do atendimento" value={notes} onChangeText={setNotes} multiline placeholder="Opcional" />
+              <Field label="Observações do atendimento" opcional value={notes} onChangeText={setNotes} multiline placeholder="Escreva uma observação" />
               {ownButton('CHECKOUT') ? (
                 <Button
                   title="Fazer check-out"

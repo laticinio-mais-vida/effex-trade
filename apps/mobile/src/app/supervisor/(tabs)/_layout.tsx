@@ -27,7 +27,7 @@ export default function SupervisorTabs() {
         setCounts({ requests: s.pendingRequests, alerts, vendorAudits: s.pendingVendorAudits, photos: a.pending, contests: s.pendingContests ?? 0, justifications: s.pendingJustifications ?? 0, times })
         if (lastTimes.current != null && times > lastTimes.current) {
           Vibration.vibrate([0, 300, 150, 300])
-          Alert.alert('Tempo fora da média', `${times - lastTimes.current} novo(s) desvio(s) de tempo na sua equipe. Veja na aba Tempos.`)
+          Alert.alert('Tempo fora da média', `${times - lastTimes.current} novo(s) desvio(s) de tempo na sua equipe. Veja em Gestão, na aba Tempos.`)
         }
         lastTimes.current = times
         if (lastRequests.current != null && s.pendingRequests > lastRequests.current) {
@@ -52,21 +52,21 @@ export default function SupervisorTabs() {
   }, [refresh])
   // Os mesmos números, parte a parte, para as abas do topo da Gestão
   const pendentesGestao = useMemo(
-    () => ({ liberacoes: counts.requests + counts.alerts, justificativas: counts.justifications, contestacoes: counts.contests }),
-    [counts.requests, counts.alerts, counts.justifications, counts.contests],
+    () => ({ liberacoes: counts.requests + counts.alerts, justificativas: counts.justifications, contestacoes: counts.contests, tempos: counts.times }),
+    [counts.requests, counts.alerts, counts.justifications, counts.contests, counts.times],
   )
 
   return (
     <PendentesGestaoContext.Provider value={pendentesGestao}>
       <Tabs screenOptions={tabsOptions}>
-        {/* Gestão reúne Liberações (e alertas), Justificativas e Contestações (abas no topo): o contador soma as três. Ela
+        {/* Gestão reúne Liberações (e alertas), Justificativas, Contestações e Tempos (abas no topo): o contador soma as quatro. Ela
             desenha o próprio topo (título grande e etiqueta da marca), então o cabeçalho padrão sai só dela */}
         <Tabs.Screen
           name="index"
           options={{
             title: 'Gestão',
             headerShown: false,
-            tabBarBadge: tabBadge(counts.requests + counts.alerts + counts.justifications + counts.contests),
+            tabBarBadge: tabBadge(counts.requests + counts.alerts + counts.justifications + counts.contests + counts.times),
             tabBarIcon: tabIcon('clipboard-outline'),
           }}
         />
@@ -79,8 +79,8 @@ export default function SupervisorTabs() {
             tabBarIcon: tabIcon('images-outline'),
           }}
         />
-        <Tabs.Screen name="equipe" options={{ title: 'Equipe', tabBarIcon: tabIcon('people-outline') }} />
-        <Tabs.Screen name="tempos" options={{ title: 'Tempos', tabBarBadge: tabBadge(counts.times), tabBarIcon: tabIcon('timer-outline') }} />
+        {/* Equipe desenha o próprio topo marinho, com a marca (desenho do Codex) */}
+        <Tabs.Screen name="equipe" options={{ title: 'Equipe', headerShown: false, tabBarIcon: tabIcon('people-outline') }} />
         {/* Quilometragem da equipe (a mesma tela do painel); "Km" na aba para caber com as outras. Desenha o próprio
             topo marinho, com o total e os filtros */}
         <Tabs.Screen name="km" options={{ title: 'Quilometragem', tabBarLabel: 'Km', headerShown: false, tabBarIcon: tabIcon('speedometer-outline') }} />

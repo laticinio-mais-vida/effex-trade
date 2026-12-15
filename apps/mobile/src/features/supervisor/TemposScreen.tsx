@@ -3,12 +3,12 @@ import { useFocusEffect } from 'expo-router'
 import { useCallback, useState } from 'react'
 import { Alert, StyleSheet, Text, View, type ViewStyle } from 'react-native'
 import Animated, { LayoutAnimationConfig, type CSSAnimationProperties, type CSSTransitionProperties } from 'react-native-reanimated'
-import { Banner, Button, CabecalhoSecao, EmptyState, ErrorView, LoadingView, Pressavel, Screen, styles } from '@/components/ui'
+import { Banner, Button, CabecalhoSecao, CampoData, Carregando, EmptyState, ErroCarregar, Pressavel, Screen, styles } from '@/components/ui'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
 import { formatDate, formatDiff, formatHms, formatLongDate, formatShort, formatTime, todayLocal } from '@/lib/format'
 import { curvasCss, entradaRotulo, saidaRotulo, useCascataLista, useMovimento } from '@/lib/motion'
-import { borders, colors, coresStatus, motion, radius, sizes, space, tabular, type } from '@/lib/theme'
+import { borders, colors, coresStatus, motion, sizes, space, tabular, type } from '@/lib/theme'
 import type { TimeOccurrence, TimePromotorDay, TimeReport } from '@/lib/types'
 import { pickDate } from '@/lib/pickDate'
 import { useQuery } from '@/lib/useQuery'
@@ -26,13 +26,14 @@ const transicaoSeta: CSSTransitionProperties<ViewStyle> = {
 }
 
 /**
- * Tempos de roteiro: tempo em cada cliente e deslocamento da equipe contra a média do histórico. No dia de hoje é o
- * acumulado até o último registro (o relatório "de tarde" do supervisor) e se atualiza a cada minuto.
+ * Tempos de roteiro (a quarta aba da Gestão): tempo em cada cliente e deslocamento da equipe contra a média do
+ * histórico. No dia de hoje é o acumulado até o último registro (o relatório "de tarde" do supervisor) e se atualiza a
+ * cada minuto.
  *
  * Cada promotor é um acordeão: tocar abre os pontos fora da média e os clientes sem visita. A seta gira e o conteúdo
  * entra em fade de 160 ms; fechar é na hora, e os cards de baixo descem ou sobem de uma vez (sem animar altura).
  */
-export default function Tempos() {
+export function TemposScreen() {
   const [from, setFrom] = useState(todayLocal())
   const [to, setTo] = useState(todayLocal())
   const [open, setOpen] = useState<Record<string, boolean>>({})
@@ -100,10 +101,12 @@ export default function Tempos() {
         />
       </View>
 
-      {query.loading && !report ? <LoadingView /> : null}
-      {query.error && !report ? <ErrorView message={query.error} onRetry={query.refresh} /> : null}
+      {query.loading && !report ? <Carregando texto="Buscando os tempos da equipe..." /> : null}
+      {query.error && !report ? <ErroCarregar title="Não foi possível carregar os tempos" text={query.error} onRetry={query.refresh} /> : null}
       {report?.warnings.map((w) => <Banner key={w} text={w} tone="warning" />)}
-      {report && days.length === 0 && report.warnings.length === 0 ? <EmptyState icone="timer-outline" title="Nenhum roteiro nesta data" /> : null}
+      {report && days.length === 0 && report.warnings.length === 0 ? (
+        <EmptyState icone="timer-outline" title="Nenhum roteiro nesta data" text="Escolha outro dia ou um período nas datas acima." />
+      ) : null}
 
       {report && days.length > 0 ? (
         <>
@@ -139,25 +142,6 @@ export default function Tempos() {
         </>
       ) : null}
     </Screen>
-  )
-}
-
-/** Data do relatório: um campo tocável (como os do formulário) que abre o calendário do Android. */
-function CampoData({ rotulo, data, onPress }: { rotulo: string; data: string; onPress: () => void }) {
-  return (
-    <Pressavel
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={`${rotulo} ${formatDate(data)}`}
-      escala={motion.escala.cartao}
-      style={estilos.campoData}
-    >
-      <Ionicons name="calendar-outline" size={sizes.iconeComTexto} color={colors.marinho} />
-      <View style={estilos.encolhe}>
-        <Text style={type.sobretitulo}>{rotulo}</Text>
-        <Text style={[type.textoForte, tabular]}>{formatDate(data)}</Text>
-      </View>
-    </Pressavel>
   )
 }
 
@@ -298,20 +282,6 @@ function Ocorrencia({ o, ranged, primeira, onAck }: { o: TimeOccurrence; ranged:
 
 const estilos = StyleSheet.create({
   datas: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
-  campoData: {
-    flexGrow: 1,
-    flexBasis: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.sm,
-    minHeight: sizes.toque,
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm,
-    backgroundColor: colors.superficie,
-    borderRadius: radius.md,
-    borderWidth: borders.campo,
-    borderColor: colors.bordaCampo,
-  },
   encolhe: { flexShrink: 1 },
   resumo: { gap: space.xs },
   contagem: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', columnGap: space.sm },

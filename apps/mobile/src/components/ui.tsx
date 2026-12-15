@@ -3,12 +3,14 @@ import { Image } from 'expo-image'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react'
 import {
   ActivityIndicator,
+  type LayoutChangeEvent,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -42,8 +44,11 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import Svg, { Path, Rect } from 'react-native-svg'
 import { scheduleOnRN } from 'react-native-worklets'
+import { etiqueta } from '@/components/marca'
 import { resolveUrl } from '@/lib/config'
+import { formatDate as formatarData } from '@/lib/format'
 import {
   curvasCss,
   elastico,
@@ -434,6 +439,25 @@ export function BotaoContorno({
   )
 }
 
+/** Data de um filtro: um campo tocável (como os do formulário) que abre o calendário do Android (De, Até). */
+export function CampoData({ rotulo, data, onPress }: { rotulo: string; data: string; onPress: () => void }) {
+  return (
+    <Pressavel
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${rotulo} ${formatarData(data)}`}
+      escala={motion.escala.cartao}
+      style={styles.campoData}
+    >
+      <Ionicons name="calendar-outline" size={sizes.iconeComTexto} color={colors.marinho} />
+      <View style={styles.encolhe}>
+        <Text style={type.sobretitulo}>{rotulo}</Text>
+        <Text style={[type.textoForte, tabular]}>{formatarData(data)}</Text>
+      </View>
+    </Pressavel>
+  )
+}
+
 /**
  * Campo de escolha (Mês, Promotor, Motivo): o rótulo em cima e, embaixo, a caixa do campo com o valor e a seta. O toque
  * abre a lista de opções (PickerSheet).
@@ -457,59 +481,95 @@ export function CampoEscolha({ rotulo, valor, onPress }: { rotulo: string; valor
 }
 
 /**
- * Abas sublinhadas (Liberações | Justificativas | Contestações): faixa branca com a linha de baixo, abas da mesma
- * largura, a ativa em marinho Bold com o traço verde embaixo e as outras em cinza SemiBold. Trocar é seco, como trocar
- * de aba: o traço muda de lugar sem deslizar. Com a letra grande, o rótulo encolhe para caber.
+ * Abas sublinhadas (Liberações | Justificativas | Contestações | Tempos): faixa branca com a linha de baixo, a ativa em
+ * marinho Bold com o traço verde embaixo e as outras em cinza SemiBold. Trocar é seco, como trocar de aba: o traço muda
+ * de lugar sem deslizar. Até três abas dividem a largura (o rótulo encolhe para caber com a letra grande); com mais, a
+ * faixa rola de lado, cada aba do tamanho do seu nome, e a ativa vem para a vista ao ser escolhida.
  */
 export function AbasSublinhadas<T extends string>({
   options,
   value,
   onChange,
 }: {
-  /** contador: pendentes da parte, no âmbar do "Aguardando você", ao lado do nome (some no zero) */
-  options: { value: T; label: string; contador?: number }[]
+  /**
+   * contador: pendentes da parte, no âmbar do "Aguardando você", ao lado do nome (some no zero). total: quantos itens a
+   * parte tem, em cinza e sem fundo ("Por dia 15").
+   */
+  options: { value: T; label: string; contador?: number; total?: number }[]
   value: T
   onChange: (v: T) => void
 }) {
-  return (
-    <View style={styles.abas} accessibilityRole="tablist">
-      {options.map((o) => {
-        const on = o.value === value
-        const contador = o.contador && o.contador > 0 ? String(o.contador) : null
-        return (
-          <Pressable
-            key={o.value}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: on }}
-            accessibilityLabel={contador ? `${o.label}, ${contador} ${o.contador === 1 ? 'pendente' : 'pendentes'}` : o.label}
-            onPress={() => onChange(o.value)}
-            style={({ pressed }) => [styles.aba, pressed && !on && styles.pressed]}
+  const rolavel = options.length > 3
+  const rolagem = useRef<ComponentRef<typeof ScrollView>>(null)
+  const posicoes = useRef<Record<string, { x: number; w: number }>>({})
+  const [largura, setLargura] = useState(0)
+  // A aba escolhida (por toque ou de fora, ex.: um aviso que abre Tempos) vem para a vista, com folga para a vizinha
+  useEffect(() => {
+    if (!rolavel) return
+    const p = posicoes.current[value]
+    if (!p || !largura) return
+    rolagem.current?.scrollTo({ x: Math.max(0, p.x + p.w / 2 - largura / 2), animated: true })
+  }, [value, rolavel, largura])
+
+  const abas = options.map((o) => {
+    const on = o.value === value
+    const contador = o.contador && o.contador > 0 ? String(o.contador) : null
+    const leitura = [o.label, contador ? `${contador} ${o.contador === 1 ? 'pendente' : 'pendentes'}` : null, o.total != null ? String(o.total) : null].filter(Boolean).join(', ')
+    return (
+      <Pressable
+        key={o.value}
+        accessibilityRole="tab"
+        accessibilityState={{ selected: on }}
+        accessibilityLabel={leitura}
+        onPress={() => onChange(o.value)}
+        onLayout={rolavel ? (e: LayoutChangeEvent) => (posicoes.current[o.value] = { x: e.nativeEvent.layout.x, w: e.nativeEvent.layout.width }) : undefined}
+        style={({ pressed }) => [rolavel ? styles.abaRolavel : styles.aba, pressed && !on && styles.pressed]}
+      >
+        <View style={styles.abaLinha}>
+          {/* O nome encolhe (e não o número) quando a aba aperta: texto grande, telas estreitas */}
+          <Text
+            style={[type.aba, !rolavel && styles.encolhe, on ? styles.abaTextoAtivo : styles.abaTexto]}
+            numberOfLines={1}
+            adjustsFontSizeToFit={!rolavel}
+            minimumFontScale={0.7}
           >
-            <View style={styles.abaLinha}>
-              {/* O nome encolhe (e não o número) quando a aba aperta: texto grande, telas estreitas */}
-              <Text
-                style={[type.aba, styles.encolhe, on ? styles.abaTextoAtivo : styles.abaTexto]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.7}
-              >
-                {o.label}
-              </Text>
-              {/* O número troca em fade quando muda (uma decisão); ao abrir a tela, não anima */}
-              <LayoutAnimationConfig skipEntering skipExiting>
-                {contador ? (
-                  <Animated.View key={contador} entering={entradaRotulo} exiting={saidaRotulo} style={[styles.abaContador, { backgroundColor: corContador.pendente.bg }]}>
-                    <Text style={[type.selo, tabular, { color: corContador.pendente.color }]} numberOfLines={1}>
-                      {contador}
-                    </Text>
-                  </Animated.View>
-                ) : null}
-              </LayoutAnimationConfig>
-            </View>
-            {on ? <View style={styles.abaIndicador} /> : null}
-          </Pressable>
-        )
-      })}
+            {o.label}
+          </Text>
+          {o.total != null ? <Text style={[type.selo, tabular, styles.abaTotal]}>{o.total}</Text> : null}
+          {/* O número troca em fade quando muda (uma decisão); ao abrir a tela, não anima */}
+          <LayoutAnimationConfig skipEntering skipExiting>
+            {contador ? (
+              <Animated.View key={contador} entering={entradaRotulo} exiting={saidaRotulo} style={[styles.abaContador, { backgroundColor: corContador.pendente.bg }]}>
+                <Text style={[type.selo, tabular, { color: corContador.pendente.color }]} numberOfLines={1}>
+                  {contador}
+                </Text>
+              </Animated.View>
+            ) : null}
+          </LayoutAnimationConfig>
+        </View>
+        {on ? <View style={styles.abaIndicador} /> : null}
+      </Pressable>
+    )
+  })
+
+  if (!rolavel) {
+    return (
+      <View style={styles.abas} accessibilityRole="tablist">
+        {abas}
+      </View>
+    )
+  }
+  return (
+    <View style={styles.abas} onLayout={(e) => setLargura(e.nativeEvent.layout.width)}>
+      <ScrollView
+        ref={rolagem}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        accessibilityRole="tablist"
+        contentContainerStyle={styles.abasRolagem}
+      >
+        {abas}
+      </ScrollView>
     </View>
   )
 }
@@ -617,20 +677,37 @@ export function NumberCircle({ n, tone = 'neutro' }: { n: number; tone?: 'marinh
 }
 
 /** Campo: rótulo acima, ajuda ou erro abaixo. Borda de 2px; em foco, 4px marinho (sem animação: é largura de borda). */
-export function Field({ label, hint, error, ...props }: TextInputProps & { label?: string; hint?: string; error?: string | null }) {
+export function Field({
+  label,
+  hint,
+  error,
+  opcional,
+  ...props
+}: TextInputProps & { label?: string; hint?: string; error?: string | null; /** "Opcional" em cinza à direita do rótulo */ opcional?: boolean }) {
   const [focused, setFocused] = useState(false)
   // Dentro de uma folha: avisa quando ganha e perde o foco, para a folha ficar acima do teclado (ver Sheet)
   const folha = useContext(TecladoDaFolha)
   const campo = useRef<ComponentRef<typeof TextInput>>(null)
   return (
     <View style={{ gap: space.xs }}>
-      {label ? <Text style={styles.label}>{label}</Text> : null}
+      {label ? (
+        <View style={styles.rotuloCampo}>
+          <Text style={[styles.label, styles.encolhe]}>{label}</Text>
+          {opcional ? <Text style={type.secundario}>Opcional</Text> : null}
+        </View>
+      ) : null}
       <TextInput
         placeholderTextColor={colors.bordaCampo}
         selectionColor={colors.marinho}
         cursorColor={colors.marinho}
         {...props}
         ref={campo}
+        onPressIn={(e) => {
+          // Tocou de novo no campo que já tem o foco: no Android o teclado pode ter fechado pelo Voltar sem tirar o
+          // foco, e volta agora. A folha sobe de novo e rola até o campo, para o teclado não cobrir.
+          if (focused) folha?.focou(campo.current)
+          props.onPressIn?.(e)
+        }}
         onFocus={(e) => {
           setFocused(true)
           folha?.focou(campo.current)
@@ -788,6 +865,66 @@ export function TopoTela({ titulo, onVoltar, direita, children }: { titulo: stri
   )
 }
 
+/** Etiqueta da marca (a mesma geometria da abertura do login): corpo verde com o furo, prateleiras e caixas em marinho. */
+export function EtiquetaMarca() {
+  const { x, y, w, h } = etiqueta.caixa
+  return (
+    <Svg
+      width={sizes.etiquetaMarca.largura}
+      height={sizes.etiquetaMarca.altura}
+      viewBox={`${x} ${y} ${w} ${h}`}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      <Path d={etiqueta.corpo} fill={colors.verdeMarca} fillRule="evenodd" />
+      {etiqueta.prateleiras.map((r, i) => (
+        <Rect key={`p${i}`} x={r.x} y={r.y} width={r.w} height={r.h} rx={r.r} fill={colors.marinho} />
+      ))}
+      {etiqueta.caixas.map((r, i) => (
+        <Rect key={`c${i}`} x={r.x} y={r.y} width={r.w} height={r.h} rx={r.r} fill={colors.marinho} />
+      ))}
+    </Svg>
+  )
+}
+
+/**
+ * Topo marinho com a marca (desenho do Codex: Gestão, Equipe, Quilometragem, Trajeto, Dia do promotor): o canto de
+ * baixo reto, o voltar em círculo quando dá para voltar, o título reto (Bold, sem itálico), o subtítulo e, à direita, a
+ * etiqueta da marca ou um botão da tela (`direita`). `children`: o resumo da tela, abaixo do título. Com o voltar, o
+ * título é um degrau menor (é o nome de alguém, não o da aba).
+ */
+export function TopoMarca({
+  titulo,
+  subtitulo,
+  onVoltar,
+  direita,
+  children,
+}: {
+  titulo: string
+  subtitulo?: string | null
+  onVoltar?: () => void
+  /** No lugar da etiqueta da marca (ex.: o botão de filtros) */
+  direita?: ReactNode
+  children?: ReactNode
+}) {
+  const insets = useSafeAreaInsets()
+  return (
+    <View style={[styles.topoMarca, { paddingTop: insets.top + space.md }]}>
+      <View style={styles.topoMarcaLinha}>
+        {onVoltar ? <BotaoTopo icone="chevron-back" rotulo="Voltar" onPress={onVoltar} /> : null}
+        <View style={styles.topoMarcaTextos}>
+          <Text style={[onVoltar ? type.tituloTopoMenor : type.tituloTopo, styles.encolhe]} numberOfLines={2} accessibilityRole="header">
+            {titulo}
+          </Text>
+          {subtitulo ? <Text style={[type.subtituloTopo, tabular]}>{subtitulo}</Text> : null}
+        </View>
+        {direita === undefined ? <EtiquetaMarca /> : direita}
+      </View>
+      {children}
+    </View>
+  )
+}
+
 /** Botão redondo do topo marinho (atualizar, filtrar): círculo de 36 com 48 de toque. */
 export function BotaoTopo({ icone, rotulo, onPress, disabled }: { icone: keyof typeof Ionicons.glyphMap; rotulo: string; onPress: () => void; disabled?: boolean }) {
   return (
@@ -818,10 +955,13 @@ export function CabecalhoSecao({
   tom = 'neutro',
   acao,
   semLinha,
+  total,
 }: {
   titulo: string
   /** Linha pequena acima do título ("3 clientes") */
   sobre?: string | null
+  /** Quantos itens a lista tem, em cinza ao lado do título, sem fundo ("Trechos 8") */
+  total?: number | null
   contador?: string | null
   tom?: TomContador
   /** Um link à direita, no lugar do contador ("Marcar o dia") */
@@ -835,6 +975,7 @@ export function CabecalhoSecao({
         {sobre ? <Text style={type.sobretitulo}>{sobre}</Text> : null}
         <Text style={type.tituloBloco} accessibilityRole="header">
           {titulo}
+          {total != null ? <Text style={[type.secundario, tabular]}>{`  ${total}`}</Text> : null}
         </Text>
       </View>
       {/* O contador troca em fade; ao montar e ao sair junto com a tela, não anima */}
@@ -910,6 +1051,7 @@ export function CartaoItem({
   onPress,
   rotulo,
   entrada,
+  valor,
   children,
 }: {
   icone?: keyof typeof Ionicons.glyphMap
@@ -937,6 +1079,8 @@ export function CartaoItem({
   rotulo?: string
   /** Cascata da abertura da tela */
   entrada?: CSSAnimationProperties | null
+  /** À direita do título, forte (o andamento "2 de 6" na Equipe) */
+  valor?: string | null
   children?: ReactNode
 }) {
   const { reduzido } = useMovimento()
@@ -960,6 +1104,7 @@ export function CartaoItem({
           <Text style={type.tituloAtividade}>{titulo}</Text>
           {subtitulo ? <Text style={type.secundario}>{subtitulo}</Text> : null}
         </View>
+        {valor ? <Text style={[type.tituloAtividade, tabular, styles.itemValor]}>{valor}</Text> : null}
       </View>
       {descricao ? <Text style={type.secundario}>{descricao}</Text> : null}
       {extra}
@@ -1010,12 +1155,16 @@ export function CartaoItem({
  */
 export function ListaAcoes({
   acoes,
+  branca,
 }: {
-  acoes: { titulo: string; onPress: () => void; detalhe?: string | null; icone?: keyof typeof Ionicons.glyphMap; perigo?: boolean; disabled?: boolean }[]
+  /** valor: um número curto antes da seta ("3 promotores") */
+  acoes: { titulo: string; onPress: () => void; detalhe?: string | null; valor?: string | null; icone?: keyof typeof Ionicons.glyphMap; perigo?: boolean; disabled?: boolean }[]
+  /** Fundo branco (navegação para outra tela, ex.: o Detalhamento da Quilometragem), no lugar do creme das ações */
+  branca?: boolean
 }) {
   if (acoes.length === 0) return null
   return (
-    <View style={styles.lista}>
+    <View style={[styles.lista, branca && styles.listaBranca]}>
       {acoes.map((a, i) => {
         const cor = a.disabled ? colors.desabilitadoTexto : a.perigo ? colors.naoFeito : colors.texto
         return (
@@ -1034,6 +1183,7 @@ export function ListaAcoes({
               <Text style={[type.texto, { color: cor }]}>{a.titulo}</Text>
               {a.detalhe ? <Text style={type.secundario}>{a.detalhe}</Text> : null}
             </View>
+            {a.valor ? <Text style={[type.secundario, tabular]}>{a.valor}</Text> : null}
             <Ionicons name="arrow-forward" size={sizes.iconeComTexto} color={colors.textoSecundario} style={styles.setaDiagonal} />
           </Pressavel>
         )
@@ -1042,22 +1192,212 @@ export function ListaAcoes({
   )
 }
 
-/** Lista vazia: o ícone num quadrado neutro (opcional), o título e uma linha explicando. */
-export function EmptyState({ title, text, icone }: { title: string; text?: string; icone?: keyof typeof Ionicons.glyphMap }) {
+/**
+ * Estado da tela ou da lista (vazio, erro): o ícone num quadrado no tom, o título, uma linha explicando e, embaixo, a
+ * ação (Alterar filtros, Tentar novamente, Voltar ao Meu dia). Erro: tom vermelho e ícone de sem conexão.
+ */
+export function EmptyState({
+  title,
+  text,
+  icone,
+  tomIcone = 'neutro',
+  acao,
+  compacto,
+}: {
+  title: string
+  text?: string
+  icone?: keyof typeof Ionicons.glyphMap
+  tomIcone?: TomIcone
+  acao?: ReactNode
+  /** Menos espaço em cima e embaixo: dentro de uma folha ou abaixo de um mapa */
+  compacto?: boolean
+}) {
   const { reduzido } = useMovimento()
+  const tom = tonsIcone[tomIcone]
   return (
-    <Animated.View
-      entering={reduzido ? entradaFade : entradaSurgir}
-      style={{ alignItems: 'center', paddingVertical: space.xxl + space.sm, paddingHorizontal: space.lg }}
-    >
+    <Animated.View entering={reduzido ? entradaFade : entradaSurgir} style={[styles.estado, compacto && styles.estadoCompacto]}>
       {icone ? (
-        <View style={styles.vazioIcone}>
-          <Ionicons name={icone} size={sizes.icone} color={colors.neutro} />
+        <View style={[styles.vazioIcone, { backgroundColor: tom.fundo }]}>
+          <Ionicons name={icone} size={sizes.icone} color={tom.cor} />
         </View>
       ) : null}
-      <Text style={[styles.sectionTitle, { textAlign: 'center' }]}>{title}</Text>
-      {text ? <Text style={[styles.muted, { textAlign: 'center', marginTop: space.sm }]}>{text}</Text> : null}
+      <Text style={[type.tituloAtividade, { textAlign: 'center' }]}>{title}</Text>
+      {text ? <Text style={[styles.muted, { textAlign: 'center', marginTop: space.xs }]}>{text}</Text> : null}
+      {acao ? <View style={styles.estadoAcao}>{acao}</View> : null}
     </Animated.View>
+  )
+}
+
+/** Ícone num quadrado de cantos suaves, no tom (as explicações da quilometragem, o aviso do almoço). */
+export function IconeQuadro({ icone, tom = 'neutro', tamanho = sizes.iconeAcao }: { icone: keyof typeof Ionicons.glyphMap; tom?: TomIcone; tamanho?: number }) {
+  const t = tonsIcone[tom]
+  return (
+    <View
+      style={[styles.iconeQuadro, { width: tamanho, height: tamanho, backgroundColor: t.fundo }]}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      <Ionicons name={icone} size={sizes.iconeComTexto} color={t.cor} />
+    </View>
+  )
+}
+
+/**
+ * Card de explicação (desenho do Codex): o ícone num quadrado no tom, o título forte e o texto, e uma ação embaixo se
+ * houver ("Tentar novamente"). Para o que a tela precisa explicar no lugar (sem GPS no dia, quando o total fica pronto,
+ * o almoço que começa no check-out); não é um aviso de faixa.
+ */
+export function CartaoInfo({
+  icone,
+  tom = 'neutro',
+  titulo,
+  texto,
+  acao,
+}: {
+  icone: keyof typeof Ionicons.glyphMap
+  tom?: TomIcone
+  titulo: string
+  texto?: string | null
+  acao?: ReactNode
+}) {
+  return (
+    <View style={styles.cartaoInfo}>
+      <IconeQuadro icone={icone} tom={tom} />
+      <View style={styles.cartaoInfoTextos}>
+        <Text style={type.textoForte}>{titulo}</Text>
+        {texto ? <Text style={styles.muted}>{texto}</Text> : null}
+        {acao ? <View style={styles.cartaoInfoAcao}>{acao}</View> : null}
+      </View>
+    </View>
+  )
+}
+
+/** Erro ao carregar: o estado vermelho com "Tentar novamente". `message`: o motivo vindo da API, se houver. */
+export function ErroCarregar({ title, text, onRetry, compacto }: { title: string; text?: string; onRetry?: () => void; compacto?: boolean }) {
+  return (
+    <EmptyState
+      icone="cloud-offline-outline"
+      tomIcone="vermelho"
+      title={title}
+      text={text}
+      compacto={compacto}
+      acao={onRetry ? <Button title="Tentar novamente" icone="refresh" small onPress={onRetry} /> : null}
+    />
+  )
+}
+
+/**
+ * Carregando: a linha "Buscando..." com o relógio e, embaixo, um card com linhas cinza no lugar do que vai chegar.
+ * Parado de propósito (nada em loop); a linha de texto diz que está buscando. `semCard`: só a linha.
+ */
+export function Carregando({ texto, linhas = 4, comIcone = true, semCard }: { texto: string; linhas?: number; comIcone?: boolean; semCard?: boolean }) {
+  return (
+    <View style={styles.carregando} accessibilityRole="progressbar" accessibilityLabel={texto}>
+      <View style={styles.carregandoLinha}>
+        <Ionicons name="time-outline" size={sizes.iconePasso} color={colors.textoSecundario} />
+        <Text style={[type.secundario, styles.encolhe]}>{texto}</Text>
+      </View>
+      {semCard ? null : <EsqueletoLista linhas={linhas} comIcone={comIcone} />}
+    </View>
+  )
+}
+
+/** As linhas cinza do carregando, num card (o mesmo da lista que vai chegar). */
+export function EsqueletoLista({ linhas = 4, comIcone = true }: { linhas?: number; comIcone?: boolean }) {
+  // Larguras diferentes de uma linha para outra, para não parecer uma grade
+  const larguras = ['62%', '48%', '56%', '44%', '58%', '50%']
+  return (
+    <View style={styles.agrupada} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+      {Array.from({ length: linhas }, (_, i) => (
+        <View key={i} style={[styles.esqueletoLinha, i > 0 && styles.listaDivisoria]}>
+          {comIcone ? <View style={styles.esqueletoIcone} /> : null}
+          <View style={styles.esqueletoTextos}>
+            <View style={[styles.esqueletoBarra, { width: larguras[i % larguras.length] as `${number}%` }]} />
+            <View style={[styles.esqueletoBarra, styles.esqueletoBarraFina, { width: larguras[(i + 3) % larguras.length] as `${number}%` }]} />
+          </View>
+          <View style={[styles.esqueletoBarra, styles.esqueletoValor]} />
+        </View>
+      ))}
+    </View>
+  )
+}
+
+/**
+ * Lista agrupada (desenho do Codex): um card branco só, com as linhas separadas por uma linha fina, no lugar de um card
+ * por item. Cada filho é uma linha; use LinhaAgrupada ou a sua própria.
+ */
+export function ListaAgrupada({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const itens = (Array.isArray(children) ? children : [children]).flat().filter(Boolean)
+  return (
+    <View style={[styles.agrupada, style]}>
+      {itens.map((c, i) => (
+        <View key={(c as { key?: string | null }).key ?? i} style={i > 0 ? styles.listaDivisoria : null}>
+          {c}
+        </View>
+      ))}
+    </View>
+  )
+}
+
+/**
+ * Linha da lista agrupada: o início (número, ✓, ícone), o título e a linha de baixo, e à direita o valor forte com a
+ * linha pequena embaixo. Tocável quando tem onPress; `marcada`: o fundo levemente tingido (o trecho destacado, o
+ * cliente em atendimento).
+ */
+export function LinhaAgrupada({
+  inicio,
+  titulo,
+  subtitulo,
+  corSubtitulo,
+  valor,
+  valorSub,
+  corValor,
+  marcada,
+  corMarcada,
+  onPress,
+  rotulo,
+}: {
+  inicio?: ReactNode
+  titulo: string
+  subtitulo?: string | null
+  corSubtitulo?: string
+  valor?: string | null
+  valorSub?: string | null
+  corValor?: string
+  marcada?: boolean
+  corMarcada?: string
+  onPress?: () => void
+  rotulo?: string
+}) {
+  const conteudo = (
+    <>
+      {inicio ? <View style={styles.linhaInicio}>{inicio}</View> : null}
+      <View style={styles.linhaTextos}>
+        <Text style={type.textoForte}>{titulo}</Text>
+        {subtitulo ? <Text style={[type.secundario, tabular, corSubtitulo ? { color: corSubtitulo } : null]}>{subtitulo}</Text> : null}
+      </View>
+      {valor || valorSub ? (
+        <View style={styles.linhaValor}>
+          {valor ? <Text style={[type.textoForte, tabular, styles.textoDireita, corValor ? { color: corValor } : null]}>{valor}</Text> : null}
+          {valorSub ? <Text style={[type.secundario, tabular, styles.textoDireita]}>{valorSub}</Text> : null}
+        </View>
+      ) : null}
+    </>
+  )
+  const fundo = marcada ? { backgroundColor: corMarcada ?? colors.selecionado } : null
+  if (!onPress) return <View style={[styles.linhaAgrupada, fundo]}>{conteudo}</View>
+  return (
+    <Pressavel
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={{ selected: !!marcada }}
+      accessibilityLabel={rotulo}
+      escala={motion.escala.cartao}
+      cores
+      style={[styles.linhaAgrupada, fundo]}
+    >
+      {conteudo}
+    </Pressavel>
   )
 }
 
@@ -1095,6 +1435,10 @@ const TecladoDaFolha = createContext<{ focou: (campo: ComponentRef<typeof TextIn
  * teclado abre embaixo: lá o Modal ocupa a tela toda (edge-to-edge) e não encolhe com o teclado, e os avisos de teclado
  * não chegam de dentro dele, então sem isso o teclado cobria o campo. Se o campo ainda ficar na metade de baixo, a
  * folha rola até ele. No iOS, o KeyboardAvoidingView já sobe a folha junto com o teclado.
+ *
+ * Sem esses avisos, o app não sabe quando o teclado fecha pelo Voltar: o campo continua com o foco e a folha fica no
+ * alto. Ela desce no primeiro gesto fora do campo: tocar fora da folha (que nesse estado não fecha), rolar a folha ou
+ * puxar a alça para baixo. Tocar de novo no campo traz a folha e o campo de volta para cima do teclado (ver Field).
  */
 export function Sheet({
   visible,
@@ -1117,7 +1461,8 @@ export function Sheet({
   children: ReactNode
 }) {
   const insets = useSafeAreaInsets()
-  // Escrevendo num campo da folha (só Android): ela fica no alto da tela. Nesse estado fecha em fade e não arrasta.
+  // Escrevendo num campo da folha (só Android): ela fica no alto da tela. Nesse estado fecha em fade, e arrastar a
+  // alça para baixo só faz a folha descer (não fecha).
   const [alto, setAlto] = useState(false)
   // Espaço no fim da rolagem enquanto escreve, para o campo que fica mais embaixo poder subir acima do teclado
   const [folga, setFolga] = useState(0)
@@ -1125,6 +1470,8 @@ export function Sheet({
   const [pedidoRolagem, setPedidoRolagem] = useState(0)
   const rolarAte = useRef<number | null>(null)
   const saidaFoco = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Campo da folha com o foco (só Android), para a folha poder tirá-lo e descer
+  const campoFocado = useRef<ComponentRef<typeof TextInput> | null>(null)
   const folhaRef = useRef<ComponentRef<typeof View>>(null)
   const rolagemInterna = useAnimatedRef<Animated.ScrollView>()
   const rolagem = rolagemRef ?? rolagemInterna
@@ -1194,6 +1541,7 @@ export function Sheet({
     if (saidaFoco.current) clearTimeout(saidaFoco.current)
     saidaFoco.current = null
     rolarAte.current = null
+    campoFocado.current = null
     setAlto(false)
     setFolga(0)
     subida.set(0)
@@ -1208,6 +1556,7 @@ export function Sheet({
         // Trocou de um campo para outro: a folha não desce entre um e outro
         if (saidaFoco.current) clearTimeout(saidaFoco.current)
         saidaFoco.current = null
+        campoFocado.current = campo
         const folha = folhaRef.current
         if (!campo || !folha) return setAlto(true)
         folha.measureInWindow((_fx, folhaY) => {
@@ -1232,6 +1581,7 @@ export function Sheet({
           saidaFoco.current = null
           // Fechando (ex.: tocou em Confirmar): some em fade onde está, sem descer
           if (leaving.current) return
+          campoFocado.current = null
           setAlto(false)
           setFolga(0)
         }, motion.duracao.rapida)
@@ -1239,6 +1589,24 @@ export function Sheet({
     }),
     [janela, topoAlto, deslocamento],
   )
+
+  /** Escrevendo (folha no alto): tira o foco do campo e a folha desce já, sem esperar o aviso de saída do campo. */
+  function baixar() {
+    if (!altoRef.current) return
+    if (saidaFoco.current) clearTimeout(saidaFoco.current)
+    saidaFoco.current = null
+    const campo = campoFocado.current
+    campoFocado.current = null
+    setAlto(false)
+    setFolga(0)
+    campo?.blur()
+  }
+
+  /** Toque fora da folha: escrevendo, o primeiro só faz a folha descer (o texto não se perde); senão, fecha. */
+  function toqueFora() {
+    if (altoRef.current) return baixar()
+    onClose()
+  }
   useEffect(
     () => () => {
       if (saidaFoco.current) clearTimeout(saidaFoco.current)
@@ -1283,7 +1651,7 @@ export function Sheet({
   }, [visible, mounted]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const drag = usePanGesture({
-    enabled: !reduzido && !alto,
+    enabled: !reduzido,
     activeOffsetY: [-space.sm, space.sm],
     failOffsetX: [-space.xl, space.xl],
     onActivate: () => {
@@ -1300,6 +1668,19 @@ export function Sheet({
     onDeactivate: (e) => {
       'worklet'
       const h = height.get()
+      // Escrevendo (folha no alto): puxar para baixo não fecha, só desce a folha para o lugar de sempre. Ela sai de
+      // onde o dedo soltou (a posição passa para a subida, que anima até zero quando o estado muda).
+      if (altoValor.get()) {
+        if (y.get() + projetar(e.velocityY) > sizes.toque) {
+          cancelAnimation(subida)
+          subida.set(subida.get() + y.get())
+          y.set(0)
+          scheduleOnRN(baixar)
+        } else {
+          y.set(withSpring(0, { ...molaSoltar, velocity: e.velocityY }))
+        }
+        return
+      }
       if (y.get() + projetar(e.velocityY) > h * 0.4) {
         y.set(
           withSpring(h, { ...molaFolha, velocity: e.velocityY, overshootClamping: true }, (finished) => {
@@ -1333,8 +1714,18 @@ export function Sheet({
         }}
       >
         <Animated.View style={[StyleSheet.absoluteFill, styles.sheetVeil, veilStyle]} />
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-          <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Fechar" />
+        {/* Toque fora da folha, em qualquer lado (também abaixo dela, quando está no alto): fecha, ou só faz descer */}
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={toqueFora}
+          accessibilityLabel={alto ? 'Fechar o teclado' : 'Fechar'}
+        />
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={{ flex: 1 }}
+          pointerEvents="box-none"
+        >
+          <View style={{ flex: 1 }} pointerEvents="none" />
           <Animated.View
             ref={folhaRef}
             style={[
@@ -1354,7 +1745,9 @@ export function Sheet({
             }}
           >
             {/* Fundo que continua abaixo da folha: puxada para cima, não aparece um vão (a flutuante não encosta na borda) */}
-            {flutuante ? null : <View style={[styles.sheetBelow, { height: screenHeight }]} />}
+            {flutuante ? null : (
+              <View style={[styles.sheetBelow, { height: screenHeight }]} pointerEvents="none" />
+            )}
             <GestureDetector gesture={drag}>
               {flutuante ? (
                 <Animated.View style={styles.sheetTopoFlutuante}>
@@ -1379,6 +1772,9 @@ export function Sheet({
               ref={rolagem}
               scrollEventThrottle={16}
               keyboardShouldPersistTaps="handled"
+              // Rolar com o dedo enquanto escreve: o teclado fecha e a folha desce (a rolagem automática até o
+              // campo não conta, não é arraste)
+              onScrollBeginDrag={baixar}
               style={{ maxHeight: 520 }}
               contentContainerStyle={{ gap: space.sm, paddingTop: space.sm, paddingBottom: folga }}
             >
@@ -1671,6 +2067,20 @@ export const styles = StyleSheet.create({
   },
   contornoAtivo: { borderWidth: borders.campo, borderColor: colors.marinho, paddingHorizontal: space.md - (borders.campo - borders.fina) },
   contornoLinha: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.xs + space.xs / 2 },
+  campoData: {
+    flexGrow: 1,
+    flexBasis: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    minHeight: sizes.toque,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    backgroundColor: colors.superficie,
+    borderRadius: radius.md,
+    borderWidth: borders.campo,
+    borderColor: colors.bordaCampo,
+  },
   // Campo de escolha: a mesma caixa do campo de texto, com a seta à direita
   campoEscolha: {
     minHeight: sizes.toque,
@@ -1686,6 +2096,10 @@ export const styles = StyleSheet.create({
   },
   abas: { flexDirection: 'row', backgroundColor: colors.superficie, borderBottomWidth: borders.fina, borderBottomColor: colors.divisoria },
   aba: { flex: 1, minHeight: sizes.toque, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.xs },
+  // Faixa que rola: cada aba do tamanho do nome; sobrando espaço, elas crescem por igual
+  abasRolagem: { flexGrow: 1 },
+  abaRolavel: { flexGrow: 1, minHeight: sizes.toque, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.md },
+  abaTotal: { color: colors.textoSecundario },
   abaLinha: { flexDirection: 'row', alignItems: 'center', gap: space.xs + space.xs / 2, maxWidth: '100%' },
   // O contador do "Aguardando você", mais justo para caber na aba
   abaContador: { paddingHorizontal: space.xs + space.xs / 2, paddingVertical: space.xs / 2, borderRadius: radius.etiqueta },
@@ -1789,6 +2203,10 @@ export const styles = StyleSheet.create({
     backgroundColor: colors.sobreMarinho.botao,
   },
   topoTitulo: { ...type.titulo, color: colors.branco },
+  // Topo com a marca: canto de baixo reto (o conteúdo ou as abas encostam nele)
+  topoMarca: { backgroundColor: colors.marinho, paddingHorizontal: space.lg, paddingBottom: space.lg, gap: space.md },
+  topoMarcaLinha: { flexDirection: 'row', alignItems: 'center', gap: space.md },
+  topoMarcaTextos: { flex: 1, flexShrink: 1, gap: space.xs / 2 },
   cabecalho: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm, marginTop: space.sm },
   cabecalhoLinha: { borderTopWidth: borders.fina, borderTopColor: colors.divisoria, paddingTop: space.lg },
   contador: { paddingHorizontal: space.sm + space.xs / 2, paddingVertical: space.xs, borderRadius: radius.md - space.xs / 2 },
@@ -1842,11 +2260,60 @@ export const styles = StyleSheet.create({
     paddingVertical: space.sm,
   },
   listaDivisoria: { borderTopWidth: borders.fina, borderTopColor: colors.divisoria },
+  listaBranca: { backgroundColor: colors.superficie },
+  rotuloCampo: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: space.md },
+  iconeQuadro: { borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
+  cartaoInfo: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: space.md,
+    padding: space.md + space.xs / 2,
+    backgroundColor: colors.superficie,
+    borderRadius: radius.cartaoAtividade,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
+  },
+  cartaoInfoTextos: { flex: 1, gap: space.xs / 2 },
+  cartaoInfoAcao: { marginTop: space.xs, alignItems: 'flex-start' },
+  itemValor: { marginLeft: 'auto', paddingLeft: space.sm },
+  // Lista agrupada: um card branco, linhas separadas pela linha fina
+  agrupada: {
+    backgroundColor: colors.superficie,
+    borderRadius: radius.cartaoAtividade,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
+    overflow: 'hidden',
+  },
+  linhaAgrupada: {
+    minHeight: sizes.linhaAgrupada,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    paddingHorizontal: space.md + space.xs / 2,
+    paddingVertical: space.sm + space.xs / 2,
+    backgroundColor: colors.superficie,
+  },
+  linhaInicio: { minWidth: sizes.pontoPasso, alignItems: 'center' },
+  linhaTextos: { flex: 1, flexShrink: 1, gap: space.xs / 2 },
+  linhaValor: { alignItems: 'flex-end', gap: space.xs / 2, flexShrink: 0, maxWidth: '45%' },
+  textoDireita: { textAlign: 'right' },
+  // Estados de tela (vazio, erro) e o carregando
+  estado: { alignItems: 'center', paddingVertical: space.xxl + space.sm, paddingHorizontal: space.lg },
+  estadoCompacto: { paddingVertical: space.xl },
+  estadoAcao: { marginTop: space.lg, alignItems: 'center' },
+  carregando: { gap: space.md },
+  carregandoLinha: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  esqueletoLinha: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: sizes.linhaAgrupada + space.sm, paddingHorizontal: space.md + space.xs / 2 },
+  esqueletoIcone: { width: sizes.iconeAcao, height: sizes.iconeAcao, borderRadius: radius.md, backgroundColor: colors.esqueleto },
+  esqueletoTextos: { flex: 1, gap: space.sm },
+  esqueletoBarra: { height: space.md, borderRadius: space.md / 2, backgroundColor: colors.esqueleto },
+  esqueletoBarraFina: { height: space.sm + space.xs / 2 },
+  esqueletoValor: { width: space.xxl * 2 },
   // A seta → girada vira a ↗ do protótipo
   setaDiagonal: { transform: [{ rotate: '-45deg' }] },
   vazioIcone: {
-    width: sizes.toque,
-    height: sizes.toque,
+    width: sizes.iconeEstado,
+    height: sizes.iconeEstado,
     borderRadius: radius.cartaoAtividade,
     alignItems: 'center',
     justifyContent: 'center',

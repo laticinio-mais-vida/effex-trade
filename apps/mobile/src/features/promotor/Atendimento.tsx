@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { ActivityIndicator, StyleSheet, Text, View, type ViewStyle } from 'react-native'
 import Animated, { type CSSAnimationProperties, type CSSTransitionProperties } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Button, CabecalhoSecao, PhotoThumb, Pressavel, styles, type TomContador } from '@/components/ui'
+import { Button, CabecalhoSecao, EtiquetaMarca, PhotoThumb, Pressavel, styles, type TomContador } from '@/components/ui'
 import {
   curvasCss,
   entradaCheckFeito,
@@ -13,7 +13,6 @@ import {
   entradaTroca,
   entradaTrocaSubindo,
   saidaFade,
-  saidaRotulo,
   saidaTroca,
   transicaoPasso,
   useMovimento,
@@ -44,8 +43,9 @@ const transicaoSegmentoCor: Transicao = { transitionProperty: 'backgroundColor',
 const transicaoLinha: Transicao = { transitionProperty: 'backgroundColor', transitionDuration: at.linha, transitionTimingFunction: 'ease' }
 
 /**
- * Topo marinho: voltar, de onde vem o cliente ("Atendimento · 5º do roteiro") e o conteúdo da tela (nome, lugar,
- * passo e barra). O fundo não anima, porque a tela já chega deslizando; só o conteúdo entra em fade.
+ * Topo marinho (desenho do Codex: canto de baixo reto e a etiqueta da marca à direita): voltar, de onde vem o cliente
+ * ("Atendimento · 5º do roteiro") e o conteúdo da tela (nome, lugar, passo e barra). O fundo não anima, porque a tela
+ * já chega deslizando; só o conteúdo entra em fade.
  */
 export function TopoAtendimento({
   sobre,
@@ -70,6 +70,7 @@ export function TopoAtendimento({
         <Text style={estilos.topoSobre} numberOfLines={2}>
           {sobre}
         </Text>
+        <EtiquetaMarca />
       </View>
       {children ? <Animated.View style={[estilos.topoConteudo, entrada]}>{children}</Animated.View> : null}
     </View>
@@ -403,8 +404,6 @@ const estilos = StyleSheet.create({
     paddingHorizontal: space.lg,
     paddingBottom: space.lg,
     gap: space.xs,
-    borderBottomLeftRadius: radius.topo,
-    borderBottomRightRadius: radius.topo,
   },
   topoLinha: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
   // 48 dp de toque com o círculo menor no meio; puxado para a borda para o círculo alinhar com o texto de baixo
