@@ -1,10 +1,14 @@
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons'
 import { Image } from 'expo-image'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { Modal, ScrollView, StyleSheet, useWindowDimensions, View, type ScrollViewInstance } from 'react-native'
+import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ScrollViewInstance } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { BotaoTopo } from '@/components/ui'
+import { BotaoContorno, BotaoTopo } from '@/components/ui'
 import { resolveUrl } from '@/lib/config'
-import { colors, elevated, motion, radius, sizes, space } from '@/lib/theme'
+import { colors, elevated, motion, radius, sizes, space, type } from '@/lib/theme'
+
+/** A foto do visualizador: ainda carregando, carregada ou com erro (sem internet, arquivo que não abre). */
+export type EstadoFoto = 'carregando' | 'ok' | 'erro'
 
 type ViewerState = {
   typing: boolean
@@ -12,9 +16,21 @@ type ViewerState = {
   scroll: RefObject<ScrollViewInstance | null>
   /** O painel monta a folha (ViewerInfo) e o rodapé (ViewerFooter) por conta própria */
   slots: boolean
+  foto: EstadoFoto
 }
 
-const ViewerContext = createContext<ViewerState>({ typing: false, setTyping: () => {}, scroll: { current: null }, slots: false })
+const ViewerContext = createContext<ViewerState>({ typing: false, setTyping: () => {}, scroll: { current: null }, slots: false, foto: 'carregando' })
+
+/** Motivo que bloqueia a decisão enquanto a foto não abriu (o par de decisão mostra embaixo) */
+export const MOTIVO_FOTO = 'Carregue a foto para conferir'
+
+/**
+ * Estado da foto aberta no visualizador, para o painel de decisão: com erro, os botões ficam bloqueados até a foto
+ * carregar (ninguém decide sem ver a foto).
+ */
+export function useEstadoFoto() {
+  return useContext(ViewerContext).foto
+}
 
 /**
  * Enquanto `on` (ex.: escrevendo a justificativa), o visualizador encolhe a foto e leva o painel para o alto da tela,
@@ -75,6 +91,9 @@ export function ViewerFooter({ children }: { children: ReactNode }) {
  *
  * Fechar é o botão redondo do topo (o mesmo do topo marinho). Quando a foto troca com o visualizador aberto, só a foto
  * troca, em fade (o da própria imagem): o quadro, o botão e a folha ficam parados.
+ *
+ * Enquanto a foto carrega, um indicador discreto no meio. Se ela não carregar: a foto cortada, o aviso e "Tentar de
+ * novo", que pede a imagem outra vez. O estado vai para o painel por useEstadoFoto.
  */
 export function PhotoViewer({
   url,
@@ -93,16 +112,54 @@ export function PhotoViewer({
   const { height } = useWindowDimensions()
   const [typing, setTyping] = useState(false)
   const scroll = useRef<ScrollViewInstance>(null)
+  // O estado vale para a foto (e a tentativa) em que foi visto: trocou de foto, volta a "carregando" sem efeito extra
+  const [visto, setVisto] = useState<{ chave: string; foto: EstadoFoto } | null>(null)
+  const [tentativa, setTentativa] = useState(0)
+  const chave = `${url ?? ''}#${tentativa}`
+  const foto: EstadoFoto = visto?.chave === chave ? visto.foto : 'carregando'
   const thumb = Math.round(Math.min(150, height * 0.17))
   const photoStyle = typing ? { height: thumb } : estilos.fotoCheia
   return (
     <Modal visible={visible} animationType="fade" onRequestClose={onClose}>
-      <ViewerContext.Provider value={{ typing, setTyping, scroll, slots: !!slots }}>
+      <ViewerContext.Provider value={{ typing, setTyping, scroll, slots: !!slots, foto }}>
         <View style={[estilos.tela, { paddingTop: insets.top }]}>
           <View style={estilos.topo}>
             <BotaoTopo icone="close" rotulo="Fechar" onPress={onClose} />
           </View>
-          {url ? <Image source={{ uri: resolveUrl(url) }} style={photoStyle} contentFit="contain" transition={motion.duracao.rapida} /> : <View style={photoStyle} />}
+          <View style={photoStyle}>
+            {url ? (
+              <Image
+                // Tentar de novo monta a imagem outra vez, e ela pede o arquivo de novo
+                key={tentativa}
+                source={{ uri: resolveUrl(url) }}
+                style={StyleSheet.absoluteFill}
+                contentFit="contain"
+                transition={motion.duracao.rapida}
+                onLoad={() => setVisto({ chave, foto: 'ok' })}
+                onError={() => setVisto({ chave, foto: 'erro' })}
+                accessibilityIgnoresInvertColors
+              />
+            ) : null}
+            {url && foto === 'carregando' ? (
+              <View style={estilos.sobreFoto} pointerEvents="none">
+                <ActivityIndicator color={colors.sobreMarinhoTexto} accessibilityLabel="Carregando a foto" />
+              </View>
+            ) : null}
+            {url && foto === 'erro' ? (
+              <View style={estilos.sobreFoto}>
+                {typing ? null : (
+                  <>
+                    <MaterialCommunityIcons name="image-off-outline" size={sizes.iconeGrande} color={colors.sobreMarinhoTexto} />
+                    <View style={estilos.erroTextos}>
+                      <Text style={[type.textoForte, estilos.erroTitulo]}>Não foi possível carregar a foto.</Text>
+                      <Text style={[type.secundario, estilos.erroTexto]}>Confira a internet e tente de novo.</Text>
+                    </View>
+                  </>
+                )}
+                <BotaoContorno titulo="Tentar de novo" icone="refresh" onPress={() => setTentativa((t) => t + 1)} />
+              </View>
+            ) : null}
+          </View>
           {children ? slots ? children : <ViewerInfo>{children}</ViewerInfo> : null}
         </View>
       </ViewerContext.Provider>
@@ -115,6 +172,11 @@ const estilos = StyleSheet.create({
   // O botão de fechar à direita, alinhado com a margem das telas (o círculo fica onde fica no topo marinho)
   topo: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', minHeight: sizes.toque, paddingHorizontal: space.lg },
   fotoCheia: { flex: 1 },
+  // Indicador e aviso de erro no meio da área da foto
+  sobreFoto: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: space.md, padding: space.lg },
+  erroTextos: { alignItems: 'center', gap: space.xs },
+  erroTitulo: { color: colors.branco, textAlign: 'center' },
+  erroTexto: { color: colors.sobreMarinhoTexto, textAlign: 'center' },
   folha: { backgroundColor: colors.fundo, borderTopLeftRadius: radius.folha, borderTopRightRadius: radius.folha },
   folhaCheia: { flex: 1 },
   folhaConteudo: { padding: space.lg, gap: space.sm },

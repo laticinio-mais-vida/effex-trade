@@ -192,7 +192,7 @@ export function RequestsScreen() {
         placeholder={deciding?.approve ? 'Observação para o promotor (opcional)' : 'Explique ao promotor o motivo'}
         minLength={deciding?.approve ? 0 : 3}
         confirmLabel={deciding?.updateLocation ? 'Aprovar e mudar' : deciding?.approve ? 'Aprovar' : 'Negar'}
-        confirmVariant={deciding?.approve ? 'approve' : 'reject'}
+        confirmVariant={deciding?.approve ? 'primary' : 'reject'}
         onClose={() => setDeciding(null)}
         onConfirm={(note) => (deciding ? decide(deciding.request, deciding.approve, note, deciding.updateLocation) : undefined)}
       />

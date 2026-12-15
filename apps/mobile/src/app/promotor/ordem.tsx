@@ -1,6 +1,7 @@
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useMemo, useState } from 'react'
 import { Alert } from 'react-native'
+import Animated, { useAnimatedRef } from 'react-native-reanimated'
 import { Banner, BarraFixa, Button, CabecalhoSecao, EmptyState, Field, Screen } from '@/components/ui'
 import { useDay } from '@/features/promotor/DayContext'
 import { ReorderList } from '@/features/ReorderList'
@@ -9,8 +10,9 @@ import { placeOf } from '@/lib/format'
 import { getQuickLocation } from '@/lib/location'
 
 /**
- * Pedido de alteração da ordem dos clientes pendentes (ex.: antecipar um cliente). As setas trocam dois clientes de
- * lugar (os cartões deslizam, ver ReorderList); o envio fica na barra fixa de baixo.
+ * Pedido de alteração da ordem dos clientes pendentes (ex.: antecipar um cliente). O promotor arrasta o cliente até a
+ * vaga desejada (ver ReorderList); o envio fica na barra fixa de baixo.
+ * A lista recebe o ref da rolagem da tela para rolar sozinha quando o cartão levantado chega perto da borda.
  */
 export default function AlterarOrdem() {
   const { first } = useLocalSearchParams<{ first?: string }>()
@@ -22,6 +24,7 @@ export default function AlterarOrdem() {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const rolagem = useAnimatedRef<Animated.ScrollView>()
 
   if (pending.length < 2) return <EmptyState icone="swap-vertical" title="Nada para reordenar" text="É preciso ter ao menos dois clientes pendentes." />
 
@@ -46,6 +49,7 @@ export default function AlterarOrdem() {
 
   return (
     <Screen
+      rolagemRef={rolagem}
       footer={
         <BarraFixa>
           <Button
@@ -62,8 +66,8 @@ export default function AlterarOrdem() {
       <ReorderList
         items={pending.map((v) => ({ id: v.id, title: v.client.name, subtitle: placeOf(v.client) }))}
         order={order}
-        original={original}
         onChange={setOrder}
+        rolagem={rolagem}
       />
       <CabecalhoSecao titulo="Motivo" />
       <Field accessibilityLabel="Motivo" value={reason} onChangeText={setReason} multiline placeholder="Ex.: cliente só recebe até as 10h" />

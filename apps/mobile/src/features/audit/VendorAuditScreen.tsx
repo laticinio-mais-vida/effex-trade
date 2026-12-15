@@ -2,13 +2,23 @@ import { useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, FlatList, Keyboard, RefreshControl, StyleSheet, Text, View } from 'react-native'
 import { LayoutAnimationConfig } from 'react-native-reanimated'
-import { Banner, Button, CartaoItem, DecisionPair, EmptyState, LinkAcao, PhotoThumb, PickerSheet, Row, Segmented } from '@/components/ui'
+import { Banner, BotaoContorno, Button, CartaoItem, DecisionPair, EmptyState, LinkAcao, PhotoThumb, PickerSheet, Row, Segmented } from '@/components/ui'
 import { FilterChip } from '@/features/audit/FilterChip'
-import { CabecalhoFoto, CaixaMotivo, ConteudoPainel } from '@/features/audit/PhotoAuditScreen'
-import { PhotoViewer, useViewerTyping, ViewerFooter, ViewerInfo } from '@/features/PhotoViewer'
+import { CabecalhoFoto, CaixaMotivo, ConteudoPainel, ProdutosMarcados } from '@/features/audit/PhotoAuditScreen'
+import { MOTIVO_FOTO, PhotoViewer, useEstadoFoto, useViewerTyping, ViewerFooter, ViewerInfo } from '@/features/PhotoViewer'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
-import { auditStatusInfo, formatDate, formatDateTime, formatTime, MIN_JUSTIFICATION, photoTypeLabels, reviewPendingInfo, reviewVerdictInfo } from '@/lib/format'
+import {
+  auditStatusInfo,
+  formatDate,
+  formatDateTime,
+  formatDiaHora,
+  formatTime,
+  MIN_JUSTIFICATION,
+  photoTypeLabels,
+  reviewPendingInfo,
+  reviewVerdictInfo,
+} from '@/lib/format'
 import { colors, sizes, space, tabular, type, type TomStatus } from '@/lib/theme'
 import type { Paged, Team, VendorAudit } from '@/lib/types'
 
@@ -190,12 +200,21 @@ function AuditRow({ audit, onPress }: { audit: VendorAudit; onPress: () => void 
   )
 }
 
+/**
+ * Conferência de uma auditoria do vendedor, no painel do visualizador: a foto (cliente, tipo, dia, promotor), os
+ * produtos marcados, o que o vendedor decidiu e, no rodapé, a pergunta e o par Incorreta/Correta. Já conferida: o
+ * cartão da sua conferência e um botão só, para mudar. Incorreta pede o motivo, que vai no PDF do vendedor.
+ */
 function ReviewPanel({ audit, onReviewed }: { audit: VendorAudit; onReviewed: (a: VendorAudit) => void }) {
   const [marking, setMarking] = useState(false)
   const [comment, setComment] = useState('')
   const [busy, setBusy] = useState<'CORRETA' | 'INCORRETA' | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const correct = audit.status === 'APROVADA' ? 'reprovada' : 'aprovada'
+  // Sem a foto aberta, não dá para conferir
+  const semFoto = useEstadoFoto() === 'erro'
+  const reprovou = audit.status === 'REPROVADA'
+  const correct = reprovou ? 'aprovada' : 'reprovada'
+  const review = audit.review
 
   async function submit(verdict: 'CORRETA' | 'INCORRETA') {
     Keyboard.dismiss()
@@ -240,31 +259,46 @@ function ReviewPanel({ audit, onReviewed }: { audit: VendorAudit; onReviewed: (a
             titulo={audit.client.name}
             detalhe={`${photoTypeLabels[audit.photo.type]} · visita ${formatDate(audit.visit.date)} às ${formatTime(audit.photo.takenAt)} · ${audit.promotor.name}`}
           />
-          {audit.photo.products?.length ? (
-            <Text style={type.secundario}>Produtos marcados pelo promotor: {audit.photo.products.map((p) => p.name).join(', ')}</Text>
-          ) : null}
+          {audit.photo.products?.length ? <ProdutosMarcados produtos={audit.photo.products} /> : null}
           <CartaoItem
             sobre={`Auditada em ${formatDateTime(audit.createdAt)}`}
             titulo={audit.vendedor.name}
             descricao={audit.justification ? `"${audit.justification}"` : null}
-            status={{ texto: auditStatusInfo[audit.status].label, tom: audit.status === 'APROVADA' ? 'feito' : 'naoFeito' }}
+            status={reprovou ? { texto: 'Reprovada pelo vendedor', tom: 'naoFeito' } : { texto: 'Aprovada pelo vendedor', tom: 'feito' }}
           />
-          {audit.review ? (
+          {review ? (
             <CartaoItem
-              sobre={formatDateTime(audit.review.createdAt)}
-              titulo="Sua conferência"
-              descricao={audit.review.comment}
-              status={{ texto: reviewVerdictInfo[audit.review.verdict].label, tom: audit.review.verdict === 'CORRETA' ? 'feito' : 'naoFeito' }}
+              titulo={`Sua conferência · ${formatDiaHora(review.createdAt)}`}
+              descricao={review.comment ? `"${review.comment}"` : null}
+              status={review.verdict === 'CORRETA' ? { texto: 'Correta', tom: 'feito' } : { texto: 'Incorreta: vai no PDF do vendedor', tom: 'naoFeito' }}
             />
           ) : null}
         </ConteudoPainel>
       </ViewerInfo>
       {marking ? null : (
         <ViewerFooter>
-          <DecisionPair
-            negative={{ title: 'Incorreta', onPress: () => setMarking(true), disabled: !!busy }}
-            positive={{ title: 'Correta', onPress: () => submit('CORRETA'), loading: busy === 'CORRETA' }}
-          />
+          {review ? (
+            // Já conferida: um botão só, para o outro lado (incorreta pede o motivo; correta vale na hora)
+            <View style={estilos.mudar}>
+              {review.verdict === 'CORRETA' ? (
+                <BotaoContorno titulo="Mudar para incorreta" onPress={() => setMarking(true)} disabled={semFoto || !!busy} />
+              ) : (
+                <BotaoContorno titulo="Mudar para correta" onPress={() => void submit('CORRETA')} loading={busy === 'CORRETA'} disabled={semFoto} />
+              )}
+              {semFoto ? <Text style={type.secundario}>{MOTIVO_FOTO}</Text> : null}
+            </View>
+          ) : (
+            <>
+              <Text style={type.tituloAtividade} accessibilityRole="header">
+                {reprovou ? 'A reprovação do vendedor está correta?' : 'A aprovação do vendedor está correta?'}
+              </Text>
+              <DecisionPair
+                negative={{ title: 'Incorreta', onPress: () => setMarking(true), disabled: !!busy }}
+                positive={{ title: 'Correta', onPress: () => void submit('CORRETA'), loading: busy === 'CORRETA' }}
+                motivo={semFoto ? MOTIVO_FOTO : null}
+              />
+            </>
+          )}
         </ViewerFooter>
       )}
     </>
@@ -278,4 +312,5 @@ const estilos = StyleSheet.create({
   cabecalho: { gap: space.md, marginBottom: space.md },
   carregando: { marginTop: space.xxl + space.sm },
   carregandoMais: { marginTop: space.md },
+  mudar: { gap: space.xs },
 })

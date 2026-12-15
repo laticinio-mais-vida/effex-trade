@@ -120,6 +120,19 @@ export function formatDateTime(iso: string | null | undefined) {
   return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${formatTime(iso)}`
 }
 
+/** Dia e mês de um instante: "10/12" */
+export function formatDiaMes(iso: string | null | undefined) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+/** Dia, mês e hora de um instante: "12/12 às 08:15" */
+export function formatDiaHora(iso: string | null | undefined) {
+  if (!iso) return ''
+  return `${formatDiaMes(iso)} às ${formatTime(iso)}`
+}
+
 const WEEKDAYS = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado']
 
 export function formatLongDate(date: string) {

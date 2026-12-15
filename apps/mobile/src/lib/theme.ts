@@ -91,6 +91,14 @@ export const colors = {
   /** Aviso (faixa de atenção, "Pendente" dos cards): o mesmo âmbar das atividades extras */
   aviso: '#8F5106',
   avisoSuave: '#FDF1D3',
+  /** Traço embaixo da aba ativa nas abas sublinhadas (Gestão): um verde de marca mais escuro, que tem contraste no branco */
+  indicadorAba: '#1E7342',
+  /** Borda do botão de contorno (Filtros, Selecionar): a divisória um pouco mais forte, para ele se ler como botão */
+  bordaContorno: '#D3C9B6',
+  /** Borda do lado negativo do par de decisão (Recusar, Negar, Reprovar, Incorreta): um vermelho claro */
+  naoFeitoBorda: '#F0B4AC',
+  /** Fundo do cartão marcado no modo de seleção (Justificativas): um marinho bem claro, junto da borda marinho */
+  selecionado: '#EDF1F7',
 }
 
 /**
@@ -176,6 +184,16 @@ export const type = {
   tituloAtividade: { fontFamily: fonts.bold, fontSize: 16, lineHeight: 21, color: colors.texto },
   /** Linha de cima do card da atividade ("Foto obrigatória") e rótulo pequeno ("Sua resposta") */
   sobretitulo: { fontFamily: fonts.semibold, fontSize: 13, lineHeight: 18, color: colors.textoSecundario },
+  /** Título grande do topo próprio da Gestão: Bold reto (sem itálico), em branco sobre o marinho */
+  tituloTopo: { fontFamily: fonts.bold, fontSize: 30, lineHeight: 36, color: colors.branco },
+  /** Rótulo das abas sublinhadas (a ativa troca para o Bold) */
+  aba: { fontFamily: fonts.semibold, fontSize: 14, lineHeight: 20 },
+  /** Contagem que serve de título da lista ("19 pendentes") */
+  tituloLista: { fontFamily: fonts.bold, fontSize: 18, lineHeight: 24, color: colors.texto, ...tabular },
+  /** Rótulo do botão de contorno (Filtros, Selecionar, Tentar de novo) */
+  botaoContorno: { fontFamily: fonts.semibold, fontSize: 13.5, lineHeight: 18 },
+  /** Etiqueta de produto marcado na foto */
+  etiqueta: { fontFamily: fonts.regular, fontSize: 12.5, lineHeight: 17, color: colors.texto },
 } satisfies Record<string, TextStyle>
 
 /** Espaçamento: 4, 8, 12, 16, 24, 32. Margem lateral das telas = lg; entre cartões = sm. */
@@ -199,6 +217,10 @@ export const radius = {
   cartaoAtividade: 14,
   /** Folha flutuante (com margem dos quatro lados, ex.: Registrar resposta) */
   folhaFlutuante: 20,
+  /** Botão de contorno (Filtros, Selecionar) */
+  contorno: 12,
+  /** Etiqueta de produto marcado na foto */
+  etiqueta: 8,
 }
 
 export const borders = {
@@ -216,6 +238,11 @@ export const borders = {
 export const sizes = {
   /** Tudo que é tocável */
   toque: 48,
+  /**
+   * Escrevendo numa folha no Android: a folha sobe para o alto da tela e, se o campo terminar abaixo desta fração da
+   * altura, ela rola até ele (o teclado ocupa a parte de baixo da tela, uns 35 a 45% nos celulares)
+   */
+  limiteTeclado: 0.5,
   /** Seletor (Pendentes / Auditadas / Todas) */
   seletor: 44,
   icone: 24,
@@ -257,6 +284,15 @@ export const sizes = {
   botaoFechar: 40,
   /** Altura de cada linha da lista de ações do fim do Atendimento */
   linhaLista: 52,
+  /** Etiqueta da marca no topo da Gestão (a proporção é a do desenho da etiqueta) */
+  etiquetaMarca: { largura: 54, altura: 31 },
+  /** Traço da aba ativa (abas sublinhadas) e quanto da largura da aba ele ocupa */
+  indicadorAba: 3,
+  larguraIndicadorAba: '68%' as const,
+  /** Miniatura da foto na folha de decidir a contestação (o toque continua com 48 ou mais) */
+  miniaturaFolha: 68,
+  /** Ícone sozinho no meio de uma área (a foto que não carregou) */
+  iconeGrande: 32,
 }
 
 /**
@@ -297,6 +333,8 @@ export const motion = {
     folha: { duration: 300, dampingRatio: 1 },
     /** Folha que volta ao lugar depois de arrastar: o único bounce, porque o dedo deu o impulso */
     soltar: { duration: 300, dampingRatio: 0.8 },
+    /** Cartão arrastado assentando na vaga ao soltar, com a velocidade do dedo (um pouco mais longa que a da folha) */
+    assentar: { duration: 400, dampingRatio: 0.8 },
   },
   escala: {
     /** Botão pressionado */
@@ -311,6 +349,12 @@ export const motion = {
    * esquerda ao voltar); a barra de decisão, de baixo.
    */
   deslocamento: { entrada: 8, etapa: 24, barra: 16 },
+  /**
+   * Arrastar para reordenar (ordem do roteiro). Segurar o cartão por `espera` ms levanta ele (pela alça, na hora); levantado,
+   * cresce para `escala`. Com o dedo a menos de `faixaRolagem` dp da borda de cima ou de baixo, a lista rola sozinha, até
+   * `velocidadeRolagem` dp/s com o dedo encostado na borda.
+   */
+  arrastar: { espera: 250, escala: 1.03, faixaRolagem: 64, velocidadeRolagem: 900 },
   /** O que está esperando a resposta da API (lista buscando, foto enviando) fica esmaecido */
   opacidadeOcupado: 0.6,
   /**

@@ -1,9 +1,10 @@
 import { useTabsOptions } from '@/components/navigation'
 import { tabBadge, tabIcon } from '@/components/tabIcon'
 import { Tabs } from 'expo-router'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Vibration } from 'react-native'
 import { fetchOpenAlerts, notifyNewAlerts } from '@/features/supervisor/alerts'
+import { PendentesGestaoContext } from '@/features/supervisor/pendentesGestao'
 import { api } from '@/lib/api'
 import { useBadgesChanged } from '@/lib/events'
 import { useSupervisorPush } from '@/lib/push'
@@ -49,30 +50,39 @@ export default function SupervisorTabs() {
     const timer = setInterval(refresh, 45_000)
     return () => clearInterval(timer)
   }, [refresh])
+  // Os mesmos números, parte a parte, para as abas do topo da Gestão
+  const pendentesGestao = useMemo(
+    () => ({ liberacoes: counts.requests + counts.alerts, justificativas: counts.justifications, contestacoes: counts.contests }),
+    [counts.requests, counts.alerts, counts.justifications, counts.contests],
+  )
 
   return (
-    <Tabs screenOptions={tabsOptions}>
-      {/* Gestão reúne Liberações (e alertas), Justificativas e Contestações (seletor no topo): o contador soma as três */}
-      <Tabs.Screen
-        name="index"
-        options={{
-          title: 'Gestão',
-          tabBarBadge: tabBadge(counts.requests + counts.alerts + counts.justifications + counts.contests),
-          tabBarIcon: tabIcon('clipboard-outline'),
-        }}
-      />
-      {/* Fotos reúne Avaliar e Vendedores (seletor no topo): o contador soma as duas */}
-      <Tabs.Screen
-        name="fotos"
-        options={{
-          title: 'Fotos',
-          tabBarBadge: tabBadge(counts.photos + counts.vendorAudits),
-          tabBarIcon: tabIcon('images-outline'),
-        }}
-      />
-      <Tabs.Screen name="equipe" options={{ title: 'Equipe', tabBarIcon: tabIcon('people-outline') }} />
-      <Tabs.Screen name="tempos" options={{ title: 'Tempos', tabBarBadge: tabBadge(counts.times), tabBarIcon: tabIcon('timer-outline') }} />
-      <Tabs.Screen name="conta" options={{ title: 'Conta', tabBarIcon: tabIcon('person-circle-outline') }} />
-    </Tabs>
+    <PendentesGestaoContext.Provider value={pendentesGestao}>
+      <Tabs screenOptions={tabsOptions}>
+        {/* Gestão reúne Liberações (e alertas), Justificativas e Contestações (abas no topo): o contador soma as três. Ela
+            desenha o próprio topo (título grande e etiqueta da marca), então o cabeçalho padrão sai só dela */}
+        <Tabs.Screen
+          name="index"
+          options={{
+            title: 'Gestão',
+            headerShown: false,
+            tabBarBadge: tabBadge(counts.requests + counts.alerts + counts.justifications + counts.contests),
+            tabBarIcon: tabIcon('clipboard-outline'),
+          }}
+        />
+        {/* Fotos reúne Avaliar e Vendedores (seletor no topo): o contador soma as duas */}
+        <Tabs.Screen
+          name="fotos"
+          options={{
+            title: 'Fotos',
+            tabBarBadge: tabBadge(counts.photos + counts.vendorAudits),
+            tabBarIcon: tabIcon('images-outline'),
+          }}
+        />
+        <Tabs.Screen name="equipe" options={{ title: 'Equipe', tabBarIcon: tabIcon('people-outline') }} />
+        <Tabs.Screen name="tempos" options={{ title: 'Tempos', tabBarBadge: tabBadge(counts.times), tabBarIcon: tabIcon('timer-outline') }} />
+        <Tabs.Screen name="conta" options={{ title: 'Conta', tabBarIcon: tabIcon('person-circle-outline') }} />
+      </Tabs>
+    </PendentesGestaoContext.Provider>
   )
 }

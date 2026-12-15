@@ -335,4 +335,6 @@ export const sentir = {
   erro: () => tocar(Haptics.AndroidHaptics.Reject, () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error)),
   /** Algo encaixou (folha que volta ao lugar) */
   leve: () => tocar(Haptics.AndroidHaptics.Context_Click, () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)),
+  /** Passou de uma vaga para outra (cartão arrastado na lista) */
+  selecao: () => tocar(Haptics.AndroidHaptics.Segment_Tick, () => Haptics.selectionAsync()),
 }

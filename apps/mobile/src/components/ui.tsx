@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { Image } from 'expo-image'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react'
 import {
   ActivityIndicator,
   Keyboard,
@@ -9,7 +9,6 @@ import {
   Platform,
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -31,11 +30,15 @@ import Animated, {
   interpolate,
   LayoutAnimationConfig,
   ReduceMotion,
+  useAnimatedReaction,
+  useAnimatedRef,
   useAnimatedStyle,
+  useScrollOffset,
   useSharedValue,
   withDelay,
   withSpring,
   withTiming,
+  type AnimatedRef,
   type SharedValue,
 } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -66,6 +69,7 @@ import {
   colors,
   coresStatus,
   elevated,
+  fonts,
   motion,
   radius,
   sizes,
@@ -156,16 +160,21 @@ export function Screen({
   onRefresh,
   padded = true,
   footer,
+  rolagemRef,
 }: {
   children: ReactNode
   refreshing?: boolean
   onRefresh?: () => void
   padded?: boolean
   footer?: ReactNode
+  /** Ref da rolagem da tela, para quem precisa rolar sozinho (ex.: a lista de arrastar chegando perto da borda) */
+  rolagemRef?: AnimatedRef<Animated.ScrollView>
 }) {
   return (
     <View style={{ flex: 1, backgroundColor: colors.fundo }}>
-      <ScrollView
+      <Animated.ScrollView
+        ref={rolagemRef}
+        scrollEventThrottle={16}
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[padded && { padding: space.lg, gap: space.sm }, { paddingBottom: space.xxl + space.sm }]}
@@ -173,7 +182,7 @@ export function Screen({
       >
         {/* O que já está na tela quando ela abre não anima; só o que surge depois (ex.: um aviso novo) */}
         <LayoutAnimationConfig skipEntering>{children}</LayoutAnimationConfig>
-      </ScrollView>
+      </Animated.ScrollView>
       {footer}
     </View>
   )
@@ -207,16 +216,18 @@ export function Card({
 
 /**
  * primary: ação principal (marinho cheio), uma por tela ou passo. secondary: fundo branco com borda marinho.
- * approve/reject: decisões, na cor do resultado. exit: ação rara destrutiva (Sair). text: ação de texto.
+ * approve/reject: decisões, na cor do resultado. negativa: o lado negativo do par de decisão, suave (fundo branco,
+ * texto vermelho, borda vermelha clara). exit: ação rara destrutiva (Sair). text: ação de texto.
  * Os nomes antigos continuam valendo: success = approve, danger = reject, ghost = text.
  */
-export type ButtonVariant = 'primary' | 'secondary' | 'approve' | 'reject' | 'exit' | 'text' | 'success' | 'danger' | 'ghost'
+export type ButtonVariant = 'primary' | 'secondary' | 'approve' | 'reject' | 'negativa' | 'exit' | 'text' | 'success' | 'danger' | 'ghost'
 
-const buttonPalette: Record<'primary' | 'secondary' | 'approve' | 'reject' | 'exit', { bg: string; fg: string; border: string; borderWidth: number }> = {
+const buttonPalette: Record<'primary' | 'secondary' | 'approve' | 'reject' | 'negativa' | 'exit', { bg: string; fg: string; border: string; borderWidth: number }> = {
   primary: { bg: colors.marinho, fg: colors.branco, border: colors.marinho, borderWidth: 0 },
   secondary: { bg: colors.superficie, fg: colors.marinho, border: colors.marinho, borderWidth: borders.botao },
   approve: { bg: colors.feito, fg: colors.branco, border: colors.feito, borderWidth: 0 },
   reject: { bg: colors.naoFeito, fg: colors.branco, border: colors.naoFeito, borderWidth: 0 },
+  negativa: { bg: colors.superficie, fg: colors.naoFeito, border: colors.naoFeitoBorda, borderWidth: borders.campo },
   exit: { bg: colors.superficie, fg: colors.naoFeito, border: colors.naoFeito, borderWidth: borders.botao },
 }
 
@@ -351,12 +362,154 @@ export function TextAction({ title, onPress, disabled, style }: { title: string;
 
 type DecisionButton = { title: string; onPress: () => void; loading?: boolean; disabled?: boolean }
 
-/** Par de decisão: lado a lado, na cor do resultado. Negativa à esquerda, positiva à direita. */
-export function DecisionPair({ negative, positive }: { negative: DecisionButton; positive: DecisionButton }) {
-  return (
+/**
+ * Par de decisão, lado a lado: a negativa à esquerda, suave (branca, texto vermelho), e a positiva à direita, marinho
+ * cheio. `motivo`: os dois ficam bloqueados e o motivo aparece numa linha embaixo (ex.: "Carregue a foto para
+ * conferir").
+ */
+export function DecisionPair({ negative, positive, motivo }: { negative: DecisionButton; positive: DecisionButton; motivo?: string | null }) {
+  const par = (
     <View style={styles.pair}>
-      <Button variant="reject" {...negative} style={{ flex: 1 }} />
-      <Button variant="approve" {...positive} style={{ flex: 1 }} />
+      <Button variant="negativa" {...negative} disabled={!!motivo || negative.disabled} style={styles.pairButton} />
+      <Button variant="primary" {...positive} disabled={!!motivo || positive.disabled} style={styles.pairButton} />
+    </View>
+  )
+  if (!motivo) return par
+  return (
+    <View style={{ gap: space.xs }}>
+      {par}
+      <Text style={styles.muted}>{motivo}</Text>
+    </View>
+  )
+}
+
+/**
+ * Botão de contorno (Filtros, Selecionar, Tentar de novo): fundo branco, borda bege mais forte que a divisória e rótulo
+ * marinho. `ativo` (há filtro ligado, o modo de seleção está ligado): a borda fica marinho e mais grossa. Tem 44 de
+ * altura e 48 de toque. Não é a ação principal da tela.
+ */
+export function BotaoContorno({
+  titulo,
+  onPress,
+  icone,
+  ativo,
+  loading,
+  disabled,
+  rotulo,
+  style,
+}: {
+  titulo: string
+  onPress: () => void
+  icone?: keyof typeof Ionicons.glyphMap
+  ativo?: boolean
+  loading?: boolean
+  disabled?: boolean
+  /** Leitura para o leitor de tela, quando o rótulo sozinho não diz tudo ("Filtros, 2 ligados") */
+  rotulo?: string
+  style?: StyleProp<ViewStyle>
+}) {
+  const bloqueado = !!disabled && !loading
+  const cor = bloqueado ? colors.desabilitadoTexto : colors.marinho
+  return (
+    <Pressavel
+      accessibilityRole="button"
+      accessibilityLabel={rotulo}
+      accessibilityState={{ disabled: bloqueado, busy: !!loading }}
+      onPress={disabled || loading ? undefined : onPress}
+      ativo={!disabled && !loading}
+      cores
+      hitSlop={(sizes.toque - sizes.seletor) / 2}
+      style={[styles.contorno, ativo && styles.contornoAtivo, bloqueado && styles.buttonDisabled, style]}
+    >
+      <View style={[styles.contornoLinha, loading && styles.hidden]}>
+        {icone ? <Ionicons name={icone} size={sizes.iconeComTexto - space.xs / 2} color={cor} /> : null}
+        <Animated.Text style={[type.botaoContorno, transicaoCorTexto, styles.encolhe, { color: cor }]}>{titulo}</Animated.Text>
+      </View>
+      {loading ? (
+        <View style={styles.buttonSpinner} pointerEvents="none">
+          <ActivityIndicator color={cor} />
+        </View>
+      ) : null}
+    </Pressavel>
+  )
+}
+
+/**
+ * Campo de escolha (Mês, Promotor, Motivo): o rótulo em cima e, embaixo, a caixa do campo com o valor e a seta. O toque
+ * abre a lista de opções (PickerSheet).
+ */
+export function CampoEscolha({ rotulo, valor, onPress }: { rotulo: string; valor: string; onPress: () => void }) {
+  return (
+    <View style={{ gap: space.xs }}>
+      <Text style={styles.label}>{rotulo}</Text>
+      <Pressavel
+        accessibilityRole="button"
+        accessibilityLabel={`${rotulo}: ${valor}`}
+        escala={motion.escala.cartao}
+        onPress={onPress}
+        style={styles.campoEscolha}
+      >
+        <Text style={[type.texto, styles.encolhe, { flex: 1 }]}>{valor}</Text>
+        <Ionicons name="chevron-down" size={sizes.iconeComTexto} color={colors.textoSecundario} />
+      </Pressavel>
+    </View>
+  )
+}
+
+/**
+ * Abas sublinhadas (Liberações | Justificativas | Contestações): faixa branca com a linha de baixo, abas da mesma
+ * largura, a ativa em marinho Bold com o traço verde embaixo e as outras em cinza SemiBold. Trocar é seco, como trocar
+ * de aba: o traço muda de lugar sem deslizar. Com a letra grande, o rótulo encolhe para caber.
+ */
+export function AbasSublinhadas<T extends string>({
+  options,
+  value,
+  onChange,
+}: {
+  /** contador: pendentes da parte, no âmbar do "Aguardando você", ao lado do nome (some no zero) */
+  options: { value: T; label: string; contador?: number }[]
+  value: T
+  onChange: (v: T) => void
+}) {
+  return (
+    <View style={styles.abas} accessibilityRole="tablist">
+      {options.map((o) => {
+        const on = o.value === value
+        const contador = o.contador && o.contador > 0 ? String(o.contador) : null
+        return (
+          <Pressable
+            key={o.value}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: on }}
+            accessibilityLabel={contador ? `${o.label}, ${contador} ${o.contador === 1 ? 'pendente' : 'pendentes'}` : o.label}
+            onPress={() => onChange(o.value)}
+            style={({ pressed }) => [styles.aba, pressed && !on && styles.pressed]}
+          >
+            <View style={styles.abaLinha}>
+              {/* O nome encolhe (e não o número) quando a aba aperta: texto grande, telas estreitas */}
+              <Text
+                style={[type.aba, styles.encolhe, on ? styles.abaTextoAtivo : styles.abaTexto]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.7}
+              >
+                {o.label}
+              </Text>
+              {/* O número troca em fade quando muda (uma decisão); ao abrir a tela, não anima */}
+              <LayoutAnimationConfig skipEntering skipExiting>
+                {contador ? (
+                  <Animated.View key={contador} entering={entradaRotulo} exiting={saidaRotulo} style={[styles.abaContador, { backgroundColor: corContador.pendente.bg }]}>
+                    <Text style={[type.selo, tabular, { color: corContador.pendente.color }]} numberOfLines={1}>
+                      {contador}
+                    </Text>
+                  </Animated.View>
+                ) : null}
+              </LayoutAnimationConfig>
+            </View>
+            {on ? <View style={styles.abaIndicador} /> : null}
+          </Pressable>
+        )
+      })}
     </View>
   )
 }
@@ -466,6 +619,9 @@ export function NumberCircle({ n, tone = 'neutro' }: { n: number; tone?: 'marinh
 /** Campo: rótulo acima, ajuda ou erro abaixo. Borda de 2px; em foco, 4px marinho (sem animação: é largura de borda). */
 export function Field({ label, hint, error, ...props }: TextInputProps & { label?: string; hint?: string; error?: string | null }) {
   const [focused, setFocused] = useState(false)
+  // Dentro de uma folha: avisa quando ganha e perde o foco, para a folha ficar acima do teclado (ver Sheet)
+  const folha = useContext(TecladoDaFolha)
+  const campo = useRef<ComponentRef<typeof TextInput>>(null)
   return (
     <View style={{ gap: space.xs }}>
       {label ? <Text style={styles.label}>{label}</Text> : null}
@@ -474,12 +630,15 @@ export function Field({ label, hint, error, ...props }: TextInputProps & { label
         selectionColor={colors.marinho}
         cursorColor={colors.marinho}
         {...props}
+        ref={campo}
         onFocus={(e) => {
           setFocused(true)
+          folha?.focou(campo.current)
           props.onFocus?.(e)
         }}
         onBlur={(e) => {
           setFocused(false)
+          folha?.saiu()
           props.onBlur?.(e)
         }}
         style={[
@@ -525,7 +684,12 @@ export function Segmented<T extends string>({ options, value, onChange }: { opti
             onPress={() => onChange(o.value)}
             style={[styles.segment, on && !pill && styles.segmentActive]}
           >
-            <Animated.Text style={[styles.segmentText, transicaoCorTexto, on && styles.segmentTextActive]} numberOfLines={1}>
+            <Animated.Text
+              style={[styles.segmentText, transicaoCorTexto, on && styles.segmentTextActive]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.7}
+            >
               {o.label}
             </Animated.Text>
           </Pressable>
@@ -733,12 +897,16 @@ export function LinkAcao({ titulo, onPress, perigo }: { titulo: string; onPress:
 export function CartaoItem({
   icone,
   tomIcone = 'azul',
+  inicio,
   sobre,
   titulo,
+  subtitulo,
   descricao,
+  extra,
   status,
   acao,
   destaque,
+  selecionado,
   onPress,
   rotulo,
   entrada,
@@ -746,15 +914,23 @@ export function CartaoItem({
 }: {
   icone?: keyof typeof Ionicons.glyphMap
   tomIcone?: TomIcone
+  /** No lugar do quadrado do ícone (a caixa de marcar do modo de seleção, o cadeado) */
+  inicio?: ReactNode
   /** Linha de cima, pequena ("Check-in fora da cerca · 09:12") */
   sobre?: string | null
   titulo: string
+  /** Logo abaixo do título, em cinza (o cliente da justificativa) */
+  subtitulo?: string | null
   descricao?: string | null
+  /** Depois da descrição, sem a linha fina (o link "Ver foto enviada", a resposta ao promotor) */
+  extra?: ReactNode
   status?: { texto: string; tom: TomStatus } | null
   /** Botão (Button small) ou link (LinkAcao) à direita do status */
   acao?: ReactNode
   /** Borda vermelha: o que está barrando algo */
   destaque?: boolean
+  /** Modo de seleção: marcado fica com a borda marinho e o fundo levemente tingido (a troca é só de cor) */
+  selecionado?: boolean
   /** Card inteiro tocável (abre o detalhe) */
   onPress?: () => void
   /** Leitura do card inteiro quando ele é tocável */
@@ -772,7 +948,9 @@ export function CartaoItem({
   const conteudo = (
     <LayoutAnimationConfig skipEntering skipExiting>
       <View style={styles.itemTopo}>
-        {icone ? (
+        {inicio ? (
+          <View style={styles.itemInicio}>{inicio}</View>
+        ) : icone ? (
           <View style={[styles.itemIcone, { backgroundColor: tom.fundo }]}>
             <Ionicons name={icone} size={sizes.iconeComTexto} color={tom.cor} />
           </View>
@@ -780,9 +958,11 @@ export function CartaoItem({
         <View style={styles.itemTextos}>
           {sobre ? <Text style={type.sobretitulo}>{sobre}</Text> : null}
           <Text style={type.tituloAtividade}>{titulo}</Text>
+          {subtitulo ? <Text style={type.secundario}>{subtitulo}</Text> : null}
         </View>
       </View>
       {descricao ? <Text style={type.secundario}>{descricao}</Text> : null}
+      {extra}
       {children ? <View style={styles.itemParte}>{children}</View> : null}
       {status || acao ? (
         <Animated.View key={status?.texto ?? 'acao'} entering={entra} exiting={sai} style={[styles.itemParte, styles.itemRodape]}>
@@ -799,12 +979,22 @@ export function CartaoItem({
       ) : null}
     </LayoutAnimationConfig>
   )
-  // O tocável já tem a transição do toque; a da borda fica só no card parado
-  const caixa = [styles.item, destaque && styles.itemDestaque]
+  // O tocável já tem a transição do toque; a da borda fica só no card parado. Na seleção, o tocável troca também a cor
+  // do fundo e da borda com transição.
+  const caixa = [styles.item, destaque && styles.itemDestaque, selecionado && styles.itemSelecionado]
+  const marcavel = selecionado !== undefined
   return (
     <Animated.View layout={reduzido ? undefined : transicaoItem} style={entrada}>
       {onPress ? (
-        <Pressavel onPress={onPress} accessibilityRole="button" accessibilityLabel={rotulo} escala={motion.escala.cartao} style={caixa}>
+        <Pressavel
+          onPress={onPress}
+          accessibilityRole="button"
+          accessibilityLabel={rotulo}
+          accessibilityState={marcavel ? { selected: !!selecionado } : undefined}
+          escala={motion.escala.cartao}
+          cores={marcavel}
+          style={caixa}
+        >
           {conteudo}
         </Pressavel>
       ) : (
@@ -893,16 +1083,25 @@ export function PhotoThumb({ url, size = 96, label, onPress }: { url: string; si
 const molaFolha = { ...motion.mola.folha, reduceMotion: ReduceMotion.Never }
 const molaSoltar = { ...motion.mola.soltar, reduceMotion: ReduceMotion.Never }
 
+/** Campo de uma folha avisando que ganhou ou perdeu o foco (ver Field e Sheet). */
+const TecladoDaFolha = createContext<{ focou: (campo: ComponentRef<typeof TextInput> | null) => void; saiu: () => void } | null>(null)
+
 /**
  * Folha que sobe de baixo, com título e "Fechar". O véu esmaece e a folha sobe com mola; fecha mais rápido do que abre.
  * Arrastar o topo (alça e título) para baixo também fecha: um puxão rápido basta, mesmo curto. Solta antes, ela volta
  * ao lugar. A lista da folha não arrasta, para não brigar com a rolagem. Com movimento reduzido, só o fade.
+ *
+ * Escrevendo num campo dela, no Android, a folha sobe para o alto da tela e o
+ * teclado abre embaixo: lá o Modal ocupa a tela toda (edge-to-edge) e não encolhe com o teclado, e os avisos de teclado
+ * não chegam de dentro dele, então sem isso o teclado cobria o campo. Se o campo ainda ficar na metade de baixo, a
+ * folha rola até ele. No iOS, o KeyboardAvoidingView já sobe a folha junto com o teclado.
  */
 export function Sheet({
   visible,
   title,
   onClose,
   flutuante,
+  rolagemRef,
   children,
 }: {
   visible: boolean
@@ -913,16 +1112,54 @@ export function Sheet({
    * maior e o X no lugar do "Fechar". Abre, fecha e arrasta igual à outra.
    */
   flutuante?: boolean
+  /** Ref da rolagem da folha, para quem precisa rolar sozinho (ex.: a lista de arrastar chegando perto da borda) */
+  rolagemRef?: AnimatedRef<Animated.ScrollView>
   children: ReactNode
 }) {
   const insets = useSafeAreaInsets()
+  // Escrevendo num campo da folha (só Android): ela fica no alto da tela. Nesse estado fecha em fade e não arrasta.
+  const [alto, setAlto] = useState(false)
+  // Espaço no fim da rolagem enquanto escreve, para o campo que fica mais embaixo poder subir acima do teclado
+  const [folga, setFolga] = useState(0)
+  // Pedido de rolar até o campo, cumprido depois que a folha se arruma (ver o efeito abaixo)
+  const [pedidoRolagem, setPedidoRolagem] = useState(0)
+  const rolarAte = useRef<number | null>(null)
+  const saidaFoco = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const folhaRef = useRef<ComponentRef<typeof View>>(null)
+  const rolagemInterna = useAnimatedRef<Animated.ScrollView>()
+  const rolagem = rolagemRef ?? rolagemInterna
+  const deslocamento = useScrollOffset(rolagem)
+  const altoRef = useRef(alto)
+  useEffect(() => {
+    altoRef.current = alto
+  }, [alto])
   // A flutuante fica acima da borda de baixo: para sair inteira da tela, desce também essa margem
   const margemBaixo = flutuante ? insets.bottom + space.lg : 0
   const { height: screenHeight } = useWindowDimensions()
+  // Altura da janela da folha (o Modal), medida; até lá, a da tela
+  const [janela, setJanela] = useState(screenHeight)
+  // Escrevendo, o topo da folha fica logo abaixo da barra de status
+  const topoAlto = insets.top + space.sm
   const { reduzido } = useMovimento()
   const [mounted, setMounted] = useState(visible)
   // Altura medida da folha (vale com a letra a 130%), posição (0 = aberta) e opacidade
   const height = useSharedValue(0)
+  // Quanto a folha sobe para o alto enquanto se escreve (somado à posição): o topo vai para `topoAlto`
+  const subida = useSharedValue(0)
+  const altoValor = useSharedValue(0)
+  useEffect(() => {
+    altoValor.set(alto ? 1 : 0)
+  }, [alto, altoValor])
+  // A folha continua presa embaixo; sobe o quanto falta para o topo chegar em `topoAlto`, e acompanha se ela mudar de
+  // altura enquanto se escreve (ex.: a lista de busca). Sobe junto com o teclado, na curva da folha.
+  useAnimatedReaction(
+    () => (altoValor.get() ? topoAlto - (janela - height.get()) : 0),
+    (alvo, antes) => {
+      if (antes === null || alvo === antes) return
+      subida.set(reduzido ? alvo : withTiming(alvo, tempo(motion.duracao.padrao, 'folha')))
+    },
+    [janela, topoAlto, reduzido],
+  )
   const y = useSharedValue(screenHeight)
   const opacity = useSharedValue(0)
   const dragStart = useSharedValue(0)
@@ -953,8 +1190,69 @@ export function Sheet({
     measured.current = false
     opacity.set(0)
     y.set(screenHeight)
+    // Fechou escrevendo: a próxima abre no lugar de sempre
+    if (saidaFoco.current) clearTimeout(saidaFoco.current)
+    saidaFoco.current = null
+    rolarAte.current = null
+    setAlto(false)
+    setFolga(0)
+    subida.set(0)
     setMounted(false)
   }
+
+  // Campos da folha (Field) avisam o foco. Só no Android: no iOS o KeyboardAvoidingView já cuida.
+  const teclado = useMemo(
+    () => ({
+      focou(campo: ComponentRef<typeof TextInput> | null) {
+        if (Platform.OS !== 'android') return
+        // Trocou de um campo para outro: a folha não desce entre um e outro
+        if (saidaFoco.current) clearTimeout(saidaFoco.current)
+        saidaFoco.current = null
+        const folha = folhaRef.current
+        if (!campo || !folha) return setAlto(true)
+        folha.measureInWindow((_fx, folhaY) => {
+          campo.measureInWindow((_cx, campoY, _cw, campoAltura) => {
+            // Onde o campo termina com a folha no alto (ela sobe inteira; o campo não muda de lugar dentro dela)
+            const fimCampo = topoAlto + (campoY - folhaY) + campoAltura
+            const limite = janela * sizes.limiteTeclado
+            if (fimCampo > limite) {
+              rolarAte.current = deslocamento.get() + fimCampo - limite + space.md
+              setFolga(Math.round(janela * sizes.limiteTeclado))
+              setPedidoRolagem((n) => n + 1)
+            }
+            setAlto(true)
+          })
+        })
+      },
+      saiu() {
+        if (Platform.OS !== 'android') return
+        if (saidaFoco.current) clearTimeout(saidaFoco.current)
+        // Espera um instante: se outro campo da folha ganhar o foco logo em seguida, ela fica no alto
+        saidaFoco.current = setTimeout(() => {
+          saidaFoco.current = null
+          // Fechando (ex.: tocou em Confirmar): some em fade onde está, sem descer
+          if (leaving.current) return
+          setAlto(false)
+          setFolga(0)
+        }, motion.duracao.rapida)
+      },
+    }),
+    [janela, topoAlto, deslocamento],
+  )
+  useEffect(
+    () => () => {
+      if (saidaFoco.current) clearTimeout(saidaFoco.current)
+    },
+    [],
+  )
+  // Rola até o campo depois que a folha ganhou a folga no fim (no quadro seguinte ao da mudança)
+  useEffect(() => {
+    const destino = rolarAte.current
+    if (destino === null) return
+    rolarAte.current = null
+    const quadro = requestAnimationFrame(() => rolagem.current?.scrollTo({ y: destino, animated: !reduzido }))
+    return () => cancelAnimationFrame(quadro)
+  }, [pedidoRolagem]) // eslint-disable-line react-hooks/exhaustive-deps
 
   function leave() {
     leaving.current = true
@@ -962,7 +1260,7 @@ export function Sheet({
       'worklet'
       if (finished) scheduleOnRN(afterLeave)
     }
-    if (reduzido) opacity.set(withTiming(0, tempo(motion.duracao.saida), done))
+    if (reduzido || altoRef.current) opacity.set(withTiming(0, tempo(motion.duracao.saida), done))
     else y.set(withTiming(height.get(), tempo(motion.duracao.padrao, 'folha'), done))
   }
 
@@ -985,7 +1283,7 @@ export function Sheet({
   }, [visible, mounted]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const drag = usePanGesture({
-    enabled: !reduzido,
+    enabled: !reduzido && !alto,
     activeOffsetY: [-space.sm, space.sm],
     failOffsetX: [-space.xl, space.xl],
     onActivate: () => {
@@ -1022,18 +1320,27 @@ export function Sheet({
     const byPosition = h > 0 ? interpolate(y.get(), [0, h], [1, 0], Extrapolation.CLAMP) : 0
     return { opacity: byPosition * opacity.get() }
   })
-  const sheetStyle = useAnimatedStyle(() => ({ opacity: opacity.get(), transform: [{ translateY: y.get() }] }))
+  const sheetStyle = useAnimatedStyle(() => ({ opacity: opacity.get(), transform: [{ translateY: y.get() + subida.get() }] }))
 
   return (
     <Modal visible={mounted} animationType="none" transparent onRequestClose={onClose}>
       {/* No Android, o Modal é outra janela: os gestos precisam da raiz deles aqui dentro */}
-      <GestureHandlerRootView style={{ flex: 1 }}>
+      <GestureHandlerRootView
+        style={{ flex: 1 }}
+        onLayout={(e) => {
+          const h = e.nativeEvent.layout.height
+          if (h > 0 && h !== janela) setJanela(h)
+        }}
+      >
         <Animated.View style={[StyleSheet.absoluteFill, styles.sheetVeil, veilStyle]} />
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
           <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Fechar" />
           <Animated.View
+            ref={folhaRef}
             style={[
               flutuante ? [styles.sheetFlutuante, { marginBottom: margemBaixo }] : [styles.sheet, { paddingBottom: insets.bottom + space.lg }],
+              // Escrevendo, cabe entre o alto da tela e o fim dela (o que passa do teclado rola)
+              alto ? { maxHeight: janela - topoAlto - margemBaixo } : null,
               sheetStyle,
             ]}
             onLayout={(e) => {
@@ -1068,9 +1375,17 @@ export function Sheet({
                 </Animated.View>
               )}
             </GestureDetector>
-            <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 520 }} contentContainerStyle={{ gap: space.sm, paddingTop: space.sm }}>
-              <LayoutAnimationConfig skipEntering>{children}</LayoutAnimationConfig>
-            </ScrollView>
+            <Animated.ScrollView
+              ref={rolagem}
+              scrollEventThrottle={16}
+              keyboardShouldPersistTaps="handled"
+              style={{ maxHeight: 520 }}
+              contentContainerStyle={{ gap: space.sm, paddingTop: space.sm, paddingBottom: folga }}
+            >
+              <TecladoDaFolha.Provider value={teclado}>
+                <LayoutAnimationConfig skipEntering>{children}</LayoutAnimationConfig>
+              </TecladoDaFolha.Provider>
+            </Animated.ScrollView>
           </Animated.View>
         </KeyboardAvoidingView>
       </GestureHandlerRootView>
@@ -1341,6 +1656,51 @@ export const styles = StyleSheet.create({
   buttonSpinner: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   textAction: { minHeight: sizes.toque, justifyContent: 'center', paddingHorizontal: space.xs },
   pair: { flexDirection: 'row', gap: space.sm },
+  pairButton: { flex: 1 },
+  // Botão de contorno: 44 de altura; ativo, a borda de 2 marinho, com o padding encolhendo a diferença
+  contorno: {
+    minHeight: sizes.seletor,
+    borderRadius: radius.contorno,
+    borderWidth: borders.fina,
+    borderColor: colors.bordaContorno,
+    backgroundColor: colors.superficie,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: space.md,
+    paddingVertical: space.xs,
+  },
+  contornoAtivo: { borderWidth: borders.campo, borderColor: colors.marinho, paddingHorizontal: space.md - (borders.campo - borders.fina) },
+  contornoLinha: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.xs + space.xs / 2 },
+  // Campo de escolha: a mesma caixa do campo de texto, com a seta à direita
+  campoEscolha: {
+    minHeight: sizes.toque,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    borderWidth: borders.campo,
+    borderColor: colors.bordaCampo,
+    backgroundColor: colors.superficie,
+    borderRadius: radius.md,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+  },
+  abas: { flexDirection: 'row', backgroundColor: colors.superficie, borderBottomWidth: borders.fina, borderBottomColor: colors.divisoria },
+  aba: { flex: 1, minHeight: sizes.toque, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.xs },
+  abaLinha: { flexDirection: 'row', alignItems: 'center', gap: space.xs + space.xs / 2, maxWidth: '100%' },
+  // O contador do "Aguardando você", mais justo para caber na aba
+  abaContador: { paddingHorizontal: space.xs + space.xs / 2, paddingVertical: space.xs / 2, borderRadius: radius.etiqueta },
+  abaTexto: { color: colors.textoSecundario },
+  abaTextoAtivo: { fontFamily: fonts.bold, color: colors.marinho },
+  // Traço da aba ativa: em cima da linha de baixo da faixa, com os cantos de cima arredondados
+  abaIndicador: {
+    position: 'absolute',
+    bottom: -borders.fina,
+    width: sizes.larguraIndicadorAba,
+    height: sizes.indicadorAba,
+    borderTopLeftRadius: sizes.indicadorAba,
+    borderTopRightRadius: sizes.indicadorAba,
+    backgroundColor: colors.indicadorAba,
+  },
   badge: { paddingHorizontal: space.sm, paddingVertical: space.xs / 2, borderRadius: radius.sm, alignSelf: 'flex-start' },
   badgeOutline: { borderWidth: borders.fina, borderColor: colors.marinho },
   badgeComPonto: { flexDirection: 'row', alignItems: 'center', gap: space.xs + 1 },
@@ -1454,6 +1814,14 @@ export const styles = StyleSheet.create({
   itemDestaque: { borderWidth: borders.campo, borderColor: colors.naoFeito, padding: space.md + space.xs / 2 - (borders.campo - borders.fina) },
   itemTopo: { flexDirection: 'row', alignItems: 'flex-start', gap: space.md },
   itemIcone: { width: sizes.iconeAcao, height: sizes.iconeAcao, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
+  // A caixa de marcar (24) no alto, alinhada com a primeira linha do texto
+  itemInicio: { minHeight: type.sobretitulo.lineHeight + type.tituloAtividade.lineHeight, justifyContent: 'center' },
+  itemSelecionado: {
+    borderWidth: borders.campo,
+    borderColor: colors.marinho,
+    backgroundColor: colors.selecionado,
+    padding: space.md + space.xs / 2 - (borders.campo - borders.fina),
+  },
   itemTextos: { flex: 1, gap: space.xs / 2 },
   itemParte: { borderTopWidth: borders.fina, borderTopColor: colors.divisoria, paddingTop: space.md - space.xs / 2, marginTop: space.xs / 2, gap: space.sm },
   itemRodape: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: space.sm, rowGap: space.xs },
@@ -1547,8 +1915,8 @@ export const styles = StyleSheet.create({
     minHeight: sizes.toque,
     padding: space.md,
     borderRadius: radius.md,
-    borderLeftWidth: borders.destaque,
-    borderLeftColor: colors.feito,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
     backgroundColor: colors.superficie,
     ...elevated,
   },

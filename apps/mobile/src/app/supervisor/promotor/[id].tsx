@@ -1,7 +1,7 @@
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useState, type ReactNode } from 'react'
 import { Alert, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native'
-import Animated, { LayoutAnimationConfig } from 'react-native-reanimated'
+import Animated, { LayoutAnimationConfig, useAnimatedRef } from 'react-native-reanimated'
 import {
   Banner,
   Button,
@@ -103,6 +103,9 @@ export default function PromotorDia() {
   const entrada = useCascataLista('supervisor-dia', !!query.data)
   const [visit, setVisit] = useState<Visit | null>(null)
   const [type, setType] = useState<PermissionTypeDef | null>(null)
+  /** Cliente que entra no lugar da visita (liberação "Substituir cliente do roteiro") */
+  const [substituto, setSubstituto] = useState<Client | null>(null)
+  /** Cliente da visita pontual. Separado do substituto: um não pode montar o conteúdo da folha do outro */
   const [client, setClient] = useState<Client | null>(null)
   const [note, setNote] = useState('')
   const [reordering, setReordering] = useState(false)
@@ -114,6 +117,8 @@ export default function PromotorDia() {
   const [activityTitle, setActivityTitle] = useState('')
   const [activityPhoto, setActivityPhoto] = useState(true)
   const [order, setOrder] = useState<string[]>([])
+  /** Rolagem da folha de alterar a ordem: a lista de arrastar rola sozinha quando o cartão chega perto da borda */
+  const rolagemOrdem = useAnimatedRef<Animated.ScrollView>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -161,7 +166,7 @@ export default function PromotorDia() {
   function openVisit(v: Visit) {
     setVisit(v)
     setType(null)
-    setClient(null)
+    setSubstituto(null)
     setNote('')
     setError(null)
   }
@@ -386,8 +391,8 @@ export default function PromotorDia() {
             {type?.type === 'SUBSTITUIR_CLIENTE' ? (
               <>
                 <Text style={styles.label}>Cliente substituto</Text>
-                {client ? <Banner tone="success" text={`Selecionado: ${client.name}`} /> : null}
-                <ClientSearch fetcher={searchClients} onSelect={setClient} selectedId={client?.id} />
+                {substituto ? <Banner tone="success" text={`Selecionado: ${substituto.name}`} /> : null}
+                <ClientSearch fetcher={searchClients} onSelect={setSubstituto} selectedId={substituto?.id} />
               </>
             ) : null}
             {type ? (
@@ -397,12 +402,12 @@ export default function PromotorDia() {
                 <Button
                   title="Conceder liberação"
                   loading={busy}
-                  disabled={type.type === 'SUBSTITUIR_CLIENTE' && !client}
+                  disabled={type.type === 'SUBSTITUIR_CLIENTE' && !substituto}
                   onPress={() =>
                     grant({
                       type: type.type,
                       visitId: visit.id,
-                      payload: type.type === 'SUBSTITUIR_CLIENTE' ? { clientId: client!.id } : undefined,
+                      payload: type.type === 'SUBSTITUIR_CLIENTE' && substituto ? { clientId: substituto.id } : undefined,
                     })
                   }
                 />
@@ -412,8 +417,13 @@ export default function PromotorDia() {
         ) : null}
       </Sheet>
 
-      <Sheet visible={reordering} title="Alterar ordem dos pendentes" onClose={closeAll}>
-        <ReorderList items={pending.map((v) => ({ id: v.id, title: v.client.name, subtitle: placeOf(v.client) }))} order={order} original={original} onChange={setOrder} />
+      <Sheet visible={reordering} title="Alterar ordem dos pendentes" onClose={closeAll} rolagemRef={rolagemOrdem}>
+        <ReorderList
+          items={pending.map((v) => ({ id: v.id, title: v.client.name, subtitle: placeOf(v.client) }))}
+          order={order}
+          onChange={setOrder}
+          rolagem={rolagemOrdem}
+        />
         <Field label="Observação para o promotor" value={note} onChangeText={setNote} multiline placeholder="Opcional" />
         {error ? <Banner tone="danger" text={error} /> : null}
         <Button title="Aplicar nova ordem" loading={busy} disabled={!orderChanged} onPress={() => grant({ type: 'ALTERAR_ORDEM', payload: { order } })} />
@@ -490,7 +500,14 @@ export default function PromotorDia() {
             {!activityReady ? <Muted>Só com atividade extra, escreva a atividade que o promotor vai fazer.</Muted> : null}
             {error ? <Banner tone="danger" text={error} /> : null}
             <Button
-              title={scheduleDate === day.date ? 'Incluir no roteiro de hoje' : `Agendar para ${formatShortDay(scheduleDate, day.date).toLowerCase()}`}
+              title={
+                // Sem dia para escolher (o botão fica desativado): o título não pode tentar formatar uma data vazia
+                !scheduleDate
+                  ? 'Agendar visita pontual'
+                  : scheduleDate === day.date
+                    ? 'Incluir no roteiro de hoje'
+                    : `Agendar para ${formatShortDay(scheduleDate, day.date).toLowerCase()}`
+              }
               loading={busy}
               disabled={!scheduleDate || !activityReady}
               onPress={schedule}

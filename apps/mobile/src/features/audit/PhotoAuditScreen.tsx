@@ -20,14 +20,14 @@ import {
   type ButtonVariant,
 } from '@/components/ui'
 import { FilterChip } from '@/features/audit/FilterChip'
-import { PhotoViewer, useViewerTyping, ViewerFooter, ViewerInfo } from '@/features/PhotoViewer'
+import { MOTIVO_FOTO, PhotoViewer, useEstadoFoto, useViewerTyping, ViewerFooter, ViewerInfo } from '@/features/PhotoViewer'
 import { api, errorMessage } from '@/lib/api'
 import { resolveUrl } from '@/lib/config'
 import { emitBadgesChanged } from '@/lib/events'
 import { auditStatusInfo, formatDate, formatDateTime, formatTime, MIN_JUSTIFICATION, photoPendingInfo, photoTypeLabels, roleLabels, todayLocal } from '@/lib/format'
 import { entradaFade } from '@/lib/motion'
-import { borders, colors, coresStatus, motion, radius, sizes, space, tabular, type, type TomStatus } from '@/lib/theme'
-import type { Audit, AuditPhoto, Paged, PhotoType } from '@/lib/types'
+import { borders, colors, coresStatus, fonts, motion, radius, sizes, space, tabular, type, type TomStatus } from '@/lib/theme'
+import type { Audit, AuditPhoto, Paged, PhotoType, Product } from '@/lib/types'
 
 type Status = 'pendentes' | 'auditadas' | 'todas'
 type Month = 'atual' | 'anterior'
@@ -444,6 +444,47 @@ export function CabecalhoFoto({ titulo, detalhe }: { titulo: string; detalhe: st
   )
 }
 
+/** Quantas etiquetas de produto aparecem antes do "+N produtos" */
+const PRODUTOS_VISIVEIS = 3
+
+/**
+ * Produtos que o promotor marcou na foto, em etiquetas: as três primeiras e "+N produtos", que mostra o resto ali mesmo
+ * (sem animar a altura).
+ */
+export function ProdutosMarcados({ produtos }: { produtos: Product[] }) {
+  const [todos, setTodos] = useState(false)
+  if (produtos.length === 0) return null
+  const visiveis = todos ? produtos : produtos.slice(0, PRODUTOS_VISIVEIS)
+  const resto = produtos.length - visiveis.length
+  return (
+    <View style={estilos.produtos}>
+      <Text style={[type.sobretitulo, tabular]}>
+        {produtos.length === 1 ? '1 produto marcado pelo promotor' : `${produtos.length} produtos marcados pelo promotor`}
+      </Text>
+      <View style={estilos.etiquetas}>
+        {visiveis.map((p) => (
+          <View key={p.id} style={estilos.etiqueta}>
+            <Text style={type.etiqueta}>{p.name}</Text>
+          </View>
+        ))}
+        {resto > 0 ? (
+          <Pressavel
+            accessibilityRole="button"
+            accessibilityLabel={`Ver os outros ${resto} produtos`}
+            onPress={() => setTodos(true)}
+            hitSlop={space.md}
+            style={estilos.etiqueta}
+          >
+            <Text style={[type.etiqueta, tabular, estilos.etiquetaMais]}>
+              +{resto} {resto === 1 ? 'produto' : 'produtos'}
+            </Text>
+          </Pressavel>
+        ) : null}
+      </View>
+    </View>
+  )
+}
+
 /** Uma auditoria da foto no card padrão: quem e quando, a justificativa e, no rodapé, Aprovada ou Reprovada. */
 export function CartaoAuditoria({ audit, titulo }: { audit: Audit; titulo: string }) {
   const r = audit.review
@@ -518,6 +559,8 @@ function AuditPanel({ photo, onAudited }: { photo: AuditPhoto; onAudited: (p: Au
   const [error, setError] = useState<string | null>(null)
   const locked = !!photo.myAudit?.review
   const meta = photo.meta ? Object.entries(photo.meta).map(([k, v]) => `${k}: ${v}`).join(' · ') : null
+  // Sem a foto aberta, não dá para decidir
+  const semFoto = useEstadoFoto() === 'erro'
 
   async function submit(statusValue: 'APROVADA' | 'REPROVADA') {
     Keyboard.dismiss()
@@ -564,7 +607,7 @@ function AuditPanel({ photo, onAudited }: { photo: AuditPhoto; onAudited: (p: Au
           />
           {meta ? <Text style={type.secundario}>{meta}</Text> : null}
           {photo.notes ? <Text style={type.texto}>{photo.notes}</Text> : null}
-          {photo.products?.length ? <Text style={type.secundario}>Produtos marcados pelo promotor: {photo.products.map((p) => p.name).join(', ')}</Text> : null}
+          {photo.products?.length ? <ProdutosMarcados produtos={photo.products} /> : null}
           {photo.otherAudits.map((a) => (
             <CartaoAuditoria key={a.id} audit={a} titulo={`${a.auditor.name} (${roleLabels[a.auditor.role] ?? a.auditor.role})`} />
           ))}
@@ -577,6 +620,7 @@ function AuditPanel({ photo, onAudited }: { photo: AuditPhoto; onAudited: (p: Au
           <DecisionPair
             negative={{ title: 'Reprovar', onPress: () => setRejecting(true), disabled: !!busy }}
             positive={{ title: 'Aprovar', onPress: () => submit('APROVADA'), loading: busy === 'APROVADA' }}
+            motivo={semFoto ? MOTIVO_FOTO : null}
           />
         </ViewerFooter>
       )}
@@ -615,6 +659,19 @@ const estilos = StyleSheet.create({
   },
   estado: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
   painel: { gap: space.sm },
+  produtos: { gap: space.xs + space.xs / 2 },
+  etiquetas: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs + space.xs / 2 },
+  // Etiqueta de produto: branca, borda fina, raio 8
+  etiqueta: {
+    maxWidth: '100%',
+    backgroundColor: colors.superficie,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
+    borderRadius: radius.etiqueta,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+  },
+  etiquetaMais: { fontFamily: fonts.semibold, color: colors.marinho },
   cabecalhoFoto: { gap: space.xs / 2 },
   // Caixa do motivo: a folha flutuante dentro do painel (sem sombra, porque não flutua sobre nada)
   caixa: {

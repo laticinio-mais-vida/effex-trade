@@ -2,24 +2,36 @@ import Ionicons from '@expo/vector-icons/Ionicons'
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, FlatList, RefreshControl, StyleSheet, Text, View, type ViewStyle } from 'react-native'
-import Animated, {
-  LayoutAnimationConfig,
-  type CSSAnimationProperties,
-  type CSSTransitionProperties,
-} from 'react-native-reanimated'
-import { Banner, Button, CartaoItem, DecisionPair, EmptyState, PickerSheet, PromptSheet, Row, Segmented } from '@/components/ui'
-import { FilterChip } from '@/features/audit/FilterChip'
+import Animated, { LayoutAnimationConfig, type CSSAnimationProperties, type CSSTransitionProperties } from 'react-native-reanimated'
+import {
+  Banner,
+  BotaoContorno,
+  Button,
+  CampoEscolha,
+  CartaoItem,
+  DecisionPair,
+  EmptyState,
+  PickerSheet,
+  Pressavel,
+  PromptSheet,
+  Segmented,
+  Sheet,
+  showToast,
+  TextAction,
+} from '@/components/ui'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
-import { formatDate, formatDateTime } from '@/lib/format'
-import { entradaBarra, entradaCheck, entradaFade, entradaRotulo, saidaBarra, saidaFade, saidaRotulo, sentir, useCascataLista, useMovimento } from '@/lib/motion'
-import { borders, colors, elevated, motion, radius, sizes, space, tabular, type, type TomStatus } from '@/lib/theme'
+import { formatDate, formatDiaHora } from '@/lib/format'
+import { entradaCheck, entradaRotulo, saidaRotulo, sentir, useCascataLista, useMovimento } from '@/lib/motion'
+import { borders, colors, coresStatus, elevated, motion, radius, sizes, space, tabular, type, type TomStatus } from '@/lib/theme'
 import type { JustificationItem, JustificationList } from '@/lib/types'
 
 type State = 'pendentes' | 'aceitas' | 'recusadas' | 'todas'
 type Timing = 'todas' | 'depois' | 'no-dia'
+type Filtros = { month: string; promotorId: string; reasonId: string; timing: Timing; pageSize: string }
 const ALL = '__todos__'
 const PAGE_SIZES = ['25', '50', '100', '200']
+const SEM_FILTROS: Filtros = { month: ALL, promotorId: ALL, reasonId: ALL, timing: 'todas', pageSize: '50' }
 const MONTH_NAMES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro']
 
 /** Os últimos 12 meses, do atual para trás. */
@@ -32,8 +44,23 @@ function recentMonths() {
   })
 }
 
-// Barra Recusar/Aceitar da seleção (plano de motion, 2A.4, item 6): sobe 16 dp com fade em 200 ms e sai pelo mesmo
-// lado em 150 ms, curva de saída (entradaBarra/saidaBarra do motion.tsx).
+/** "1 pendente", "3 pendentes" */
+function plural(n: number, um: string, varios: string) {
+  return `${n} ${n === 1 ? um : varios}`
+}
+
+/** A contagem que vira o título da lista, em cada estado */
+const CONTAGEM: Record<State, [string, string]> = {
+  pendentes: ['pendente', 'pendentes'],
+  aceitas: ['aceita', 'aceitas'],
+  recusadas: ['recusada', 'recusadas'],
+  todas: ['justificativa', 'justificativas'],
+}
+
+/** Quantos filtros estão ligados (quantas ver por tela não conta) */
+function filtrosLigados(f: Filtros) {
+  return [f.month !== ALL, f.promotorId !== ALL, f.reasonId !== ALL, f.timing !== 'todas'].filter(Boolean).length
+}
 
 // Caixa de marcar do card: o fundo fica marinho em 120 ms (a mesma da CheckOption)
 const transicaoSelecao: CSSTransitionProperties<ViewStyle> = {
@@ -50,23 +77,20 @@ function estadoJustificativa(item: JustificationItem): { texto: string; tom: Tom
 
 /**
  * Avaliação das justificativas dos promotores da equipe: o supervisor aceita (não desconta da aderência) ou recusa
- * (desconta), uma a uma ou várias de uma vez. O supervisor escolhe quantas ver por tela. O promotor não vê a decisão.
+ * (desconta), uma a uma ou várias de uma vez. Em cima, o estado e a contagem; os filtros ficam numa folha. Tocar num
+ * card liga o modo de seleção já com ele marcado; a barra de baixo decide os marcados. O promotor não vê a decisão.
  */
 export function JustificationScreen() {
-  const { reduzido } = useMovimento()
   const [state, setState] = useState<State>('pendentes')
-  const [month, setMonth] = useState(ALL)
-  const [promotorId, setPromotorId] = useState(ALL)
-  const [reasonId, setReasonId] = useState(ALL)
-  const [timing, setTiming] = useState<Timing>('todas')
-  const [pageSize, setPageSize] = useState('50')
+  const [filtros, setFiltros] = useState<Filtros>(SEM_FILTROS)
   const [page, setPage] = useState(1)
   const [data, setData] = useState<JustificationList | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [selecionando, setSelecionando] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
-  const [picker, setPicker] = useState<'month' | 'promotor' | 'reason' | 'size' | null>(null)
+  const [folhaFiltros, setFolhaFiltros] = useState(false)
   const [deciding, setDeciding] = useState<'ACEITA' | 'RECUSADA' | null>(null)
   const requestId = useRef(0)
   const months = useMemo(recentMonths, [])
@@ -78,11 +102,11 @@ export function JustificationScreen() {
       const id = ++requestId.current
       if (mode === 'refresh') setRefreshing(true)
       try {
-        const params = new URLSearchParams({ state, page: String(page), pageSize })
-        if (month !== ALL) params.set('month', month)
-        if (promotorId !== ALL) params.set('promotorId', promotorId)
-        if (reasonId !== ALL) params.set('reasonId', reasonId)
-        if (timing !== 'todas') params.set('late', String(timing === 'depois'))
+        const params = new URLSearchParams({ state, page: String(page), pageSize: filtros.pageSize })
+        if (filtros.month !== ALL) params.set('month', filtros.month)
+        if (filtros.promotorId !== ALL) params.set('promotorId', filtros.promotorId)
+        if (filtros.reasonId !== ALL) params.set('reasonId', filtros.reasonId)
+        if (filtros.timing !== 'todas') params.set('late', String(filtros.timing === 'depois'))
         const res = await api<JustificationList>(`/supervisor/justifications?${params.toString()}`)
         if (id !== requestId.current) return
         setData(res)
@@ -98,7 +122,7 @@ export function JustificationScreen() {
         }
       }
     },
-    [state, month, promotorId, reasonId, timing, pageSize, page],
+    [state, filtros, page],
   )
 
   useEffect(() => {
@@ -114,24 +138,44 @@ export function JustificationScreen() {
     }, [load]),
   )
 
-  // Mudar um filtro volta à primeira página e limpa a seleção
-  function change<T>(setter: (v: T) => void) {
-    return (v: T) => {
-      setter(v)
-      setPage(1)
-      setSelected([])
-    }
-  }
-
   const items = data?.items ?? []
   const total = data?.total ?? 0
-  const pages = Math.max(1, Math.ceil(total / Number(pageSize)))
+  const pages = Math.max(1, Math.ceil(total / Number(filtros.pageSize)))
   const selectable = items.filter((i) => !i.locked)
   const allSelected = selectable.length > 0 && selectable.every((i) => selected.includes(i.id))
+  const ligados = filtrosLigados(filtros)
 
-  function toggle(item: JustificationItem) {
+  // Trocar o estado, os filtros ou a página volta à primeira página (menos a própria página) e limpa a seleção
+  function trocarEstado(v: State) {
+    setState(v)
+    setPage(1)
+    setSelected([])
+  }
+  function aplicar(f: Filtros) {
+    setFiltros(f)
+    setPage(1)
+    setSelected([])
+    setFolhaFiltros(false)
+  }
+  function irPara(p: number) {
+    setPage(p)
+    setSelected([])
+  }
+
+  /** Fora do modo de seleção, o toque liga o modo e já marca o card; dentro, marca e desmarca. */
+  function tocar(item: JustificationItem) {
     if (item.locked) return
+    if (!selecionando) {
+      setSelecionando(true)
+      setSelected([item.id])
+      return
+    }
     setSelected((prev) => (prev.includes(item.id) ? prev.filter((s) => s !== item.id) : [...prev, item.id]))
+  }
+
+  function alternarModo() {
+    if (selecionando) setSelected([])
+    setSelecionando(!selecionando)
   }
 
   async function decide(decision: 'ACEITA' | 'RECUSADA', note: string) {
@@ -141,8 +185,13 @@ export function JustificationScreen() {
       sentir.sucesso()
       setDeciding(null)
       setSelected([])
+      setSelecionando(false)
       emitBadgesChanged()
-      Alert.alert(decision === 'ACEITA' ? 'Aceitas' : 'Recusadas', `${res.decided} justificativa(s) ${decision === 'ACEITA' ? 'aceita(s)' : 'recusada(s)'}.`)
+      showToast(
+        decision === 'ACEITA'
+          ? `${plural(res.decided, 'justificativa aceita', 'justificativas aceitas')}`
+          : `${plural(res.decided, 'justificativa recusada', 'justificativas recusadas')}`,
+      )
       await load('reset')
     } catch (e) {
       sentir.erro()
@@ -152,16 +201,12 @@ export function JustificationScreen() {
     }
   }
 
-  // Filtro sem escolha: o nome do filtro, curto, como nos filtros das fotos
-  const monthLabel = month === ALL ? 'Mês' : (months.find((m) => m.value === month)?.label ?? month)
-  const promotorLabel = promotorId === ALL ? 'Promotor' : (data?.promotores.find((p) => p.id === promotorId)?.name ?? 'Promotor')
-  const reasonLabel = reasonId === ALL ? 'Motivo' : (data?.reasons.find((r) => r.id === reasonId)?.label ?? 'Motivo')
-
+  const [um, varios] = CONTAGEM[state]
   const header = (
     <View style={estilos.cabecalho}>
       <Segmented
         value={state}
-        onChange={change(setState)}
+        onChange={trocarEstado}
         options={[
           { value: 'pendentes', label: 'Pendentes' },
           { value: 'aceitas', label: 'Aceitas' },
@@ -169,30 +214,39 @@ export function JustificationScreen() {
           { value: 'todas', label: 'Todas' },
         ]}
       />
-      <Row>
-        <FilterChip label={monthLabel} active={month !== ALL} onPress={() => setPicker('month')} />
-        <FilterChip label={promotorLabel} active={promotorId !== ALL} onPress={() => setPicker('promotor')} />
-        <FilterChip label={reasonLabel} active={reasonId !== ALL} onPress={() => setPicker('reason')} />
-        <FilterChip label={`${pageSize} por tela`} onPress={() => setPicker('size')} />
-      </Row>
-      <Segmented
-        value={timing}
-        onChange={change(setTiming)}
-        options={[
-          { value: 'todas', label: 'Todas' },
-          { value: 'depois', label: 'Depois do dia' },
-          { value: 'no-dia', label: 'No próprio dia' },
-        ]}
-      />
-      <Text style={[type.secundario, tabular]}>{total} justificativa(s). O promotor não vê a decisão.</Text>
-      {selectable.length > 0 ? (
-        <View style={estilos.selecionarTodas}>
-          <Button
-            variant="text"
-            title={allSelected ? 'Desmarcar todas desta tela' : `Selecionar todas desta tela (${selectable.length})`}
-            onPress={() => setSelected(allSelected ? [] : selectable.map((i) => i.id))}
+      {/* A contagem como título e os dois botões; com a letra grande, os botões descem para a linha de baixo */}
+      <View style={estilos.linhaTitulo}>
+        <Text style={[type.tituloLista, estilos.titulo, loading && estilos.oculto]} accessibilityRole="header">
+          {plural(total, um, varios)}
+        </Text>
+        <View style={estilos.botoes}>
+          <BotaoContorno
+            titulo={ligados > 0 ? `Filtros · ${ligados}` : 'Filtros'}
+            rotulo={ligados > 0 ? `Filtros, ${plural(ligados, 'ligado', 'ligados')}` : 'Filtros'}
+            icone="options-outline"
+            ativo={ligados > 0}
+            onPress={() => setFolhaFiltros(true)}
+          />
+          <BotaoContorno
+            titulo={selecionando ? 'Cancelar' : 'Selecionar'}
+            rotulo={selecionando ? 'Cancelar a seleção' : 'Selecionar justificativas'}
+            ativo={selecionando}
+            disabled={!selecionando && selectable.length === 0}
+            onPress={alternarModo}
           />
         </View>
+      </View>
+      {selecionando && selectable.length > 0 ? (
+        <Pressavel
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: allSelected ? true : selected.length > 0 ? 'mixed' : false }}
+          escala={motion.escala.cartao}
+          onPress={() => setSelected(allSelected ? [] : selectable.map((i) => i.id))}
+          style={estilos.todas}
+        >
+          <CaixaMarcar estado={allSelected ? 'sim' : selected.length > 0 ? 'parcial' : 'nao'} />
+          <Text style={[type.textoForte, tabular, estilos.encolhe]}>Selecionar todas desta tela ({selectable.length})</Text>
+        </Pressavel>
       ) : null}
       {error ? <Banner tone="danger" text={error} /> : null}
     </View>
@@ -201,11 +255,11 @@ export function JustificationScreen() {
   const footer =
     items.length > 0 && pages > 1 ? (
       <View style={estilos.paginas}>
-        <Button variant="text" title="Anterior" disabled={page <= 1} onPress={() => change(setPage)(page - 1)} />
+        <Button variant="text" title="Anterior" disabled={page <= 1} onPress={() => irPara(page - 1)} />
         <Text style={[type.secundario, tabular]}>
           Página {page} de {pages}
         </Text>
-        <Button variant="text" title="Próxima" disabled={page >= pages} onPress={() => change(setPage)(page + 1)} />
+        <Button variant="text" title="Próxima" disabled={page >= pages} onPress={() => irPara(page + 1)} />
       </View>
     ) : undefined
 
@@ -213,7 +267,7 @@ export function JustificationScreen() {
     <View style={estilos.tela}>
       <FlatList
         data={items}
-        extraData={selected}
+        extraData={[selected, selecionando, state]}
         keyExtractor={(i) => i.id}
         contentContainerStyle={estilos.lista}
         ListHeaderComponent={header}
@@ -228,15 +282,25 @@ export function JustificationScreen() {
           )
         }
         renderItem={({ item, index }) => (
-          <JustificationRow item={item} checked={selected.includes(item.id)} entrada={entrada(index)} onPress={() => toggle(item)} />
+          <JustificationRow
+            item={item}
+            checked={selected.includes(item.id)}
+            selecionando={selecionando}
+            mostrarStatus={state !== 'pendentes'}
+            entrada={entrada(index)}
+            onPress={() => tocar(item)}
+          />
         )}
       />
 
-      {/* A barra sai animando quando a seleção acaba; quando a tela inteira sai (outra parte da Gestão), sai junto */}
+      {/*
+        Barra da seleção: entra em fade curto no lugar (160 ms) e sai mais rápido (100 ms), sem deslizar. Quando a tela
+        inteira sai (outra parte da Gestão), sai junto, sem animar.
+      */}
       <LayoutAnimationConfig skipExiting>
         {selected.length > 0 ? (
-          <Animated.View entering={reduzido ? entradaFade : entradaBarra} exiting={reduzido ? saidaFade : saidaBarra} style={estilos.barra}>
-            <Text style={[type.rotulo, tabular]}>{selected.length} selecionada(s)</Text>
+          <Animated.View entering={entradaRotulo} exiting={saidaRotulo} style={estilos.barra}>
+            <Text style={[type.rotulo, tabular]}>{plural(selected.length, 'selecionada', 'selecionadas')}</Text>
             <DecisionPair
               negative={{ title: 'Recusar', onPress: () => setDeciding('RECUSADA') }}
               positive={{ title: 'Aceitar', onPress: () => setDeciding('ACEITA') }}
@@ -245,49 +309,30 @@ export function JustificationScreen() {
         ) : null}
       </LayoutAnimationConfig>
 
-      <PickerSheet
-        visible={picker === 'month'}
-        title="Mês da visita"
-        value={month}
-        options={[{ value: ALL, label: 'Todos os meses' }, ...months]}
-        onSelect={change(setMonth)}
-        onClose={() => setPicker(null)}
-      />
-      <PickerSheet
-        visible={picker === 'promotor'}
-        title="Promotor"
-        value={promotorId}
-        options={[{ value: ALL, label: 'Todos os promotores' }, ...(data?.promotores ?? []).map((p) => ({ value: p.id, label: p.name }))]}
-        onSelect={change(setPromotorId)}
-        onClose={() => setPicker(null)}
-      />
-      <PickerSheet
-        visible={picker === 'reason'}
-        title="Motivo"
-        value={reasonId}
-        options={[{ value: ALL, label: 'Todos os motivos' }, ...(data?.reasons ?? []).map((r) => ({ value: r.id, label: r.label }))]}
-        onSelect={change(setReasonId)}
-        onClose={() => setPicker(null)}
-      />
-      <PickerSheet
-        visible={picker === 'size'}
-        title="Quantas justificativas ver por tela"
-        value={pageSize}
-        options={PAGE_SIZES.map((n) => ({ value: n, label: `${n} por tela` }))}
-        onSelect={change(setPageSize)}
-        onClose={() => setPicker(null)}
+      <FolhaFiltros
+        visible={folhaFiltros}
+        filtros={filtros}
+        months={months}
+        promotores={data?.promotores ?? []}
+        reasons={data?.reasons ?? []}
+        onAplicar={aplicar}
+        onClose={() => setFolhaFiltros(false)}
       />
       <PromptSheet
         visible={!!deciding}
-        title={deciding === 'ACEITA' ? `Aceitar ${selected.length} justificativa(s)` : `Recusar ${selected.length} justificativa(s)`}
+        title={
+          deciding === 'ACEITA'
+            ? `Aceitar ${plural(selected.length, 'justificativa', 'justificativas')}`
+            : `Recusar ${plural(selected.length, 'justificativa', 'justificativas')}`
+        }
         message={
           deciding === 'ACEITA'
-            ? 'A justificativa vale e não desconta da aderência do promotor.'
-            : 'A justificativa não vale e desconta da aderência do promotor.'
+            ? 'Vale como justificada e não desconta da aderência do promotor. O promotor não vê a decisão.'
+            : 'Não vale e desconta da aderência do promotor. O promotor não vê a decisão.'
         }
         placeholder="Observação (opcional)"
-        confirmLabel={deciding === 'ACEITA' ? 'Aceitar' : 'Recusar'}
-        confirmVariant={deciding === 'ACEITA' ? 'approve' : 'reject'}
+        confirmLabel={deciding === 'ACEITA' ? 'Confirmar aceite' : 'Confirmar recusa'}
+        confirmVariant={deciding === 'ACEITA' ? 'primary' : 'reject'}
         onClose={() => setDeciding(null)}
         onConfirm={(note) => (deciding ? decide(deciding, note) : undefined)}
       />
@@ -295,80 +340,179 @@ export function JustificationScreen() {
   )
 }
 
+/**
+ * Folha "Filtros": mês, promotor e motivo (cada um abre a lista de opções), quando foi justificada e quantas ver por
+ * tela. O que muda aqui só vale ao tocar Aplicar; "Limpar filtros" volta tudo para o padrão (menos o por tela).
+ */
+function FolhaFiltros({
+  visible,
+  filtros,
+  months,
+  promotores,
+  reasons,
+  onAplicar,
+  onClose,
+}: {
+  visible: boolean
+  filtros: Filtros
+  months: { value: string; label: string }[]
+  promotores: { id: string; name: string }[]
+  reasons: { id: string; label: string }[]
+  onAplicar: (f: Filtros) => void
+  onClose: () => void
+}) {
+  const [rascunho, setRascunho] = useState(filtros)
+  const [picker, setPicker] = useState<'month' | 'promotor' | 'reason' | null>(null)
+  // Ao abrir, a folha começa dos filtros que estão valendo
+  useEffect(() => {
+    if (visible) setRascunho(filtros)
+  }, [visible, filtros])
+  const muda = (parte: Partial<Filtros>) => setRascunho((r) => ({ ...r, ...parte }))
+
+  const mes = rascunho.month === ALL ? 'Todos os meses' : (months.find((m) => m.value === rascunho.month)?.label ?? rascunho.month)
+  const promotor = rascunho.promotorId === ALL ? 'Todos os promotores' : (promotores.find((p) => p.id === rascunho.promotorId)?.name ?? 'Promotor')
+  const motivo = rascunho.reasonId === ALL ? 'Todos os motivos' : (reasons.find((r) => r.id === rascunho.reasonId)?.label ?? 'Motivo')
+
+  return (
+    <Sheet visible={visible} title="Filtros" onClose={onClose} flutuante>
+      <CampoEscolha rotulo="Mês" valor={mes} onPress={() => setPicker('month')} />
+      <CampoEscolha rotulo="Promotor" valor={promotor} onPress={() => setPicker('promotor')} />
+      <CampoEscolha rotulo="Motivo" valor={motivo} onPress={() => setPicker('reason')} />
+      <View style={estilos.grupo}>
+        <Text style={type.rotulo}>Quando foi justificada</Text>
+        <Segmented
+          value={rascunho.timing}
+          onChange={(timing) => muda({ timing })}
+          options={[
+            { value: 'todas', label: 'Todas' },
+            { value: 'depois', label: 'Depois do dia' },
+            { value: 'no-dia', label: 'No próprio dia' },
+          ]}
+        />
+      </View>
+      <View style={estilos.grupo}>
+        <Text style={type.rotulo}>Por tela</Text>
+        <Segmented value={rascunho.pageSize} onChange={(pageSize) => muda({ pageSize })} options={PAGE_SIZES.map((n) => ({ value: n, label: n }))} />
+      </View>
+      <View style={estilos.folhaAcoes}>
+        <TextAction title="Limpar filtros" onPress={() => muda({ month: ALL, promotorId: ALL, reasonId: ALL, timing: 'todas' })} />
+        <Button title="Aplicar" onPress={() => onAplicar(rascunho)} style={estilos.aplicar} />
+      </View>
+
+      {/* As listas de opções abrem por cima da folha (dentro dela, para funcionar também no iOS) */}
+      <PickerSheet
+        visible={picker === 'month'}
+        title="Mês da visita"
+        value={rascunho.month}
+        options={[{ value: ALL, label: 'Todos os meses' }, ...months]}
+        onSelect={(month) => muda({ month })}
+        onClose={() => setPicker(null)}
+      />
+      <PickerSheet
+        visible={picker === 'promotor'}
+        title="Promotor"
+        value={rascunho.promotorId}
+        options={[{ value: ALL, label: 'Todos os promotores' }, ...promotores.map((p) => ({ value: p.id, label: p.name }))]}
+        onSelect={(promotorId) => muda({ promotorId })}
+        onClose={() => setPicker(null)}
+      />
+      <PickerSheet
+        visible={picker === 'reason'}
+        title="Motivo"
+        value={rascunho.reasonId}
+        options={[{ value: ALL, label: 'Todos os motivos' }, ...reasons.map((r) => ({ value: r.id, label: r.label }))]}
+        onSelect={(reasonId) => muda({ reasonId })}
+        onClose={() => setPicker(null)}
+      />
+    </Sheet>
+  )
+}
+
 function Separador() {
   return <View style={estilos.separador} />
 }
 
-/** Caixa de marcar no rodapé do card (o card inteiro marca e desmarca): fica marinho e o ✓ entra crescendo de leve. */
-function CaixaSelecao({ marcada }: { marcada: boolean }) {
+/** Caixa de marcar: fica marinho e o ✓ (ou o traço, quando só parte está marcada) entra crescendo de leve. */
+function CaixaMarcar({ estado }: { estado: 'nao' | 'parcial' | 'sim' }) {
   const { reduzido } = useMovimento()
+  const on = estado !== 'nao'
   return (
-    <Animated.View style={[estilos.selecao, transicaoSelecao, marcada && estilos.selecaoMarcada]}>
-      {marcada ? (
-        <Animated.View entering={reduzido ? entradaRotulo : entradaCheck} exiting={saidaRotulo}>
-          <Ionicons name="checkmark" size={sizes.iconeComTexto - space.xs / 2} color={colors.branco} />
+    <Animated.View style={[estilos.caixa, transicaoSelecao, on && estilos.caixaMarcada]}>
+      {on ? (
+        <Animated.View key={estado} entering={reduzido ? entradaRotulo : entradaCheck} exiting={saidaRotulo}>
+          <Ionicons name={estado === 'sim' ? 'checkmark' : 'remove'} size={sizes.iconeComTexto - space.xs / 2} color={colors.branco} />
         </Animated.View>
       ) : null}
     </Animated.View>
   )
 }
 
+/** Decisão em texto no rodapé: ✓ Aceita em verde, Recusada em vermelho, Aguardando em âmbar. */
+function TextoEstado({ texto, tom }: { texto: string; tom: TomStatus }) {
+  return (
+    <View style={estilos.estado}>
+      {tom === 'feito' ? <Ionicons name="checkmark" size={sizes.iconeComTexto} color={coresStatus.feito} /> : null}
+      <Text style={[type.rotulo, { color: coresStatus[tom] }]}>{texto}</Text>
+    </View>
+  )
+}
+
 /**
- * Justificativa no card padrão: o balão em âmbar (a cor de Justificado no app), promotor, cliente e dia em cima, o
- * motivo, o texto do promotor e, no rodapé, a decisão e a caixa de marcar (ou o cadeado, quando foi o administrador
- * quem decidiu). Linha de lista virtualizada: nada entra animando quando ela monta na rolagem; só o ✓ e a troca do
- * rodapé animam, quando mudam com o card na tela.
+ * Justificativa no card padrão: promotor e dia em cima, o motivo, o cliente e o texto do promotor; no rodapé, quando
+ * foi justificada e, fora de Pendentes, a decisão (com quem decidiu embaixo). No modo de seleção, a caixa de marcar
+ * fica no lugar do ícone (o cadeado, quando foi o administrador quem decidiu) e o card marcado fica com a borda
+ * marinho. Linha de lista virtualizada: nada entra animando quando ela monta na rolagem; só o ✓ anima.
  */
 function JustificationRow({
   item,
   checked,
+  selecionando,
+  mostrarStatus,
   entrada,
   onPress,
 }: {
   item: JustificationItem
   checked: boolean
+  selecionando: boolean
+  mostrarStatus: boolean
   entrada: CSSAnimationProperties | null
   onPress: () => void
 }) {
   const r = item.review
   const estado = estadoJustificativa(item)
   const titulo = item.reason?.label ?? 'Justificativa'
-  const detalhes =
-    item.late || r ? (
-      <View style={estilos.detalhes}>
-        {item.late ? (
-          <Text style={[type.secundario, tabular]}>Depois do dia{item.justifiedAt ? ` (${formatDateTime(item.justifiedAt)})` : ''}</Text>
-        ) : null}
-        {r ? (
-          <Text style={[type.secundario, tabular]}>
-            Por {r.decidedBy.name}
-            {r.decidedBy.role === 'ADMIN' ? ' (administrador, não pode ser mudada)' : ''} em {formatDateTime(r.decidedAt)}
-            {r.note ? ` · ${r.note}` : ''}
-          </Text>
-        ) : null}
-      </View>
-    ) : null
+  const quando = item.late ? `Depois do dia${item.justifiedAt ? ` · ${formatDiaHora(item.justifiedAt)}` : ''}` : 'No próprio dia'
+  const doAdministrador = item.locked || r?.decidedBy.role === 'ADMIN'
+  const decisao = r
+    ? `${doAdministrador ? 'Administrador' : r.decidedBy.name} em ${formatDiaHora(r.decidedAt)}${doAdministrador ? ', não pode ser mudada' : ''}${r.note ? ` · ${r.note}` : ''}`
+    : null
+  const inicio = selecionando ? (
+    item.locked ? (
+      <Ionicons name="lock-closed-outline" size={sizes.icone} color={colors.textoSecundario} accessibilityLabel="Decidida pelo administrador" />
+    ) : (
+      <CaixaMarcar estado={checked ? 'sim' : 'nao'} />
+    )
+  ) : null
   return (
     <LayoutAnimationConfig skipEntering skipExiting>
       <CartaoItem
         entrada={entrada}
-        icone="chatbubble-outline"
-        tomIcone="ambar"
-        sobre={`${item.promotor.name} · ${item.client.name} · ${formatDate(item.date)}`}
+        inicio={inicio}
+        sobre={`${item.promotor.name} · ${formatDate(item.date)}`}
         titulo={titulo}
+        subtitulo={item.client.name}
         descricao={item.text ? `"${item.text}"` : null}
-        status={estado}
-        acao={
-          item.locked ? (
-            <Ionicons name="lock-closed-outline" size={sizes.iconeComTexto} color={colors.textoSecundario} accessibilityLabel="Decidida pelo administrador" />
-          ) : (
-            <CaixaSelecao marcada={checked} />
-          )
-        }
+        selecionado={checked}
         onPress={item.locked ? undefined : onPress}
-        rotulo={`${item.promotor.name}, ${item.client.name}, ${formatDate(item.date)}, ${titulo}, ${estado.texto}, ${checked ? 'selecionada' : 'não selecionada'}`}
+        rotulo={`${item.promotor.name}, ${item.client.name}, ${formatDate(item.date)}, ${titulo}${mostrarStatus ? `, ${estado.texto}` : ''}${
+          selecionando ? (checked ? ', selecionada' : ', não selecionada') : ''
+        }`}
       >
-        {detalhes}
+        <View style={estilos.rodape}>
+          <Text style={[type.secundario, tabular, estilos.encolhe]}>{quando}</Text>
+          {mostrarStatus ? <TextoEstado {...estado} /> : null}
+        </View>
+        {decisao ? <Text style={[type.secundario, tabular]}>{decisao}</Text> : null}
       </CartaoItem>
     </LayoutAnimationConfig>
   )
@@ -380,8 +524,13 @@ const estilos = StyleSheet.create({
   separador: { height: space.sm },
   cabecalho: { gap: space.md, marginBottom: space.md },
   carregando: { marginTop: space.xxl + space.sm },
-  // O link encosta na margem da lista (o toque de 48 continua)
-  selecionarTodas: { alignItems: 'flex-start', marginLeft: -space.xs, marginVertical: -space.sm },
+  encolhe: { flexShrink: 1 },
+  oculto: { opacity: 0 },
+  // A contagem à esquerda e os botões à direita; quebra a linha se não couber
+  linhaTitulo: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: space.sm, rowGap: space.sm },
+  titulo: { flexGrow: 1, flexShrink: 1 },
+  botoes: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
+  todas: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: sizes.toque },
   paginas: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -390,18 +539,24 @@ const estilos = StyleSheet.create({
     columnGap: space.sm,
     marginTop: space.md,
   },
-  detalhes: { gap: space.xs / 2 },
+  rodape: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: space.sm, rowGap: space.xs },
+  estado: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
   // Caixa de marcar: a mesma da CheckOption
-  selecao: {
+  caixa: {
     width: sizes.icone,
     height: sizes.icone,
     borderRadius: radius.sm,
     borderWidth: borders.campo,
     borderColor: colors.bordaCampo,
+    backgroundColor: colors.superficie,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  selecaoMarcada: { backgroundColor: colors.marinho, borderColor: colors.marinho },
+  caixaMarcada: { backgroundColor: colors.marinho, borderColor: colors.marinho },
+  grupo: { gap: space.xs },
+  // "Limpar filtros" à esquerda e Aplicar ocupando o resto
+  folhaAcoes: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: space.xs },
+  aplicar: { flex: 1 },
   // Barra fixa da seleção: a mesma do Atendimento (branca, cantos de cima arredondados, sombra para cima)
   barra: {
     gap: space.sm,
