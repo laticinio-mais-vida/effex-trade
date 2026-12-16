@@ -19,6 +19,8 @@ export default function SupervisorLayout() {
       <Stack.Screen name="promotor/[id]" options={{ title: 'Dia do promotor', headerShown: false }} />
       {/* O Trajeto do dia também: o topo marinho leva o total do dia */}
       <Stack.Screen name="trajeto/[id]" options={{ title: 'Trajeto do dia', headerShown: false }} />
+      {/* Cerca, ordem e almoço do roteiro fixo: o mesmo topo marinho, com o nome do promotor */}
+      <Stack.Screen name="roteiro/[id]" options={{ title: 'Cerca, ordem e almoço', headerShown: false }} />
     </Stack>
   )
 }

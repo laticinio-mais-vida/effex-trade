@@ -1059,7 +1059,14 @@ export default function VisitaScreen() {
           <Banner tone="success" text={`Supervisor dispensou as fotos deste cliente (fachada${hasPhotoStep ? ', antes, depois e ruptura' : ''}).`} />
         ) : null}
         {visit.routeOrderWaived && visit.status === 'PENDENTE' ? (
-          <Banner tone="success" text="Supervisor liberou este cliente da ordem do roteiro: você pode atendê-lo a qualquer momento." />
+          <Banner
+            tone="success"
+            text={
+              visit.routeOrderOff
+                ? 'Este cliente fica fora da ordem do roteiro: você pode atendê-lo a qualquer momento.'
+                : 'Supervisor liberou este cliente da ordem do roteiro: você pode atendê-lo a qualquer momento.'
+            }
+          />
         ) : null}
 
         {visit.status === 'PENDENTE' ? (

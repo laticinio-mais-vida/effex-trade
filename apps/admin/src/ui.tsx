@@ -105,6 +105,41 @@ export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty">{children}</div>
 }
 
+/**
+ * Botão liga/desliga (os botões de cerca, ordem e almoço em Roteiros): pílula verde com "ON" quando ligado, cinza com
+ * "OFF" quando desligado. `label` é o nome lido pelo leitor de tela; `title`, a explicação ao passar o mouse.
+ */
+export function Switch({
+  checked,
+  onChange,
+  label,
+  title,
+  disabled,
+  small,
+}: {
+  checked: boolean
+  onChange: (checked: boolean) => void
+  label: string
+  title?: string
+  disabled?: boolean
+  small?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      title={title}
+      disabled={disabled}
+      className={`switch${checked ? ' on' : ''}${small ? ' small' : ''}`}
+      onClick={() => onChange(!checked)}
+    >
+      <span aria-hidden="true">{checked ? 'ON' : 'OFF'}</span>
+    </button>
+  )
+}
+
 export function Field({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
   return (
     <label className={`field ${className ?? ''}`}>

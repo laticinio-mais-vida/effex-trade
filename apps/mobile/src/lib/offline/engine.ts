@@ -100,6 +100,11 @@ const inRouteOrder = (v: Visit) => !OUTSIDE_ORDER.includes(v.origin) && !v.route
 const dayClosed = (day: Day) => !!(day.workDay?.closedAt ?? day.workDay?.endedAt)
 const onLunch = (day: Day) => !!day.workDay?.lunchStartedAt && !day.workDay.lunchEndedAt
 const geofenceWaivedFor = (day: Day, v: Visit) => v.geofenceWaived || !!day.workDay?.geofenceWaived
+/**
+ * Sem cerca eletrônica: cliente dispensado no cadastro ou cerca desligada no roteiro. A API já manda a do cliente e a do
+ * dia em client.geofenceExempt de cada visita; a do dia é conferida aqui também para o cliente extra incluído sem internet.
+ */
+const geofenceExemptFor = (day: Day, v: Visit) => !!v.client.geofenceExempt || !!day.workDay?.geofenceOff
 const time = (iso: string | null | undefined) => (iso ? new Date(iso).getTime() : 0)
 const minutesBetween = (from: string, to: Date) => Math.round(((to.getTime() - time(from)) / 60_000) * 10) / 10
 const productRef = (p: Product): Product => ({ id: p.id, code: p.code, name: p.name, brand: p.brand })
@@ -448,8 +453,9 @@ export function apply(current: LocalState, action: Action, at: Date, opts: Apply
     const distance = distanceMeters(loc.latitude, loc.longitude, point.latitude, point.longitude)
     const outside = distance > radius
     const waived = geofenceWaivedFor(day, visit)
-    const withoutGeofence = outside && !waived && !!visit.client.geofenceExempt
-    const outsideGeofence = outside && !waived && !visit.client.geofenceExempt
+    const exempt = geofenceExemptFor(day, visit)
+    const withoutGeofence = outside && !waived && exempt
+    const outsideGeofence = outside && !waived && !exempt
     // Fora da cerca, o atendimento só abre com o pedido de liberação indo ao supervisor: sem internet, não abre
     if (check && opts.offline && outsideGeofence) {
       throw needsInternet(
@@ -526,7 +532,7 @@ export function apply(current: LocalState, action: Action, at: Date, opts: Apply
     const radius = rules.geofenceRadiusMeters
     const point = clientPoint(visit.client)
     const distance = loc ? distanceMeters(loc.latitude, loc.longitude, point.latitude, point.longitude) : null
-    const geofenceOpen = geofenceWaivedFor(day, visit) || !!visit.client.geofenceExempt
+    const geofenceOpen = geofenceWaivedFor(day, visit) || geofenceExemptFor(day, visit)
     // Entrou fora da cerca: o check-out só sai com a cerca liberada pelo supervisor, mesmo que agora esteja na loja
     if (check && visit.checkinOutsideGeofence && !geofenceOpen) {
       const pending = (visit.requests ?? []).some((r) => r.type === 'CHECKIN_FORA_CERCA' && r.status === 'PENDENTE')
@@ -729,12 +735,12 @@ export function apply(current: LocalState, action: Action, at: Date, opts: Apply
         const point = clientPoint(c)
         return distanceMeters(here.latitude, here.longitude, point.latitude, point.longitude)
       }
-      const inside = (c: Client) => !!c.geofenceExempt || distanceTo(c) <= rules.geofenceRadiusMeters
-      let allowed = geofenceWaivedFor(day, visit) || inside(visit.client)
+      const inside = (v: Visit) => geofenceExemptFor(day, v) || distanceTo(v.client) <= rules.geofenceRadiusMeters
+      let allowed = geofenceWaivedFor(day, visit) || inside(visit)
       if (!allowed) {
         const others = day.visits.filter((v) => v.status === 'PENDENTE' && v.id !== visit.id).sort((a, b) => a.position - b.position)
         const next = others.find((o) => o.position > visit.position) ?? others[0]
-        allowed = !!next && inside(next.client)
+        allowed = !!next && inside(next)
       }
       if (!allowed) {
         const distance = distanceTo(visit.client)

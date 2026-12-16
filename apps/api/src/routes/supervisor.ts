@@ -16,7 +16,8 @@ import {
 } from '../services/permissions'
 import { alertInclude, checkLunchAlerts, serializeAlert } from '../services/alerts'
 import { zFrequency } from '../services/route-frequency'
-import { addClientToRoute, listRouteItems } from '../services/route-items'
+import { addClientToRoute, listRouteItems, routeWithRules, setDayRules, setItemRules } from '../services/route-items'
+import { zDayRulesPatch, zItemRulesPatch } from '../services/route-rules'
 import { cancelScheduled, listScheduled, scheduleVisit, SCHEDULE_DAYS_AHEAD } from '../services/scheduled-visits'
 import { clientSearch, located } from '../services/clients'
 import { contestListQuery, decideBodySchema, decideContest, listContests, pendingContestsCount } from '../services/contests'
@@ -210,6 +211,7 @@ export async function supervisorRoutes(app: FastifyInstance) {
             photos: true,
             requests: { orderBy: { createdAt: 'desc' } },
             scheduledVisit: { include: { createdBy: { select: { name: true } } } },
+            workDay: { select: { geofenceOff: true } },
           },
           orderBy: { position: 'asc' },
         })
@@ -218,9 +220,20 @@ export async function supervisorRoutes(app: FastifyInstance) {
       promotor,
       date,
       workDay: workDay
-        ? { startedAt: workDay.startedAt, endedAt: workDay.endedAt, closedAt: workDay.closedAt, routeOrderWaived: workDay.routeOrderWaived, geofenceWaived: workDay.geofenceWaived }
+        ? {
+            startedAt: workDay.startedAt,
+            endedAt: workDay.endedAt,
+            closedAt: workDay.closedAt,
+            routeOrderWaived: workDay.routeOrderWaived,
+            geofenceWaived: workDay.geofenceWaived,
+            /** Botões do dia desligados em Roteiros (cerca, ordem e tempo mínimo de almoço) */
+            geofenceOff: workDay.geofenceOff,
+            routeOrderOff: workDay.routeOrderOff,
+            lunchMinimumOff: workDay.lunchMinimumOff,
+          }
         : null,
-      routeOrderEnforced: routeOrderEnforced(settings, date),
+      /** Ordem obrigatória no dia: em Regras e no botão do dia em Roteiros (a liberação do supervisor vem em workDay) */
+      routeOrderEnforced: routeOrderEnforced(settings, date) && !workDay?.routeOrderOff,
       visits: visits.map((v) => serializeVisit(v)),
       /** Visitas pontuais de hoje em diante (as de hoje também aparecem em visits) */
       scheduled: await listScheduled(req.user, id),
@@ -289,6 +302,22 @@ export async function supervisorRoutes(app: FastifyInstance) {
       req.body,
     )
     return addClientToRoute(req.user, { promotorId: id, ...body })
+  })
+
+  // ---------------- Botões do roteiro fixo (cerca, ordem e almoço) ----------------
+  /** Roteiro fixo do promotor com os botões de cada dia da semana e de cada cliente. */
+  app.get('/promotores/:id/route', async (req) => routeWithRules(req.user, parse(zIdParam, req.params).id))
+
+  /** Liga ou desliga botões de um dia da semana: { geofence?, routeOrder?, lunchMinimum? }. */
+  app.put('/promotores/:id/route-days/:weekday/rules', async (req) => {
+    const params = parse(z.object({ id: zId, weekday: z.coerce.number().int().min(0).max(6) }), req.params)
+    return setDayRules(req.user, params.id, params.weekday, parse(zDayRulesPatch, req.body))
+  })
+
+  /** Liga ou desliga a cerca ou a ordem de um cliente num dia da semana: { geofence?, routeOrder? }. */
+  app.put('/promotores/:id/route-days/:weekday/clients/:clientId/rules', async (req) => {
+    const params = parse(z.object({ id: zId, weekday: z.coerce.number().int().min(0).max(6), clientId: zId }), req.params)
+    return setItemRules(req.user, params.id, params.weekday, params.clientId, parse(zItemRulesPatch, req.body))
   })
 
   app.delete('/scheduled-visits/:id', async (req) => {

@@ -545,9 +545,16 @@ export type VisitSessionInfo = { checkinAt: string; checkoutAt: string | null; a
 export type FrequencyType = 'SEMANAL' | 'QUINZENAL' | 'MENSAL' | 'DIAS' | 'SEMANAS'
 /** Frequência do cliente no roteiro. interval: DIAS = de X em X dias; SEMANAS = semanas puladas. startDate = primeira visita. */
 export type Frequency = { type: FrequencyType; interval: number | null; startDate: string | null }
-/** Cliente do roteiro (sempre com localização). outsideArea: fora das cidades do promotor (precisa sair do roteiro). */
-export type RouteClient = LocatedClient & { frequency: Frequency; modules: VisitModule[]; outsideArea?: boolean }
-export type RouteDay = { weekday: number; clients: RouteClient[] }
+/**
+ * Cliente do roteiro (sempre com localização). outsideArea: fora das cidades do promotor (precisa sair do roteiro).
+ * geofence e routeOrder: botões do cliente neste dia (cerca eletrônica e ordem do roteiro; ligado = a regra vale).
+ */
+export type RouteClient = LocatedClient & { frequency: Frequency; modules: VisitModule[]; outsideArea?: boolean; geofence: boolean; routeOrder: boolean }
+/** Botões do dia da semana no roteiro fixo: cerca eletrônica, ordem do roteiro e tempo mínimo de almoço (ligado = a regra vale). */
+export type RouteDayRules = { geofence: boolean; routeOrder: boolean; lunchMinimum: boolean }
+export type RouteDay = { weekday: number; rules: RouteDayRules; clients: RouteClient[] }
+/** O que as Regras do promotor dizem sobre os botões: raio da cerca, dias com ordem obrigatória, tempo mínimo de almoço (0 = sem). */
+export type RouteRulesContext = { geofenceRadiusMeters: number; orderWeekdays: number[]; lunchMinMinutes: number }
 /** Data em que o cliente foi tirado do roteiro só naquele dia (nas outras semanas continua). */
 export type RouteSkip = { id: string; clientId: string; date: string }
 /** Visita pontual: o cliente entra só numa data no dia do promotor, fora do roteiro fixo (no fim da lista, sem ordem). */
@@ -576,6 +583,10 @@ export type TodayRouteUpdate = {
   /** Saíram do roteiro mas continuam no dia como estão (já atendidos, justificados, em atendimento ou visita pontual) */
   kept: Ref[]
   reordered: boolean
+  /** Continuam no dia com a cerca ou a ordem mudada nos botões do cliente (pendentes e em atendimento) */
+  rules: Ref[]
+  /** Os botões do dia (cerca, ordem, tempo mínimo de almoço) mudaram */
+  dayRules: boolean
 }
 
 // ---------- Relatório de tempos ----------

@@ -35,6 +35,7 @@ import {
   WEEKS_SKIPPED,
   withType,
 } from '../routeFrequency'
+import { Icon } from '../icons'
 import { distanceMeters, pathMeters, suggestOrder } from '../routeOrder'
 import type {
   Area,
@@ -46,14 +47,15 @@ import type {
   Ref,
   RouteClient,
   RouteDay,
+  RouteDayRules,
+  RouteRulesContext,
   RouteSkip,
   ScheduledVisit,
-  SettingsResponse,
   Task,
   TodayRouteUpdate,
   VisitModule,
 } from '../types'
-import { ClientPicker, Empty, ErrorBox, Field, Loading, Modal, PageHead, Tabs, useLookups } from '../ui'
+import { ClientPicker, Empty, ErrorBox, Field, Loading, Modal, PageHead, Switch, Tabs, useLookups } from '../ui'
 import { TaskForm } from './Tasks'
 
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]
@@ -68,7 +70,21 @@ const fmtMeters = (meters: number) => (meters < 1000 ? `${Math.round(meters)} m`
 const MIN_MOVE_METERS = 1
 const sameRoute = (a: RouteClient[], b: RouteClient[]) =>
   a.length === b.length &&
-  a.every((c, i) => c.id === b[i]!.id && sameFrequency(c.frequency, b[i]!.frequency) && c.modules.join() === b[i]!.modules.join())
+  a.every(
+    (c, i) =>
+      c.id === b[i]!.id &&
+      sameFrequency(c.frequency, b[i]!.frequency) &&
+      c.modules.join() === b[i]!.modules.join() &&
+      c.geofence === b[i]!.geofence &&
+      c.routeOrder === b[i]!.routeOrder,
+  )
+/** "toda quarta", "todo sábado" */
+const everyDay = (d: number) => `${d === 0 || d === 6 ? 'todo' : 'toda'} ${dayName(d)}`
+/** Botões do dia sem nada gravado: tudo ligado (as regras valem) */
+const ALL_ON: RouteDayRules = { geofence: true, routeOrder: true, lunchMinimum: true }
+const sameRules = (a: RouteDayRules, b: RouteDayRules) => a.geofence === b.geofence && a.routeOrder === b.routeOrder && a.lunchMinimum === b.lunchMinimum
+/** Cliente que entra num dia: cerca e ordem ligadas */
+const RULES_ON = { geofence: true, routeOrder: true } as const
 const onlyActivities = (modules: VisitModule[]) => modules.length === 1 && modules[0] === 'ATIVIDADES'
 /** "qui 27/11 (hoje)" */
 const fmtOnceDay = (date: string) => `${fmtShortDay(date)}${date === today() ? ' (hoje)' : ''}`
@@ -165,12 +181,19 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
   const query = useQuery({
     queryKey: ['route', promotorId],
     queryFn: () =>
-      api<{ promotor: Ref & { areas: Area[] }; weekdays: RouteDay[]; skips: RouteSkip[]; scheduled: ScheduledVisit[]; scheduleDaysAhead: number }>(
-        `/admin/routes/${promotorId}`,
-      ),
+      api<{
+        promotor: Ref & { areas: Area[] }
+        weekdays: RouteDay[]
+        skips: RouteSkip[]
+        scheduled: ScheduledVisit[]
+        scheduleDaysAhead: number
+        rulesContext: RouteRulesContext
+      }>(`/admin/routes/${promotorId}`),
   })
   /** Alterações ainda não salvas, por dia da semana; salvar grava todos os dias alterados de uma vez. */
   const [drafts, setDrafts] = useState<Partial<Record<number, RouteClient[]>>>({})
+  /** Botões do dia (cerca, ordem, almoço) ainda não salvos; vão junto com o roteiro em "Salvar roteiro". */
+  const [ruleDrafts, setRuleDrafts] = useState<Partial<Record<number, RouteDayRules>>>({})
   /** Clientes marcados para entrar no roteiro e a frequência escolhida em cada dia marcado. */
   const [adding, setAdding] = useState<{ clients: LocatedClient[]; days: DayFrequencyMap; modules: VisitModule[] } | null>(null)
   /** Cliente com a janela de tirar do roteiro aberta (só numa data, do dia da semana ou de todos os dias). */
@@ -192,21 +215,25 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
   const savedOf = (d: number) => query.data?.weekdays.find((w) => w.weekday === d)?.clients ?? []
   const listOf = (d: number) => drafts[d] ?? savedOf(d)
   const list = listOf(weekday)
+  const savedRulesOf = (d: number) => query.data?.weekdays.find((w) => w.weekday === d)?.rules ?? ALL_ON
+  const rulesOf = (d: number) => ruleDrafts[d] ?? savedRulesOf(d)
   const distances = useDistances(list)
   const km = pathMeters(list, distances.dist)
-  const dirtyDays = WEEK_ORDER.filter((d) => drafts[d])
+  const dirtyDays = WEEK_ORDER.filter((d) => drafts[d] || ruleDrafts[d])
   const dirty = dirtyDays.length > 0
   const incomplete = dirtyDays.flatMap((d) => listOf(d).filter((c) => frequencyError(c.frequency)).map((c) => `${c.name} (${dayName(d)})`))
   const outsideCount = new Set(WEEK_ORDER.flatMap((d) => listOf(d).filter((c) => c.outsideArea).map((c) => c.id))).size
   const suggestion = suggested?.weekday === weekday && Math.abs(suggested.after - km) < 1 ? suggested : null
+  // Botões do dia mostrado e o que as Regras do promotor dizem sobre eles
+  const dayRules = rulesOf(weekday)
+  const orderInRules = !!query.data?.rulesContext.orderWeekdays.includes(weekday)
+  const lunchMin = query.data?.rulesContext.lunchMinMinutes ?? 0
+  const dayOrderOn = dayRules.routeOrder && orderInRules
   // Ajuste só vale enquanto o cliente está no dia mostrado
   const adjust = adjusting && list.some((c) => c.id === adjusting.client.id) ? adjusting : null
   const moved = adjust ? distanceMeters(adjust.client, adjust) : 0
-  const settings = useQuery({ queryKey: ['settings'], queryFn: () => api<SettingsResponse>('/admin/settings'), enabled: !!adjust })
   // Raio da cerca deste promotor (exceção dele em Regras ou a regra geral)
-  const radius = Number(
-    settings.data?.overrides.find((o) => o.promotor.id === promotorId)?.values.geofenceRadiusMeters ?? settings.data?.values.geofenceRadiusMeters ?? 150,
-  )
+  const radius = query.data?.rulesContext.geofenceRadiusMeters ?? 150
   const pointOf = (c: RouteClient): [number, number] => (adjust?.client.id === c.id ? [adjust.latitude, adjust.longitude] : [c.latitude, c.longitude])
   const stopAdjusting = () => {
     setAdjusting(null)
@@ -243,6 +270,16 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
       return next
     })
 
+  /** Liga ou desliga um botão do dia; voltando ao que está gravado, o dia deixa de contar como alteração. */
+  const setDayRule = (d: number, change: Partial<RouteDayRules>) =>
+    setRuleDrafts((prev) => {
+      const next = { ...prev }
+      const rules = { ...rulesOf(d), ...change }
+      if (sameRules(rules, savedRulesOf(d))) delete next[d]
+      else next[d] = rules
+      return next
+    })
+
   /** O que o último salvamento mudou no dia de hoje do promotor. */
   const [todayUpdate, setTodayUpdate] = useState<TodayRouteUpdate | null>(null)
   const save = useMutation({
@@ -250,12 +287,17 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
       api<{ today: TodayRouteUpdate | null }>(`/admin/routes/${promotorId}`, {
         method: 'PUT',
         body: {
-          days: dirtyDays.map((d) => ({ weekday: d, items: listOf(d).map((c) => ({ clientId: c.id, frequency: c.frequency, modules: c.modules })) })),
+          days: dirtyDays.map((d) => ({
+            weekday: d,
+            items: listOf(d).map((c) => ({ clientId: c.id, frequency: c.frequency, modules: c.modules, geofence: c.geofence, routeOrder: c.routeOrder })),
+            rules: rulesOf(d),
+          })),
         },
       }),
     onSuccess: async (data) => {
       await qc.invalidateQueries({ queryKey: ['route', promotorId] })
       setDrafts({})
+      setRuleDrafts({})
       setTodayUpdate(data.today)
     },
   })
@@ -352,6 +394,7 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
   const discard = () => {
     if (!confirm(`Descartar as alterações de ${listDays(dirtyDays)}?`)) return
     setDrafts({})
+    setRuleDrafts({})
     save.reset()
   }
 
@@ -368,7 +411,7 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
         const current = day.find((c) => c.id === client.id)
         const f = next[d]
         if (current && !f) return [[d, day.filter((c) => c.id !== client.id)]]
-        if (!current && f) return [[d, [...day, { ...client, frequency: f }]]]
+        if (!current && f) return [[d, [...day, { ...client, frequency: f, ...RULES_ON }]]]
         if (current && f && !sameFrequency(current.frequency, f)) return [[d, day.map((c) => (c.id === client.id ? { ...c, frequency: f } : c))]]
         return []
       }),
@@ -410,13 +453,15 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
     setDays(
       WEEK_ORDER.filter((d) => adding.days[d]).map((d) => [
         d,
-        [...listOf(d), ...adding.clients.filter((c) => !inDay(d, c.id)).map((c) => ({ ...c, frequency: adding.days[d]!, modules: adding.modules }))],
+        [...listOf(d), ...adding.clients.filter((c) => !inDay(d, c.id)).map((c) => ({ ...c, frequency: adding.days[d]!, modules: adding.modules, ...RULES_ON }))],
       ]),
     )
     setAdding(null)
   }
   const setFrequency = (clientId: string, f: Frequency) => setDays([[weekday, list.map((c) => (c.id === clientId ? { ...c, frequency: f } : c))]])
   const setModules = (clientId: string, modules: VisitModule[]) => setDays([[weekday, list.map((c) => (c.id === clientId ? { ...c, modules } : c))]])
+  const setItemRule = (clientId: string, change: Partial<Pick<RouteClient, 'geofence' | 'routeOrder'>>) =>
+    setDays([[weekday, list.map((c) => (c.id === clientId ? { ...c, ...change } : c))]])
 
   const move = (from: number, to: number) => {
     const next = [...list]
@@ -584,6 +629,50 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
                       : `Ordem sugerida aplicada: ${fmtKm(suggestion.before)} → ${fmtKm(suggestion.after)} (${fmtKm(suggestion.before - suggestion.after)} a menos). Ajuste se precisar e salve.`}
                   </div>
                 )}
+                {(list.length > 0 || !sameRules(dayRules, ALL_ON)) && (
+                  <div className="route-rules" role="group" aria-label={`Cerca eletrônica, ordem e almoço: ${everyDay(weekday)}`}>
+                    <h3>Cerca eletrônica, ordem e almoço: {everyDay(weekday)}</h3>
+                    <DayRule
+                      icon="location-outline"
+                      name="Cerca eletrônica"
+                      checked={dayRules.geofence}
+                      onChange={(v) => setDayRule(weekday, { geofence: v })}
+                      help={
+                        dayRules.geofence
+                          ? `O promotor só faz o check-in e o check-out a até ${radius} m do cliente.`
+                          : 'Check-in e check-out de qualquer lugar, em todos os clientes do dia.'
+                      }
+                    />
+                    <DayRule
+                      icon="list-outline"
+                      name="Ordem de atendimento"
+                      checked={dayOrderOn}
+                      disabled={!orderInRules}
+                      onChange={(v) => setDayRule(weekday, { routeOrder: v })}
+                      help={
+                        !orderInRules
+                          ? 'Desligada em Regras neste dia da semana: o promotor atende na sequência que preferir.'
+                          : dayOrderOn
+                            ? 'O promotor atende os clientes na ordem desta lista.'
+                            : 'O promotor atende os clientes na sequência que preferir.'
+                      }
+                    />
+                    <DayRule
+                      icon="restaurant-outline"
+                      name="Tempo mínimo de almoço"
+                      checked={dayRules.lunchMinimum && lunchMin > 0}
+                      disabled={lunchMin <= 0}
+                      onChange={(v) => setDayRule(weekday, { lunchMinimum: v })}
+                      help={
+                        lunchMin <= 0
+                          ? 'Sem tempo mínimo de almoço em Regras.'
+                          : dayRules.lunchMinimum
+                            ? `A volta do almoço só depois de ${lunchMin} min.`
+                            : 'A volta do almoço não espera o tempo mínimo.'
+                      }
+                    />
+                  </div>
+                )}
                 {list.length === 0 ? (
                   <Empty>Nenhum cliente fixo neste dia. Use “Adicionar clientes”, acima, para incluir toda semana ou só em uma data.</Empty>
                 ) : (
@@ -659,6 +748,46 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
                                   ))}
                                 </div>
                               )}
+                            </span>
+                            <span className="item-rules">
+                              <span>
+                                <Icon name="location-outline" />
+                                Cerca
+                              </span>
+                              <Switch
+                                small
+                                checked={c.geofence && dayRules.geofence && !c.geofenceExempt}
+                                disabled={!dayRules.geofence || c.geofenceExempt}
+                                onChange={(v) => setItemRule(c.id, { geofence: v })}
+                                label={`Cerca eletrônica em ${c.name}`}
+                                title={
+                                  c.geofenceExempt
+                                    ? 'Cliente dispensado da cerca no cadastro (Clientes): a cerca não vale em nenhum dia.'
+                                    : !dayRules.geofence
+                                      ? 'Cerca desligada no dia inteiro.'
+                                      : c.geofence
+                                        ? `Check-in e check-out a até ${radius} m do cliente.`
+                                        : 'Check-in e check-out de qualquer lugar neste cliente.'
+                                }
+                              />
+                              <span>
+                                <Icon name="list-outline" />
+                                Ordem
+                              </span>
+                              <Switch
+                                small
+                                checked={c.routeOrder && dayOrderOn}
+                                disabled={!dayOrderOn}
+                                onChange={(v) => setItemRule(c.id, { routeOrder: v })}
+                                label={`Ordem de atendimento em ${c.name}`}
+                                title={
+                                  !dayOrderOn
+                                    ? 'Ordem desligada no dia inteiro.'
+                                    : c.routeOrder
+                                      ? 'Atendido na ordem desta lista.'
+                                      : 'Atendido a qualquer momento, sem travar os demais.'
+                                }
+                              />
                             </span>
                             <button className="btn icon danger" aria-label={`Tirar ${c.name} do roteiro`} title="Tirar do roteiro" onClick={() => setRemoving(c)}>
                               ✕
@@ -866,6 +995,34 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
   )
 }
 
+/** Um botão do dia da semana (cerca, ordem ou almoço): nome com ícone, o botão e o que ele faz no estado atual. */
+function DayRule({
+  icon,
+  name,
+  checked,
+  disabled,
+  onChange,
+  help,
+}: {
+  icon: 'location-outline' | 'list-outline' | 'restaurant-outline'
+  name: string
+  checked: boolean
+  disabled?: boolean
+  onChange: (checked: boolean) => void
+  help: string
+}) {
+  return (
+    <div className="route-rule">
+      <span className="route-rule-name">
+        <Icon name={icon} />
+        {name}
+      </span>
+      <Switch checked={checked} disabled={disabled} onChange={onChange} label={name} title={help} />
+      <span className="route-rule-help">{help}</span>
+    </div>
+  )
+}
+
 /** Confirmação da localização ajustada no mapa do roteiro, com o que muda ao gravar. */
 function ConfirmLocationModal({
   client,
@@ -929,7 +1086,7 @@ function ConfirmLocationModal({
 /** O que salvar o roteiro mudou no dia de hoje do promotor. */
 function TodayUpdateNotice({ update, onClose }: { update: TodayRouteUpdate; onClose: () => void }) {
   const names = (list: Ref[]) => new Intl.ListFormat('pt-BR').format(list.map((c) => c.name))
-  const changed = update.added.length + update.removed.length + update.changed.length > 0 || update.reordered
+  const changed = update.added.length + update.removed.length + update.changed.length + update.rules.length > 0 || update.reordered || update.dayRules
   if (!update.closed && !changed && update.kept.length === 0) return null
   return (
     <div className="alert ok" role="status" style={{ marginBottom: 'var(--esp-4)' }}>
@@ -952,6 +1109,8 @@ function TodayUpdateNotice({ update, onClose }: { update: TodayRouteUpdate; onCl
             {update.removed.length > 0 && <li>Retirados: {names(update.removed)}.</li>}
             {update.changed.length > 0 && <li>Nova estrutura de atendimento: {names(update.changed)}.</li>}
             {update.reordered && <li>Os clientes pendentes seguem a nova ordem.</li>}
+            {update.dayRules && <li>Cerca eletrônica, ordem e almoço do dia atualizados.</li>}
+            {update.rules.length > 0 && <li>Cerca ou ordem mudada: {names(update.rules)}.</li>}
             {update.kept.length > 0 && (
               <li>
                 Continuam no dia como estão (já atendidos, justificados, em atendimento ou visita pontual): {names(update.kept)}.

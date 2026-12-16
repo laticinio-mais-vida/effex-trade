@@ -27,6 +27,8 @@ const visitInclude = {
   taskCompletions: true,
   sessions: { orderBy: { checkinAt: 'asc' } },
   scheduledVisit: { include: { createdBy: { select: { name: true } } } },
+  // Cerca desligada no dia inteiro (botão de Roteiros): vai junto em cada visita (serializeVisit)
+  workDay: { select: { geofenceOff: true } },
 } satisfies Prisma.VisitInclude
 
 type Tx = Prisma.TransactionClient
@@ -92,6 +94,23 @@ function geofenceWaivedFor(visit: { geofenceWaived: boolean; workDay: { geofence
   return visit.geofenceWaived || visit.workDay.geofenceWaived
 }
 
+/**
+ * Sem cerca eletrônica: o cliente está dispensado no cadastro, ou a cerca está desligada no roteiro (no cliente ou no dia
+ * inteiro, botões de Roteiros). Abre e encerra de qualquer lugar, com o check-in marcado "sem cerca" no relatório, mas
+ * não dá ao promotor a atualização da localização do cliente (só a liberação do supervisor dá).
+ */
+function geofenceExemptFor(visit: { geofenceOff: boolean; client: { geofenceExempt: boolean }; workDay: { geofenceOff: boolean } }) {
+  return visit.client.geofenceExempt || visit.geofenceOff || visit.workDay.geofenceOff
+}
+
+/** Ordem do roteiro no dia: obrigatória em Regras, sem a liberação do supervisor e ligada no botão do dia em Roteiros. */
+function routeOrderAppliesOn(settings: Settings, date: string, workDay: { routeOrderWaived: boolean; routeOrderOff: boolean } | null) {
+  return routeOrderEnforced(settings, date) && !workDay?.routeOrderWaived && !workDay?.routeOrderOff
+}
+
+/** Tempo mínimo de almoço do dia: o das Regras, ou nenhum com o botão do almoço desligado no dia em Roteiros. */
+const lunchMinutesOn = (settings: Settings, workDay: { lunchMinimumOff: boolean } | null) => (workDay?.lunchMinimumOff ? 0 : settings.lunchMinMinutes)
+
 /** Avisa o supervisor (push) do check-in fora da cerca. No app aberto, o pedido já aparece na caixa de liberações. */
 async function notifyGeofenceRequest(promotorId: string, clientName: string, distance: number) {
   try {
@@ -124,14 +143,15 @@ function assertNotOnLunch(wd: LunchState) {
  * Tempo mínimo de almoço: a volta (abrir, reabrir ou justificar um cliente) só depois dele, contado do início do almoço.
  * Encerrar o roteiro não espera.
  */
-function assertLunchMinimum(wd: LunchState, settings: Settings, at: Date) {
-  if (!onLunch(wd) || settings.lunchMinMinutes <= 0) return
-  const backAt = new Date(wd.lunchStartedAt!.getTime() + settings.lunchMinMinutes * 60_000)
+function assertLunchMinimum(wd: LunchState & { lunchMinimumOff: boolean }, settings: Settings, at: Date) {
+  const min = lunchMinutesOn(settings, wd)
+  if (!onLunch(wd) || min <= 0) return
+  const backAt = new Date(wd.lunchStartedAt!.getTime() + min * 60_000)
   if (at < backAt) {
     throw ruleViolation(
-      `O almoço é de no mínimo ${settings.lunchMinMinutes} min (desde ${timeIn(wd.lunchStartedAt!)}). A volta fica liberada às ${timeIn(backAt)}.`,
+      `O almoço é de no mínimo ${min} min (desde ${timeIn(wd.lunchStartedAt!)}). A volta fica liberada às ${timeIn(backAt)}.`,
       'ALMOCO_MINIMO',
-      { lunchStartedAt: wd.lunchStartedAt, backAt, min: settings.lunchMinMinutes },
+      { lunchStartedAt: wd.lunchStartedAt, backAt, min },
     )
   }
 }
@@ -139,8 +159,12 @@ function assertLunchMinimum(wd: LunchState, settings: Settings, at: Date) {
 /** Origens que ficam fora da ordem do roteiro: incluídas no dia pelo promotor (extra) ou pelo supervisor (pontual). */
 const OUTSIDE_ORDER = ['EXTRA', 'PONTUAL'] as const
 
-/** Entra na ordem do roteiro: extras, pontuais e os liberados pelo supervisor ficam fora (atendidos a qualquer momento). */
-const inRouteOrder = (v: { origin: string; routeOrderWaived: boolean }) => !(OUTSIDE_ORDER as readonly string[]).includes(v.origin) && !v.routeOrderWaived
+/**
+ * Entra na ordem do roteiro: extras, pontuais, os liberados pelo supervisor e os com a ordem desligada no roteiro ficam
+ * fora (atendidos a qualquer momento).
+ */
+const inRouteOrder = (v: { origin: string; routeOrderWaived: boolean; routeOrderOff: boolean }) =>
+  !(OUTSIDE_ORDER as readonly string[]).includes(v.origin) && !v.routeOrderWaived && !v.routeOrderOff
 
 /** Roteiro encerrado (pelo promotor ou pelo sistema). */
 const isClosed = (wd: { closedAt: Date | null; endedAt: Date | null }) => !!(wd.closedAt ?? wd.endedAt)
@@ -303,7 +327,7 @@ export async function getDayForPromotor(promotorId: string, date: string) {
   const taskCtx = await loadTaskContext(promotorId, date, visits.map((v) => v.clientId))
   const reasons = await prisma.justificationReason.findMany({ where: { active: true }, orderBy: [{ position: 'asc' }, { label: 'asc' }] })
 
-  const orderEnforced = routeOrderEnforced(settings, date) && !workDay?.routeOrderWaived
+  const orderEnforced = routeOrderAppliesOn(settings, date, workDay)
   const next = visits.find((v) => v.status === 'PENDENTE' && inRouteOrder(v))
   return {
     date,
@@ -319,6 +343,13 @@ export async function getDayForPromotor(promotorId: string, date: string) {
           routeOrderWaived: workDay.routeOrderWaived,
           /** Cerca eletrônica liberada pelo supervisor no dia inteiro */
           geofenceWaived: workDay.geofenceWaived,
+          /**
+           * Botões do dia em Roteiros. A ordem e o almoço já vêm aplicados em rules (enforceRouteOrder, lunchMinMinutes) e a
+           * cerca em cada visita (client.geofenceExempt); a cerca vai aqui também para o cliente extra incluído sem internet
+           */
+          geofenceOff: workDay.geofenceOff,
+          routeOrderOff: workDay.routeOrderOff,
+          lunchMinimumOff: workDay.lunchMinimumOff,
           /** Última vez que o promotor reabriu o roteiro depois de encerrado */
           reopenedAt: lastReopen?.reopenedAt ?? null,
         }
@@ -330,7 +361,7 @@ export async function getDayForPromotor(promotorId: string, date: string) {
       enforceVisitSequence: settings.enforceVisitSequence,
       afterPhotoWarningMinutes: settings.afterPhotoWarningMinutes,
       lunchBreakEnabled: settings.lunchBreakEnabled,
-      lunchMinMinutes: settings.lunchMinMinutes,
+      lunchMinMinutes: lunchMinutesOn(settings, workDay),
       lunchAlertMinutes: settings.lunchAlertMinutes,
       autoLunchHour: settings.autoLunchHour,
       requireCompleteRouteToEnd: settings.requireCompleteRouteToEnd,
@@ -696,9 +727,9 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
     throw conflict(`Finalize o atendimento em ${open[0]!.client.name} antes de iniciar outro.`, 'ATENDIMENTO_EM_ANDAMENTO', { visitId: open[0]!.id })
   }
 
-  if (strict() && mode === 'checkin' && routeOrderEnforced(settings, fromDbDate(visit.date)) && !visit.workDay.routeOrderWaived && inRouteOrder(visit)) {
+  if (strict() && mode === 'checkin' && routeOrderAppliesOn(settings, fromDbDate(visit.date), visit.workDay) && inRouteOrder(visit)) {
     const next = await prisma.visit.findFirst({
-      where: { workDayId: visit.workDayId, status: 'PENDENTE', origin: { notIn: [...OUTSIDE_ORDER] }, routeOrderWaived: false },
+      where: { workDayId: visit.workDayId, status: 'PENDENTE', origin: { notIn: [...OUTSIDE_ORDER] }, routeOrderWaived: false, routeOrderOff: false },
       orderBy: { position: 'asc' },
       include: { client: true },
     })
@@ -714,11 +745,13 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
   const distance = distanceMeters(loc.latitude, loc.longitude, point.latitude, point.longitude)
   const outside = distance > radius
   const waived = geofenceWaivedFor(visit)
-  // Cliente dispensado da cerca (cadastro do cliente): abre de qualquer lugar, e a visita fica marcada no relatório
-  const withoutGeofence = outside && !waived && visit.client.geofenceExempt
+  const exempt = geofenceExemptFor(visit)
+  // Cliente dispensado da cerca (cadastro do cliente) ou cerca desligada no roteiro: abre de qualquer lugar, e a visita
+  // fica marcada no relatório
+  const withoutGeofence = outside && !waived && exempt
   // Fora da cerca sem liberação: o atendimento abre, o pedido de liberação vai sozinho ao supervisor e o check-out
   // fica travado até ele liberar
-  const outsideGeofence = outside && !waived && !visit.client.geofenceExempt
+  const outsideGeofence = outside && !waived && !exempt
 
   if (strict() && settings.requireFacadePhotoOnCheckin && !visit.photosWaived && !facade) {
     throw ruleViolation(`Tire a foto da fachada da loja para ${mode === 'checkin' ? 'abrir' : 'reabrir'} o atendimento.`, 'FOTO_FACHADA')
@@ -853,7 +886,7 @@ export async function checkout(promotorId: string, visitId: string, loc: Locatio
   const radius = settings.geofenceRadiusMeters
   const point = clientPoint(visit.client)
   const distance = loc ? distanceMeters(loc.latitude, loc.longitude, point.latitude, point.longitude) : null
-  const geofenceOpen = geofenceWaivedFor(visit) || visit.client.geofenceExempt
+  const geofenceOpen = geofenceWaivedFor(visit) || geofenceExemptFor(visit)
   // Entrou fora da cerca: o check-out só sai com a cerca liberada pelo supervisor, mesmo que agora esteja na loja
   if (strict() && visit.checkinOutsideGeofence && !geofenceOpen) {
     const pending = await prisma.permissionRequest.count({ where: { visitId: visit.id, type: 'CHECKIN_FORA_CERCA', status: 'PENDENTE' } })
@@ -960,10 +993,10 @@ export async function justify(promotorId: string, visitId: string, input: { reas
       const point = clientPoint(c)
       return distanceMeters(here.latitude, here.longitude, point.latitude, point.longitude)
     }
-    // Cliente dispensado da cerca conta como "na cerca" de qualquer lugar
-    const inside = (c: { name: string; latitude: number | null; longitude: number | null; geofenceExempt: boolean }) =>
-      c.geofenceExempt || distanceTo(c) <= settings.geofenceRadiusMeters
-    let allowed = geofenceWaivedFor(visit) || inside(visit.client)
+    // Cliente sem cerca (dispensado no cadastro ou com a cerca desligada no roteiro) conta como "na cerca" de qualquer lugar
+    const inside = (v: { geofenceOff: boolean; client: { name: string; latitude: number | null; longitude: number | null; geofenceExempt: boolean } }) =>
+      geofenceExemptFor({ ...v, workDay: visit.workDay }) || distanceTo(v.client) <= settings.geofenceRadiusMeters
+    let allowed = geofenceWaivedFor(visit) || inside(visit)
     if (!allowed) {
       const others = await prisma.visit.findMany({
         where: { workDayId: visit.workDayId, status: 'PENDENTE', id: { not: visit.id } },
@@ -971,7 +1004,7 @@ export async function justify(promotorId: string, visitId: string, input: { reas
         orderBy: { position: 'asc' },
       })
       const next = others.find((o) => o.position > visit.position) ?? others[0]
-      allowed = !!next && inside(next.client)
+      allowed = !!next && inside(next)
     }
     if (!allowed) {
       const distance = distanceTo(visit.client)

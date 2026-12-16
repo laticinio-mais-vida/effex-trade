@@ -11,6 +11,7 @@ import { clientMatcher, clientSearch, erpActive, erpFieldChanges, located, panel
 import { clientSales, salesPeriod } from '../../services/erp-sales'
 import { listPermissionTypes } from '../../services/permissions'
 import { frequencyColumns, serializeFrequency, zFrequency } from '../../services/route-frequency'
+import { dayRulesOf, routeRulesContext, saveDayRules, zDayRules, type DayRules } from '../../services/route-rules'
 import { listRouteSkips, skipRouteDate, undoRouteSkip } from '../../services/route-skips'
 import { distanceMatrix } from '../../services/routing'
 import { listScheduled, SCHEDULE_DAYS_AHEAD } from '../../services/scheduled-visits'
@@ -572,20 +573,32 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
     const { id } = parse(zIdParam, req.params)
     const promotor = await prisma.user.findFirst({ where: { id, ...promotorScope(req.user) }, select: { id: true, name: true } })
     if (!promotor) throw notFound('Promotor')
-    const [items, areas, skips, scheduled] = await Promise.all([
+    const [items, areas, skips, scheduled, dayRules, rulesContext] = await Promise.all([
       prisma.routeItem.findMany({ where: { promotorId: id }, include: { client: true }, orderBy: [{ weekday: 'asc' }, { position: 'asc' }] }),
       loadAreas(id),
       listRouteSkips(id),
       listScheduled(req.user, id),
+      dayRulesOf(prisma, id),
+      routeRulesContext(id),
     ])
     return {
       promotor: { ...promotor, areas },
       weekdays: Array.from({ length: 7 }, (_, weekday) => ({
         weekday,
-        clients: items
-          .filter((i) => i.weekday === weekday)
-          .map((i) => ({ ...serializeClient(i.client), frequency: serializeFrequency(i), modules: i.modules, outsideArea: !inAreas(i.client, areas) })),
+        /** Botões do dia: cerca eletrônica, ordem do roteiro e tempo mínimo de almoço (ligado = a regra vale) */
+        rules: dayRules[weekday]!,
+        clients: items.filter((i) => i.weekday === weekday).map((i) => ({
+          ...serializeClient(i.client),
+          frequency: serializeFrequency(i),
+          modules: i.modules,
+          /** Botões do cliente neste dia: cerca eletrônica e ordem do roteiro */
+          geofence: i.geofence,
+          routeOrder: i.routeOrder,
+          outsideArea: !inAreas(i.client, areas),
+        })),
       })),
+      /** O que as Regras do promotor dizem sobre os botões (raio da cerca, dias com ordem, tempo mínimo de almoço) */
+      rulesContext,
       /** Datas de hoje em diante em que o cliente foi tirado do roteiro só naquele dia */
       skips,
       /**
@@ -600,17 +613,21 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
   type RouteDayInput = {
     weekday: number
     clientIds?: string[]
-    items?: { clientId: string; frequency?: z.infer<typeof zFrequency>; modules?: VisitModule[] }[]
+    items?: { clientId: string; frequency?: z.infer<typeof zFrequency>; modules?: VisitModule[]; geofence?: boolean; routeOrder?: boolean }[]
+    rules?: DayRules
   }
 
   /**
    * Substitui o roteiro dos dias informados e leva a alteração ao dia de hoje do promotor (só nos clientes ainda
-   * pendentes), numa transação só. Sem frequência (ou só clientIds), o cliente entra como semanal.
+   * pendentes), numa transação só. Sem frequência (ou só clientIds), o cliente entra como semanal. Sem os botões do
+   * cliente (cerca e ordem), ficam os que ele já tinha naquele dia (cliente novo no dia: ligados); sem os do dia, ficam os
+   * gravados.
    */
   const replaceRouteDays = async (promotorId: string, input: RouteDayInput[]) => {
     const days = input.map((d) => ({
       weekday: d.weekday,
-      items: d.items ?? (d.clientIds ?? []).map((clientId) => ({ clientId, frequency: undefined, modules: undefined })),
+      rules: d.rules,
+      items: d.items ?? (d.clientIds ?? []).map((clientId) => ({ clientId, frequency: undefined, modules: undefined, geofence: undefined, routeOrder: undefined })),
     }))
     if (days.some((d) => new Set(d.items.map((i) => i.clientId)).size !== d.items.length)) throw badRequest('Cliente repetido no roteiro do mesmo dia.')
     const ids = new Set(days.flatMap((d) => d.items.map((i) => i.clientId)))
@@ -624,24 +641,36 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
     if (unlocated.length) throw badRequest(`Sem localização cadastrada: ${names(unlocated)}. Preencha a latitude e a longitude em Clientes.`, 'CLIENTE_SEM_LOCALIZACAO')
     const outside = clients.filter((c) => !inAreas(c, areas))
     if (outside.length) throw badRequest(`Fora das cidades do promotor: ${names(outside)}. Tire do roteiro ou inclua a cidade no cadastro do promotor.`, 'CLIENTE_FORA_DA_AREA')
-    const rows = days.map(({ weekday, items }) => ({
+    const rows = days.map(({ weekday, items, rules }) => ({
       weekday,
-      data: items.map(({ clientId, frequency, modules }, i) => ({
+      rules,
+      data: items.map(({ clientId, frequency, modules, geofence, routeOrder }, i) => ({
         promotorId,
         clientId,
         weekday,
         position: i + 1,
         ...frequencyColumns(weekday, frequency, clients.find((c) => c.id === clientId)!.name),
         modules: modules ?? DEFAULT_MODULES,
+        geofence,
+        routeOrder,
       })),
     }))
     return prisma.$transaction(
       async (tx) => {
         await lockPromotorDay(tx, promotorId)
         const before = await planRouteDay(tx, promotorId, todayIn())
-        for (const { weekday, data } of rows) {
+        // Botões dos clientes que já estavam no dia, para quem veio sem eles
+        const previous = await tx.routeItem.findMany({
+          where: { promotorId, weekday: { in: rows.map((r) => r.weekday) } },
+          select: { clientId: true, weekday: true, geofence: true, routeOrder: true },
+        })
+        for (const { weekday, data, rules } of rows) {
+          const kept = (clientId: string) => previous.find((p) => p.weekday === weekday && p.clientId === clientId)
           await tx.routeItem.deleteMany({ where: { promotorId, weekday } })
-          await tx.routeItem.createMany({ data })
+          await tx.routeItem.createMany({
+            data: data.map((d) => ({ ...d, geofence: d.geofence ?? kept(d.clientId)?.geofence ?? true, routeOrder: d.routeOrder ?? kept(d.clientId)?.routeOrder ?? true })),
+          })
+          if (rules) await saveDayRules(tx, promotorId, weekday, rules)
         }
         // Quem saiu do roteiro inteiro perde as datas puladas: se voltar depois, não some de um dia sem ninguém ver
         const remaining = await tx.routeItem.findMany({ where: { promotorId }, select: { clientId: true }, distinct: ['clientId'] })
@@ -653,7 +682,12 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
   }
   const zRouteDay = {
     clientIds: z.array(zId).max(100).optional(),
-    items: z.array(z.object({ clientId: zId, frequency: zFrequency.optional(), modules: zModules.optional() })).max(100).optional(),
+    items: z
+      .array(z.object({ clientId: zId, frequency: zFrequency.optional(), modules: zModules.optional(), geofence: z.boolean().optional(), routeOrder: z.boolean().optional() }))
+      .max(100)
+      .optional(),
+    /** Botões do dia (cerca, ordem, tempo mínimo de almoço); sem eles, ficam os gravados */
+    rules: zDayRules.optional(),
   }
 
   app.put('/routes/:id', async (req) => {

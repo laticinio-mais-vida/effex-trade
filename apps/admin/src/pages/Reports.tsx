@@ -425,7 +425,7 @@ function Visits({ rows }: { rows: ReportRow[] }) {
                 {r.checkinWithoutGeofence && (
                   <>
                     {' '}
-                    <span className="chip warn" title="Check-in fora do raio aceito porque o cliente está dispensado da cerca eletrônica">
+                    <span className="chip warn" title="Check-in fora do raio aceito: cliente dispensado da cerca eletrônica (cadastro) ou com a cerca desligada no roteiro (Roteiros)">
                       Sem cerca
                     </span>
                   </>

@@ -297,6 +297,8 @@ export default function MeuDia() {
           ) : null}
           {canAct && dayOrderRequest ? <Banner tone="info" text={`Aguardando supervisor: ${permissionLabels.LIVRE_ORDEM_DIA}`} /> : null}
           {canAct && wd?.routeOrderWaived ? <Banner tone="success" text="O supervisor liberou a ordem do roteiro hoje: atenda os clientes na sequência que preferir." /> : null}
+          {canAct && !wd?.routeOrderWaived && wd?.routeOrderOff ? <Banner tone="info" text="Hoje o roteiro não tem ordem: atenda os clientes na sequência que preferir." /> : null}
+          {canAct && !wd?.geofenceWaived && wd?.geofenceOff ? <Banner tone="info" text="Hoje o roteiro não tem cerca eletrônica: check-in e check-out de qualquer lugar." /> : null}
           {canAct && inProgress?.checkinOutsideGeofence && !inProgress.geofenceWaived && !wd?.geofenceWaived && !inProgress.client.geofenceExempt ? (
             <Banner
               tone="danger"

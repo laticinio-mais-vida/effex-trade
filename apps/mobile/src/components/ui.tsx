@@ -1918,6 +1918,79 @@ export function CheckOption({
   )
 }
 
+const transicaoBolinha: Transicao = { transitionProperty: 'transform', transitionDuration: motion.duracao.rapida, transitionTimingFunction: curvasCss.saida }
+
+/**
+ * Botão liga/desliga (cerca, ordem e almoço do roteiro): pílula verde com "ON" quando ligado, cinza com "OFF" quando
+ * desligado; a bolinha desliza (com movimento reduzido, só a cor muda). `rotulo`: o nome lido pelo leitor de tela.
+ * `pequeno`: na linha de cada cliente. O toque tem 48 dp mesmo com a pílula menor.
+ */
+export function Interruptor({
+  ligado,
+  onChange,
+  rotulo,
+  desabilitado,
+  pequeno,
+}: {
+  ligado: boolean
+  onChange: (ligado: boolean) => void
+  rotulo: string
+  desabilitado?: boolean
+  pequeno?: boolean
+}) {
+  const { reduzido } = useMovimento()
+  const largura = pequeno ? 60 : 68
+  const altura = pequeno ? 28 : 32
+  const bolinha = altura - 6
+  const folga = (sizes.toque - altura) / 2
+  return (
+    <Pressavel
+      accessibilityRole="switch"
+      accessibilityLabel={rotulo}
+      accessibilityState={{ checked: ligado, disabled: !!desabilitado }}
+      disabled={desabilitado}
+      ativo={!desabilitado}
+      hitSlop={{ top: folga, bottom: folga, left: space.xs, right: space.xs }}
+      onPress={() => onChange(!ligado)}
+      style={desabilitado ? estilosInterruptor.desabilitado : null}
+    >
+      <Animated.View
+        style={[
+          estilosInterruptor.pilula,
+          { width: largura, height: altura, backgroundColor: ligado ? colors.feito : colors.desabilitadoFundo, justifyContent: ligado ? 'flex-start' : 'flex-end' },
+          transicaoCaixa,
+        ]}
+      >
+        <Text style={[type.selo, { color: ligado ? colors.branco : colors.desabilitadoTexto }]}>{ligado ? 'ON' : 'OFF'}</Text>
+        <Animated.View
+          style={[
+            estilosInterruptor.bolinha,
+            { width: bolinha, height: bolinha, transform: [{ translateX: ligado ? largura - bolinha - 3 : 3 }] },
+            !reduzido && transicaoBolinha,
+          ]}
+        />
+      </Animated.View>
+    </Pressavel>
+  )
+}
+
+const estilosInterruptor = StyleSheet.create({
+  pilula: { flexDirection: 'row', alignItems: 'center', borderRadius: 999, paddingHorizontal: space.sm },
+  bolinha: {
+    position: 'absolute',
+    top: 3,
+    left: 0,
+    borderRadius: 999,
+    backgroundColor: colors.branco,
+    shadowColor: colors.marinho,
+    shadowOpacity: 0.25,
+    shadowRadius: 2,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 2,
+  },
+  desabilitado: { opacity: 0.55 },
+})
+
 /** Lista de múltipla escolha em folha inferior: cada toque marca ou desmarca na hora; a primeira opção desmarca todas. */
 export function MultiPickerSheet<T extends string>({
   visible,

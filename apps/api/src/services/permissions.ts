@@ -46,6 +46,7 @@ async function assertRouteOrderApplies(tx: Tx, promotorId: string, date: string)
   if (!workDay) throw conflict('O roteiro deste dia ainda não foi carregado.')
   if (workDay.closedAt ?? workDay.endedAt) throw conflict('O roteiro de hoje já foi encerrado.', 'ROTEIRO_ENCERRADO')
   if (workDay.routeOrderWaived) throw conflict('A ordem do roteiro já está liberada no dia inteiro.')
+  if (workDay.routeOrderOff) throw conflict('A ordem do roteiro está desligada neste dia da semana, em Roteiros.')
   if (!routeOrderEnforced(await getSettings(promotorId), date)) throw conflict('A ordem do roteiro não é obrigatória hoje.')
 }
 
@@ -53,6 +54,13 @@ async function assertRouteOrderApplies(tx: Tx, promotorId: string, date: string)
 async function dayGeofenceWaived(tx: Tx, workDayId: string) {
   const workDay = await tx.workDay.findUnique({ where: { id: workDayId }, select: { geofenceWaived: true } })
   return !!workDay?.geofenceWaived
+}
+
+/** Cerca desligada no roteiro (no cliente ou no dia inteiro): check-in e check-out já valem de qualquer lugar. */
+async function routeGeofenceOff(tx: Tx, visit: Visit) {
+  if (visit.geofenceOff) return true
+  const workDay = await tx.workDay.findUnique({ where: { id: visit.workDayId }, select: { geofenceOff: true } })
+  return !!workDay?.geofenceOff
 }
 
 /** Mensagem do pedido criado sozinho no check-in fora da cerca. */
@@ -93,6 +101,9 @@ export const permissionTypes: PermissionType[] = [
       if (visit!.geofenceWaived) throw conflict('Este cliente já está com a cerca eletrônica liberada.')
       if (visit!.client.geofenceExempt) throw conflict('Este cliente está dispensado da cerca eletrônica: check-in e check-out já valem de qualquer lugar.')
       if (await dayGeofenceWaived(tx, visit!.workDayId)) throw conflict('A cerca eletrônica já está liberada no dia inteiro.')
+      if (await routeGeofenceOff(tx, visit!)) {
+        throw conflict('A cerca eletrônica está desligada para este cliente no roteiro (Roteiros): check-in e check-out já valem de qualquer lugar.')
+      }
       return undefined
     },
     async apply({ tx, visit }) {
@@ -173,6 +184,7 @@ export const permissionTypes: PermissionType[] = [
       if (visit!.status !== 'PENDENTE') throw conflict('A visita não está mais pendente.')
       if (visit!.origin === 'EXTRA' || visit!.origin === 'PONTUAL') throw conflict('Clientes extras e visitas pontuais já ficam fora da ordem do roteiro.')
       if (visit!.routeOrderWaived) throw conflict('Este cliente já está liberado da ordem do roteiro.')
+      if (visit!.routeOrderOff) throw conflict('A ordem está desligada para este cliente no roteiro (Roteiros): ele já pode ser atendido a qualquer momento.')
       await assertRouteOrderApplies(tx, promotorId, date)
       return undefined
     },

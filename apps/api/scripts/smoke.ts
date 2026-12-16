@@ -2486,6 +2486,162 @@ console.log('Regras do app iguais às do servidor (o mesmo dia nos dois lados)')
   await call(admin, 'POST', '/admin/settings/overrides/clear', { promotorIds: [pid] })
 }
 
+console.log('Botões de Roteiros: cerca, ordem e tempo mínimo de almoço (no dia e em cada cliente)')
+{
+  const tokenFor = (user: { id: string; role: string; name: string }) => {
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url')
+    const iat = Math.floor(Date.now() / 1000)
+    const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: user.id, role: user.role, name: user.name, iat, exp: iat + 3600 })}`
+    return `${body}.${createHmac('sha256', env.jwtSecret).update(body).digest('base64url')}`
+  }
+  const created = await call(admin, 'POST', '/admin/users', { name: 'Promotor Botões', login: 'teste.botoes', password: '123456', role: 'PROMOTOR', supervisorId, areas: [{ state: 'BA', city: 'Salvador' }] })
+  const pid: string = created.status === 200 ? created.data.id : (await call(admin, 'GET', '/admin/users?search=teste.botoes')).data[0].id
+  const token = tokenFor({ id: pid, role: 'PROMOTOR', name: 'Promotor Botões' })
+  const located = ((await call(admin, 'GET', '/admin/clients?pageSize=200&located=true&state=BA&city=Salvador')).data.items as any[]).filter((c) => !c.geofenceExempt && c.active)
+  const [ca, cb, cc, cd, cExtra] = located
+  // Tempo mínimo de almoço ligado em Regras para este promotor: o botão do dia é que desliga
+  await call(admin, 'PUT', '/admin/settings', { values: { lunchMinMinutes: 60 }, promotorIds: [pid] })
+
+  let route = (await call(admin, 'GET', `/admin/routes/${pid}`)).data
+  check(
+    'roteiro novo: botões do dia ligados e Regras do promotor junto',
+    route.weekdays.every((d: any) => d.rules.geofence && d.rules.routeOrder && d.rules.lunchMinimum) &&
+      route.rulesContext?.lunchMinMinutes === 60 &&
+      route.rulesContext.orderWeekdays.includes(weekday) &&
+      route.rulesContext.geofenceRadiusMeters > 0,
+    route.rulesContext,
+  )
+  r = await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, {
+    items: [{ clientId: ca.id, geofence: false }, { clientId: cb.id, routeOrder: false }, { clientId: cc.id }, { clientId: cd.id }],
+    rules: { geofence: true, routeOrder: true, lunchMinimum: false },
+  })
+  check('painel grava os botões do dia e dos clientes com o roteiro', r.status === 200, r.data)
+  route = (await call(admin, 'GET', `/admin/routes/${pid}`)).data
+  let wdRoute = route.weekdays.find((d: any) => d.weekday === weekday)
+  const flags = (list: any[]) => list.map((c: any) => `${c.geofence ? 'C' : 'c'}${c.routeOrder ? 'O' : 'o'}`).join()
+  check(
+    'botões gravados',
+    wdRoute.rules.lunchMinimum === false && wdRoute.rules.geofence && wdRoute.rules.routeOrder && flags(wdRoute.clients) === 'cO,Co,CO,CO',
+    { rules: wdRoute.rules, clients: flags(wdRoute.clients) },
+  )
+  // Quem salva sem os botões (só a lista de clientes) não apaga os que já estavam
+  await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: [ca.id, cb.id, cc.id, cd.id] })
+  wdRoute = (await call(admin, 'GET', `/admin/routes/${pid}`)).data.weekdays.find((d: any) => d.weekday === weekday)
+  check('salvar sem os botões mantém os gravados', wdRoute.rules.lunchMinimum === false && flags(wdRoute.clients) === 'cO,Co,CO,CO', { rules: wdRoute.rules, clients: flags(wdRoute.clients) })
+
+  const bDay = async () => (await call(token, 'GET', '/promotor/day')).data
+  let d = await bDay()
+  const [va, vb, vc, vd] = d.visits
+  check(
+    'dia gerado com os botões: cerca e ordem do cliente, almoço do dia',
+    va.client.id === ca.id &&
+      va.geofenceOff === true &&
+      va.client.geofenceExempt === true &&
+      vb.routeOrderOff === true &&
+      vb.routeOrderWaived === true &&
+      vc.client.geofenceExempt === false &&
+      d.nextVisitId === va.id &&
+      d.rules.enforceRouteOrder === true &&
+      d.rules.lunchMinMinutes === 0 &&
+      d.workDay.lunchMinimumOff === true,
+    { next: d.nextVisitId, rules: d.rules.lunchMinMinutes, va: va.geofenceOff, vb: vb.routeOrderOff },
+  )
+  r = await call(token, 'POST', `/promotor/visits/${vc.id}/checkin`, checkinForm(near(vc.client)))
+  check('cliente com a ordem ligada segue a ordem', r.status === 409 && r.data.code === 'FORA_DA_ORDEM', r.data)
+  r = await call(token, 'POST', `/promotor/visits/${vb.id}/checkin`, checkinForm(near(vb.client)))
+  check('cliente com a ordem desligada abre fora da sequência', r.status === 200 && r.data.status === 'EM_ATENDIMENTO', r.data)
+  await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'DISPENSA_FOTOS', visitId: vb.id })
+  r = await call(token, 'POST', `/promotor/visits/${vb.id}/checkout`, near(vb.client))
+  check('teste: atendimento fora da ordem encerrado', r.status === 200, r.data)
+  r = await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'LIVRE_ORDEM_CLIENTE', visitId: vc.id })
+  check('liberar da ordem um cliente com a ordem ligada continua valendo', r.status === 200, r.data)
+  r = await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'CHECKIN_FORA_CERCA', visitId: va.id })
+  check('liberar a cerca de cliente com a cerca desligada no roteiro recusado', r.status === 409, r.data)
+
+  const farA: Loc = { latitude: ca.latitude + 0.05, longitude: ca.longitude, accuracy: 10 }
+  r = await call(token, 'POST', `/promotor/visits/${va.id}/checkin`, checkinForm(farA))
+  check(
+    'cerca desligada no cliente: check-in de longe, marcado sem cerca e sem pedido ao supervisor',
+    r.status === 200 && r.data.checkinWithoutGeofence === true && r.data.checkinOutsideGeofence === false && r.data.outsideGeofence === null,
+    r.data,
+  )
+  r = await call(token, 'POST', `/promotor/visits/${va.id}/client-location`, farA)
+  check('cerca desligada no roteiro não deixa o promotor mudar a localização do cliente', r.status === 403 && r.data.code === 'CERCA_NAO_LIBERADA', r.data)
+  await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'DISPENSA_FOTOS', visitId: va.id })
+  r = await call(token, 'POST', `/promotor/visits/${va.id}/checkout`, farA)
+  check('cerca desligada no cliente: check-out de longe', r.status === 200 && r.data.status === 'CONCLUIDA', r.data)
+
+  r = await call(token, 'POST', '/promotor/lunch/start', near(ca))
+  check('teste: almoço aberto', r.status === 200, r.data)
+  r = await call(token, 'POST', `/promotor/visits/${vc.id}/checkin`, checkinForm(near(vc.client)))
+  check('almoço desligado no dia: a volta não espera o tempo mínimo', r.status === 200 && r.data.status === 'EM_ATENDIMENTO', r.data)
+  await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'DISPENSA_FOTOS', visitId: vc.id })
+  r = await call(token, 'POST', `/promotor/visits/${vc.id}/checkout`, near(vc.client))
+  check('teste: terceiro atendimento encerrado', r.status === 200, r.data)
+
+  // App do supervisor: o roteiro fixo com os botões, e cada botão grava na hora (e vale hoje)
+  r = await call(supervisor, 'GET', `/supervisor/promotores/${pid}/route`)
+  const appDay = r.data.weekdays?.find((x: any) => x.weekday === weekday)
+  check('app do supervisor recebe o roteiro fixo com os botões', r.status === 200 && appDay?.rules.lunchMinimum === false && flags(appDay.clients) === 'cO,Co,CO,CO', r.data)
+  check('app do supervisor sabe o que as Regras dizem', r.data.rulesContext?.lunchMinMinutes === 60, r.data.rulesContext)
+  r = await call(supervisor2, 'GET', `/supervisor/promotores/${pid}/route`)
+  check('supervisor de outra equipe não vê o roteiro', r.status === 404, r.data)
+  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, {})
+  check('botão do dia sem nada recusado', r.status === 400, r.data)
+  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, { geofence: false })
+  check(
+    'supervisor desliga a cerca do dia: vale hoje',
+    r.status === 200 && r.data.rules.geofence === false && r.data.rules.lunchMinimum === false && r.data.today?.dayRules === true,
+    r.data,
+  )
+  d = await bDay()
+  check('cerca do dia desligada chega em todos os clientes do dia', d.workDay.geofenceOff === true && d.visits.every((v: any) => v.client.geofenceExempt === true), d.workDay)
+  const farD: Loc = { latitude: cd.latitude + 0.05, longitude: cd.longitude, accuracy: 10 }
+  r = await call(token, 'POST', `/promotor/visits/${vd.id}/checkin`, checkinForm(farD))
+  check('cerca do dia desligada: check-in de longe sem pedido', r.status === 200 && r.data.checkinWithoutGeofence === true && r.data.checkinOutsideGeofence === false, r.data)
+  r = await call(supervisor, 'GET', `/supervisor/promotores/${pid}/day`)
+  check('dia do promotor no app do supervisor mostra a cerca desligada', r.status === 200 && r.data.workDay?.geofenceOff === true, r.data.workDay)
+
+  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/clients/${cd.id}/rules`, { routeOrder: false })
+  check('supervisor desliga a ordem de um cliente', r.status === 200 && r.data.rules.routeOrder === false && r.data.rules.geofence === true, r.data)
+  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/clients/${cExtra.id}/rules`, { geofence: false })
+  check('cliente fora do roteiro do dia recusado', r.status === 409 && r.data.code === 'FORA_DO_ROTEIRO', r.data)
+  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, { routeOrder: false })
+  d = await bDay()
+  check('ordem do dia desligada: sem próximo obrigatório', r.status === 200 && d.rules.enforceRouteOrder === false && d.nextVisitId === null && d.workDay.routeOrderOff === true, d.rules)
+  r = await call(supervisor, 'GET', `/supervisor/promotores/${pid}/day`)
+  check('app do supervisor não oferece liberar a ordem com ela desligada', r.data.routeOrderEnforced === false, r.data.routeOrderEnforced)
+  r = await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'LIVRE_ORDEM_DIA' })
+  check('liberar o dia sem ordem com a ordem desligada recusado', r.status === 409, r.data)
+
+  // Cliente extra incluído sem internet com a cerca do dia desligada: o app e o servidor abrem de longe, sem cerca
+  const catalog = (await call(token, 'GET', '/promotor/offline-catalog')).data
+  const extraId = randomUUID().replace(/-/g, '').slice(0, 24)
+  const farX = { latitude: cExtra.latitude + 0.05, longitude: cExtra.longitude, accuracy: 10, mocked: false }
+  let local: LocalState = { day: await bDay(), requests: [], late: null, catalog }
+  local = applyInApp(local, { type: 'addExtra', visitId: extraId, clientId: cExtra.id }, new Date()).state
+  let appResult: any = null
+  try {
+    local = applyInApp(local, { type: 'checkin', visitId: extraId, loc: farX, facade: { photoId: randomUUID().replace(/-/g, '').slice(0, 24), uri: 'file:///f.jpg', takenAt: new Date().toISOString() } }, new Date()).state
+    appResult = local.day.visits.find((v: any) => v.id === extraId)
+  } catch (e) {
+    appResult = e instanceof RuleError ? e.code : e
+  }
+  await call(token, 'POST', '/promotor/visits', { clientId: cExtra.id, id: extraId })
+  r = await call(token, 'POST', `/promotor/visits/${extraId}/checkin`, checkinForm(farX))
+  check(
+    'extra com a cerca do dia desligada: app e servidor abrem de longe, sem cerca',
+    appResult?.checkinWithoutGeofence === true && appResult.checkinOutsideGeofence === false && r.status === 200 && r.data.checkinWithoutGeofence === true,
+    { app: appResult?.checkinWithoutGeofence ?? appResult, servidor: r.data },
+  )
+
+  // Limpeza: dia de volta ao padrão (tudo ligado apaga a linha) e roteiro vazio
+  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, { geofence: true, routeOrder: true, lunchMinimum: true })
+  check('tudo ligado volta ao padrão', r.status === 200 && (await prisma.routeDayRule.count({ where: { promotorId: pid } })) === 0, r.data)
+  await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: [] })
+  await call(admin, 'POST', '/admin/settings/overrides/clear', { promotorIds: [pid] })
+}
+
 await prisma.$disconnect()
 console.log(failures === 0 ? '\nTudo certo.' : `\n${failures} verificação(ões) falharam.`)
 process.exit(failures === 0 ? 0 : 1)

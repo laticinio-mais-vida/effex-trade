@@ -198,6 +198,12 @@ export default function PromotorDia() {
   const orderApplies = !!day.routeOrderEnforced && !day.workDay?.routeOrderWaived && dayOpen
   const dayGeofenceWaived = !!day.workDay?.geofenceWaived
   const visitTypes = visit ? applicableTypes(visit, types, orderApplies, dayGeofenceWaived) : []
+  // Botões do dia desligados no roteiro fixo (cerca, ordem e almoço)
+  const offToday = [
+    day.workDay?.geofenceOff ? 'cerca eletrônica' : null,
+    day.workDay?.routeOrderOff ? 'ordem de atendimento' : null,
+    day.workDay?.lunchMinimumOff ? 'tempo mínimo de almoço' : null,
+  ].filter((x): x is string => !!x)
   // Atendimentos abertos fora da cerca, com o check-out esperando a liberação
   const awaitingGeofence = dayGeofenceWaived
     ? 0
@@ -443,6 +449,13 @@ export default function PromotorDia() {
       },
     })
   }
+  // Os botões do roteiro fixo (os mesmos de Roteiros no painel): valem toda semana, não só hoje
+  acoes.push({
+    titulo: 'Cerca, ordem e almoço do roteiro',
+    detalhe: 'Ligar e desligar em cada dia da semana e em cada cliente',
+    icone: 'options-outline',
+    onPress: () => router.push(`/supervisor/roteiro/${day.promotor.id}?nome=${encodeURIComponent(day.promotor.name)}`),
+  })
   if (orderApplies && pending.length >= 2) {
     acoes.push({
       titulo: 'Liberar o dia sem ordem do roteiro',
@@ -480,6 +493,7 @@ export default function PromotorDia() {
 
       <View style={estilos.corpo}>
         {day.workDay?.routeOrderWaived ? <Banner tone="success" text="Ordem do roteiro liberada no dia inteiro." /> : null}
+        {offToday.length > 0 ? <Banner tone="info" text={`Desligado hoje no roteiro fixo: ${listNames(offToday)}.`} /> : null}
         {dayGeofenceWaived ? <Banner tone="success" text="Cerca eletrônica liberada no dia inteiro." /> : null}
         {awaitingGeofence > 0 ? (
           <Banner

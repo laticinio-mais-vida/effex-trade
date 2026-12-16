@@ -139,8 +139,15 @@ export interface Visit {
   /** Localização do cliente atualizada pelo promotor neste atendimento. */
   clientLocationUpdatedAt?: string | null
   photosWaived: boolean
-  /** Liberado pelo supervisor da ordem do roteiro: pode ser atendido a qualquer momento. */
+  /**
+   * Fora da ordem do roteiro: liberado pelo supervisor ou com a ordem desligada no roteiro (routeOrderOff). Pode ser
+   * atendido a qualquer momento.
+   */
   routeOrderWaived?: boolean
+  /** Cerca eletrônica desligada no roteiro (no cliente ou no dia); já vem também em client.geofenceExempt. */
+  geofenceOff?: boolean
+  /** Ordem do roteiro desligada neste cliente no roteiro; já vem também em routeOrderWaived. */
+  routeOrderOff?: boolean
   /** Encerrado pelo sistema ao abrir o próximo atendimento (saída = última foto). */
   autoClosed?: boolean
   ruptureConfirmedAt?: string | null
@@ -228,6 +235,13 @@ export interface Day {
     routeOrderWaived?: boolean
     /** Supervisor liberou a cerca eletrônica no dia inteiro. */
     geofenceWaived?: boolean
+    /**
+     * Botões do dia desligados em Roteiros: cerca eletrônica (já vem em client.geofenceExempt de cada visita), ordem do
+     * roteiro (rules.enforceRouteOrder já vem desligado) e tempo mínimo de almoço (rules.lunchMinMinutes já vem 0).
+     */
+    geofenceOff?: boolean
+    routeOrderOff?: boolean
+    lunchMinimumOff?: boolean
   } | null
   rules: DayRules
   nextVisitId: string | null
@@ -418,8 +432,18 @@ export interface Team {
 export interface SupervisorDay {
   promotor: { id: string; name: string }
   date: string
-  workDay: { startedAt: string | null; endedAt: string | null; closedAt?: string | null; routeOrderWaived?: boolean; geofenceWaived?: boolean } | null
-  /** A ordem do roteiro é obrigatória neste dia pelas regras do promotor (sem contar liberações). */
+  workDay: {
+    startedAt: string | null
+    endedAt: string | null
+    closedAt?: string | null
+    routeOrderWaived?: boolean
+    geofenceWaived?: boolean
+    /** Botões do dia desligados em Roteiros */
+    geofenceOff?: boolean
+    routeOrderOff?: boolean
+    lunchMinimumOff?: boolean
+  } | null
+  /** A ordem do roteiro é obrigatória neste dia pelas regras do promotor e pelo botão do dia em Roteiros (sem contar liberações). */
   routeOrderEnforced?: boolean
   visits: Visit[]
   /** Visitas pontuais de hoje em diante (as de hoje também estão em visits). */
@@ -428,6 +452,38 @@ export interface SupervisorDay {
   scheduleDaysAhead?: number
   /** Roteiro fixo: em que dias da semana cada cliente está e com que frequência. */
   route?: { clientId: string; weekday: number; frequency: Frequency; modules: VisitModule[] }[]
+}
+
+/** Botões de um dia da semana do roteiro fixo (ligado = a regra vale). */
+export interface RouteDayRules {
+  geofence: boolean
+  routeOrder: boolean
+  lunchMinimum: boolean
+}
+
+/** Roteiro fixo do promotor com os botões de cada dia e de cada cliente (GET /supervisor/promotores/:id/route). */
+export interface RouteWithRules {
+  promotor: { id: string; name: string }
+  /** Hoje no servidor (AAAA-MM-DD) */
+  today: string
+  weekdays: {
+    weekday: number
+    rules: RouteDayRules
+    clients: {
+      id: string
+      name: string
+      city: string | null
+      state: string | null
+      /** Dispensado da cerca no cadastro do cliente: a cerca não vale em nenhum dia */
+      geofenceExempt: boolean
+      frequency: Frequency
+      modules: VisitModule[]
+      geofence: boolean
+      routeOrder: boolean
+    }[]
+  }[]
+  /** O que as Regras do promotor dizem: raio da cerca, dias com ordem obrigatória e tempo mínimo de almoço (0 = sem) */
+  rulesContext: { geofenceRadiusMeters: number; orderWeekdays: number[]; lunchMinMinutes: number }
 }
 
 /** Visita pontual: cliente incluído pelo supervisor num único dia do promotor, fora do roteiro fixo. */

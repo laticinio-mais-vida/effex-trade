@@ -122,6 +122,7 @@ model User {
 
   areas             UserArea[]
   routeItems        RouteItem[]
+  routeDayRules     RouteDayRule[]
   workDays          WorkDay[]
   visits            Visit[]
   pings             LocationPing[]
@@ -270,8 +271,32 @@ model RouteItem {
   startDate  DateTime?      @db.Date
   /// Estrutura do atendimento. Só ATIVIDADES: o cliente entra no dia apenas se houver atividade para fazer
   modules    VisitModule[]  @default([FOTOS, ATIVIDADES])
+  /// Cerca eletrônica neste cliente, neste dia (botão em Roteiros). Desligada: check-in e check-out de qualquer lugar,
+  /// como no cliente dispensado da cerca, mas só neste promotor e neste dia da semana
+  geofence   Boolean        @default(true)
+  /// Ordem do roteiro neste cliente, neste dia (botão em Roteiros). Desligada: atendido a qualquer momento, sem travar os
+  /// demais (como a liberação do supervisor, mas toda semana)
+  routeOrder Boolean        @default(true)
 
   @@index([promotorId, weekday])
+}
+
+/// Regras de um dia da semana do roteiro fixo do promotor (botões em Roteiros, no painel e no app do supervisor). Sem
+/// linha: tudo ligado. Valem a cada semana; o dia gerado guarda a cópia delas (WorkDay.geofenceOff e as outras)
+model RouteDayRule {
+  promotorId   String
+  promotor     User     @relation(fields: [promotorId], references: [id], onDelete: Cascade)
+  weekday      Int // 0 = domingo ... 6 = sábado
+  /// Cerca eletrônica no dia. Desligada: check-in e check-out de qualquer lugar em todos os clientes do dia
+  geofence     Boolean  @default(true)
+  /// Ordem do roteiro no dia. Desligada: os clientes podem ser atendidos em qualquer sequência. Só pesa quando a ordem é
+  /// obrigatória no dia da semana em Regras
+  routeOrder   Boolean  @default(true)
+  /// Tempo mínimo de almoço no dia. Desligado: a volta do almoço não espera. Só pesa quando há tempo mínimo em Regras
+  lunchMinimum Boolean  @default(true)
+  updatedAt    DateTime @updatedAt
+
+  @@id([promotorId, weekday])
 }
 
 /// Cliente do roteiro fixo tirado de uma única data do promotor; nas outras datas continua no roteiro.
@@ -343,6 +368,12 @@ model WorkDay {
   /// Cerca eletrônica liberada pelo supervisor no dia inteiro: check-in e check-out de qualquer lugar e o promotor pode
   /// atualizar a localização de cada cliente do dia (como a liberação de um cliente, mas em todos)
   geofenceWaived Boolean @default(false)
+  /// Regras do dia da semana desligadas no roteiro fixo (RouteDayRule), copiadas ao gerar o dia e de novo quando o roteiro
+  /// muda: cerca eletrônica (check-in e check-out de qualquer lugar, sem atualizar a localização do cliente), ordem do
+  /// roteiro e tempo mínimo de almoço
+  geofenceOff     Boolean @default(false)
+  routeOrderOff   Boolean @default(false)
+  lunchMinimumOff Boolean @default(false)
   createdAt  DateTime  @default(now())
 
   /// Quando o km percorrido (GPS) do dia foi calculado e gravado nas aberturas (vazio = ainda não calculado)
@@ -425,6 +456,11 @@ model Visit {
   photosWaived   Boolean @default(false) // liberado pelo supervisor sem fotos obrigatórias
   /// Liberado pelo supervisor da ordem do roteiro: pode ser atendido a qualquer momento e não trava os demais
   routeOrderWaived Boolean @default(false)
+  /// Cerca eletrônica e ordem desligadas neste cliente no roteiro fixo (RouteItem.geofence e routeOrder), copiadas ao
+  /// gerar o dia e de novo quando o roteiro muda (só nos pendentes e em atendimento). Separadas das liberações do
+  /// supervisor: ligar de novo no roteiro não desfaz uma liberação
+  geofenceOff   Boolean @default(false)
+  routeOrderOff Boolean @default(false)
 
   /// Encerrado pelo sistema ao abrir o próximo atendimento (saída = última foto tirada)
   autoClosed         Boolean   @default(false)

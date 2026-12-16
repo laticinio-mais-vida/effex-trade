@@ -1,18 +1,23 @@
 import { isUniqueViolation, prisma, Prisma, type VisitModule, type VisitOrigin, type VisitStatus } from '../db'
 import { toDbDate, todayIn } from '../lib/dates'
 import { fallsOn, routeRule } from './route-frequency'
+import { dayRuleFor, visitRuleColumns, workDayRuleColumns } from './route-rules'
 import { hasDueTask, loadTaskContext } from './tasks'
 import { mergeModules, onlyActivities } from './visit-structure'
 
 type Tx = Prisma.TransactionClient
 
-/** Cliente no plano do dia: a posição na lista é a ordem do roteiro. */
-export type PlannedVisit = { clientId: string; modules: VisitModule[] }
+/**
+ * Cliente no plano do dia: a posição na lista é a ordem do roteiro. geofence e routeOrder: os botões do cliente no
+ * roteiro (ligado = a regra vale).
+ */
+export type PlannedVisit = { clientId: string; modules: VisitModule[]; geofence: boolean; routeOrder: boolean }
 
 /**
  * Clientes do roteiro fixo que caem na data, na ordem de atendimento (dia da semana, frequência e estrutura de cada
  * cliente). Os do próprio dia vêm na ordem do roteiro; os "de X em X dias" cadastrados em outro dia, no fim.
- * Cliente que cai mais de uma vez no dia vira uma visita só, com as etapas somadas. Cliente tirado só desta data
+ * Cliente que cai mais de uma vez no dia vira uma visita só, com as etapas somadas e a cerca e a ordem do primeiro (o
+ * do próprio dia da semana vem antes). Cliente tirado só desta data
  * (RouteSkip) fica de fora. Cliente inativo no ERP entra como qualquer outro: a loja pode ser atendida e comprar pelo
  * CNPJ de outra loja da mesma rede.
  */
@@ -29,14 +34,22 @@ export async function planRouteDay(db: Tx | typeof prisma, promotorId: string, d
   const due = items
     .filter((item) => !skipped.has(item.clientId) && fallsOn(routeRule(item), date))
     .sort((a, b) => Number(a.weekday !== weekday) - Number(b.weekday !== weekday) || a.weekday - b.weekday || a.position - b.position)
-  const planned = new Map<string, VisitModule[]>()
-  for (const item of due) planned.set(item.clientId, mergeModules(planned.get(item.clientId) ?? [], item.modules))
-  const activityOnly = [...planned].filter(([, modules]) => onlyActivities(modules)).map(([clientId]) => clientId)
+  const planned = new Map<string, PlannedVisit>()
+  for (const item of due) {
+    const current = planned.get(item.clientId)
+    planned.set(
+      item.clientId,
+      current
+        ? { ...current, modules: mergeModules(current.modules, item.modules) }
+        : { clientId: item.clientId, modules: item.modules, geofence: item.geofence, routeOrder: item.routeOrder },
+    )
+  }
+  const activityOnly = [...planned.values()].filter((p) => onlyActivities(p.modules)).map((p) => p.clientId)
   if (activityOnly.length > 0) {
     const ctx = await loadTaskContext(promotorId, date, activityOnly)
     for (const clientId of activityOnly) if (!hasDueTask(ctx, clientId, date)) planned.delete(clientId)
   }
-  return [...planned].map(([clientId, modules]) => ({ clientId, modules }))
+  return [...planned.values()]
 }
 
 /**
@@ -65,11 +78,16 @@ export async function ensureWorkDay(promotorId: string, date: string) {
       if (generated) return generated
       const routeClients = await planRouteDay(tx, promotorId, date)
       const scheduled = await tx.scheduledVisit.findMany({ where: { promotorId, date: day }, orderBy: { createdAt: 'asc' } })
+      // Os botões de Roteiros (cerca, ordem e almoço do dia da semana; cerca e ordem de cada cliente) ficam copiados no dia
+      const rules = await dayRuleFor(tx, promotorId, day.getUTCDay())
       const workDay = await tx.workDay.create({
         data: {
           promotorId,
           date: day,
-          visits: { create: routeClients.map(({ clientId, modules }, i) => ({ promotorId, clientId, date: day, position: i + 1, modules })) },
+          ...workDayRuleColumns(rules),
+          visits: {
+            create: routeClients.map((p, i) => ({ promotorId, clientId: p.clientId, date: day, position: i + 1, modules: p.modules, ...visitRuleColumns(p) })),
+          },
         },
       })
       // Visitas pontuais entram no fim; se o cliente já caiu no roteiro do dia, a pontual fica ligada a essa visita
@@ -132,6 +150,10 @@ export type TodayRouteUpdate = {
   kept: DayClient[]
   /** A ordem dos pendentes mudou */
   reordered: boolean
+  /** Continuam no dia com a cerca ou a ordem mudada nos botões do cliente (pendentes e em atendimento) */
+  rules: DayClient[]
+  /** Os botões do dia (cerca, ordem, tempo mínimo de almoço) mudaram */
+  dayRules: boolean
 }
 
 const ROUTE_CHANGED_NOTE = 'O roteiro de hoje foi alterado pelo administrador.'
@@ -142,7 +164,9 @@ const ROUTE_CHANGED_NOTE = 'O roteiro de hoje foi alterado pelo administrador.'
  *  - quem saiu do roteiro sai do dia; quem já foi atendido, justificado ou está em atendimento fica como está;
  *  - quem entrou ganha a visita no lugar dele na ordem do roteiro;
  *  - nova estrutura de atendimento vale para os pendentes;
- *  - se a ordem do roteiro mudou, os pendentes seguem a ordem nova nos lugares que já ocupavam na lista.
+ *  - se a ordem do roteiro mudou, os pendentes seguem a ordem nova nos lugares que já ocupavam na lista;
+ *  - os botões do dia (cerca, ordem, almoço) valem na hora, e os de cada cliente valem para os pendentes e para o que
+ *    está em atendimento (a cerca desligada solta o check-out de quem entrou fora dela).
  * Extras, substituições e visitas pontuais ficam como estão (a pontual pendente vira visita do roteiro se o cliente
  * entrar nele, e volta a pontual se ele sair). `before` é o plano de hoje pelo roteiro de antes da alteração.
  */
@@ -151,8 +175,14 @@ export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: Pla
   const workDay = await tx.workDay.findUnique({ where: { promotorId_date: { promotorId, date: toDbDate(date) } } })
   // Dia ainda não gerado: quando for, já sai com o roteiro novo
   if (!workDay) return null
-  const result: TodayRouteUpdate = { date, closed: false, added: [], removed: [], changed: [], kept: [], reordered: false }
+  const result: TodayRouteUpdate = { date, closed: false, added: [], removed: [], changed: [], kept: [], reordered: false, rules: [], dayRules: false }
   if (workDay.closedAt || workDay.endedAt) return { ...result, closed: true }
+
+  const dayColumns = workDayRuleColumns(await dayRuleFor(tx, promotorId, workDay.date.getUTCDay()))
+  if (dayColumns.geofenceOff !== workDay.geofenceOff || dayColumns.routeOrderOff !== workDay.routeOrderOff || dayColumns.lunchMinimumOff !== workDay.lunchMinimumOff) {
+    await tx.workDay.update({ where: { id: workDay.id }, data: dayColumns })
+    result.dayRules = true
+  }
 
   const plan = await planRouteDay(tx, promotorId, date)
   const planOrder = new Map(plan.map((p, i) => [p.clientId, i]))
@@ -167,8 +197,16 @@ export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: Pla
     orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
   })
 
-  // Lista do dia como vai ficar; id vazio = visita nova
-  type Entry = { id: string | null; clientId: string; origin: VisitOrigin; status: VisitStatus; position: number; modules: VisitModule[] }
+  // Lista do dia como vai ficar; id vazio = visita nova (rules: a cerca e a ordem do cliente no roteiro)
+  type Entry = {
+    id: string | null
+    clientId: string
+    origin: VisitOrigin
+    status: VisitStatus
+    position: number
+    modules: VisitModule[]
+    rules?: ReturnType<typeof visitRuleColumns>
+  }
   const entry = (v: (typeof visits)[number], changes: Partial<Entry> = {}): Entry => ({
     id: v.id,
     clientId: v.clientId,
@@ -193,7 +231,10 @@ export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: Pla
     if (v.scheduledVisit) {
       // Também era visita pontual do supervisor: continua no dia como pontual, no fim da lista
       const modules = v.scheduledVisit.modules
-      const { count } = await tx.visit.updateMany({ where: { id: v.id, status: 'PENDENTE' }, data: { origin: 'PONTUAL', modules } })
+      const { count } = await tx.visit.updateMany({
+        where: { id: v.id, status: 'PENDENTE' },
+        data: { origin: 'PONTUAL', modules, geofenceOff: false, routeOrderOff: false },
+      })
       if (count > 0) {
         list = [...list.filter((e) => e.id !== v.id), entry(v, { origin: 'PONTUAL', modules })]
         pendingChanged = true
@@ -212,17 +253,23 @@ export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: Pla
     pendingChanged = true
   }
 
-  // Entraram no roteiro de hoje ou mudaram de estrutura
+  // Entraram no roteiro de hoje, mudaram de estrutura ou de cerca e ordem
   const newClients: string[] = []
   for (const p of plan) {
     const ofClient = visits.filter((v) => v.clientId === p.clientId)
+    const rules = visitRuleColumns(p)
     if (ofClient.length === 0) {
-      toPlace.push({ id: null, clientId: p.clientId, origin: 'ROTEIRO', status: 'PENDENTE', position: 0, modules: p.modules })
+      toPlace.push({ id: null, clientId: p.clientId, origin: 'ROTEIRO', status: 'PENDENTE', position: 0, modules: p.modules, rules })
       newClients.push(p.clientId)
       continue
     }
     const own = ofClient.find((v) => v.origin === 'ROTEIRO' && v.status !== 'CANCELADA')
     if (own) {
+      if (own.status !== 'PENDENTE' && own.status !== 'EM_ATENDIMENTO') continue
+      if (rules.geofenceOff !== own.geofenceOff || rules.routeOrderOff !== own.routeOrderOff) {
+        const { count } = await tx.visit.updateMany({ where: { id: own.id, status: { in: ['PENDENTE', 'EM_ATENDIMENTO'] } }, data: rules })
+        if (count > 0) result.rules.push(own.client)
+      }
       if (own.status !== 'PENDENTE') continue
       const modules = mergeModules(p.modules, own.scheduledVisit?.modules ?? [])
       if (modules.join() === own.modules.join()) continue
@@ -236,7 +283,7 @@ export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: Pla
     const pontual = ofClient.find((v) => v.origin === 'PONTUAL' && v.status === 'PENDENTE')
     if (pontual) {
       const modules = mergeModules(p.modules, pontual.modules)
-      const { count } = await tx.visit.updateMany({ where: { id: pontual.id, status: 'PENDENTE' }, data: { origin: 'ROTEIRO', modules } })
+      const { count } = await tx.visit.updateMany({ where: { id: pontual.id, status: 'PENDENTE' }, data: { origin: 'ROTEIRO', modules, ...rules } })
       if (count > 0) {
         list = list.filter((e) => e.id !== pontual.id)
         toPlace.push(entry(pontual, { origin: 'ROTEIRO', modules }))
@@ -280,7 +327,9 @@ export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: Pla
   for (const [i, e] of list.entries()) {
     const position = i + 1
     if (!e.id) {
-      await tx.visit.create({ data: { workDayId: workDay.id, promotorId, clientId: e.clientId, date: workDay.date, position, origin: 'ROTEIRO', modules: e.modules } })
+      await tx.visit.create({
+        data: { workDayId: workDay.id, promotorId, clientId: e.clientId, date: workDay.date, position, origin: 'ROTEIRO', modules: e.modules, ...e.rules },
+      })
     } else if (e.position !== position) {
       await tx.visit.update({ where: { id: e.id }, data: { position } })
     }
