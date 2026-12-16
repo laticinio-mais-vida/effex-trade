@@ -6,6 +6,7 @@ import { badRequest } from '../lib/errors'
 import type { AuthUser } from '../auth'
 import { travelLegs } from './reports'
 import { promotorScope } from './scope'
+import { cleanDocument } from './time-history'
 
 /**
  * Relatório de tempos da promotoria: compara o tempo em cada cliente e o deslocamento de cada promotor com o histórico
@@ -16,7 +17,8 @@ import { promotorScope } from './scope'
  *   com menos de 3 observações no grupo, vale a mediana geral (do promotor, no deslocamento) e a linha leva "*";
  * - sinaliza quando o valor passa de 2x a referência E fica 15 min acima dela (ou 0,5x e 15 min abaixo, só no tempo no
  *   cliente: deslocamento curto é rota bem feita e não é sinalizado);
- * - o histórico junta o importado do TradePro (TimeHistory) com as visitas do EFFEX; dia que existe no EFFEX vale o dele.
+ * - o histórico junta o importado do TradePro (TimeHistory) com as visitas do EFFEX, dia a dia e por cliente: vale quem
+ *   tem a visita, e a mesma visita nos dois conta uma vez, a do EFFEX (mergeDay).
  * O deslocamento nativo segue a regra do relatório de execução: do check-out anterior ao check-in seguinte, cortado no
  * início do almoço e sem as pausas de roteiro reaberto.
  */
@@ -204,6 +206,76 @@ function historyRows(rows: HistoryRowDb[]): DayRow[] {
   })
 }
 
+// ---------- Junção do EFFEX com o histórico ----------
+
+const hasVisit = (r: DayRow) => r.clientSeconds > 0 || r.state === 'EM_ATENDIMENTO'
+const docKey = (r: DayRow) => (r.clientKey ? cleanDocument(r.clientKey) : null)
+const docKeys = (rows: DayRow[]) => new Set(rows.flatMap((r) => docKey(r) ?? []))
+
+/** Início do almoço de cada promotor no dia (do EFFEX), para cortar o deslocamento na troca de sistema. */
+function lunches(visits: NativeVisit[]) {
+  const m = new Map<string, Date>()
+  for (const v of visits) if (v.workDay.lunchStartedAt) m.set(userKey(v.promotorId), v.workDay.lunchStartedAt)
+  return m
+}
+
+/**
+ * Junta, num dia, as visitas do EFFEX com as linhas do TradePro. Na implantação do app, uns promotores já estavam nele e
+ * outros não, e alguns usaram os dois sistemas no mesmo dia. Por cliente (CPF/CNPJ), vale quem tem a visita; com visita
+ * nos dois, vale a do EFFEX (a mesma visita conta uma vez); sem visita em nenhum, vale o status do EFFEX. As linhas sem
+ * visita do TradePro de quem trabalhou pelo app nesse dia (o roteiro que o TradePro continuou gerando) ficam de fora,
+ * menos as justificadas. Quem usou os dois sistemas no mesmo dia tem o deslocamento da troca de sistema recalculado.
+ */
+export function mergeDay(native: DayRow[], history: DayRow[], lunchByPromotor = new Map<string, Date>()): DayRow[] {
+  if (!history.length || !native.length) return [...native, ...history]
+  const nativeClients = docKeys(native)
+  const nativeVisited = docKeys(native.filter(hasVisit))
+  const historyVisited = docKeys(history.filter(hasVisit))
+  const nativePromotors = new Set(native.map((r) => r.promotorKey))
+  // Quem do TradePro estava no app nesse dia: o mesmo usuário ou, sem usuário, quem tem clientes do roteiro no app
+  const onApp = new Set<string>()
+  for (const h of history) {
+    const k = docKey(h)
+    if (nativePromotors.has(h.promotorKey) || (h.promotorKey.startsWith('n:') && k && nativeClients.has(k))) onApp.add(h.promotorKey)
+  }
+  const keep = (r: DayRow) => {
+    const k = docKey(r)
+    if (r.source === 'EFFEX') return hasVisit(r) || !k || !historyVisited.has(k)
+    if (hasVisit(r)) return !k || !nativeVisited.has(k)
+    if (k && nativeClients.has(k)) return false
+    return r.state === 'JUSTIFICADA' || !onApp.has(r.promotorKey)
+  }
+  return joinTravel([...native, ...history].filter(keep), lunchByPromotor)
+}
+
+/**
+ * Deslocamento de quem usou os dois sistemas no mesmo dia: entre duas visitas do mesmo sistema vale o dele; na troca de
+ * sistema, da saída do cliente anterior à chegada no seguinte, cortado no início do almoço (0 se começou em outro dia).
+ */
+function joinTravel(rows: DayRow[], lunchByPromotor: Map<string, Date>) {
+  const byPromotor = new Map<string, DayRow[]>()
+  for (const r of rows) if (hasVisit(r) && r.checkinAt) byPromotor.set(r.promotorKey, [...(byPromotor.get(r.promotorKey) ?? []), r])
+  const fixed = new Map<string, number>()
+  for (const [key, list] of byPromotor) {
+    if (new Set(list.map((r) => r.source)).size < 2) continue
+    list.sort((a, b) => a.checkinAt!.getTime() - b.checkinAt!.getTime())
+    const lunch = lunchByPromotor.get(key)
+    for (let i = 1; i < list.length; i++) {
+      const prev = list[i - 1]!
+      const cur = list[i]!
+      if (prev.source === cur.source) continue
+      const from = prev.checkoutAt
+      const at = cur.checkinAt!
+      if (!from || from > at || localDay(from) !== localDay(at)) {
+        fixed.set(cur.id, 0)
+        continue
+      }
+      fixed.set(cur.id, seconds(from, lunch && lunch >= from && lunch <= at ? lunch : at))
+    }
+  }
+  return fixed.size ? rows.map((r) => (fixed.has(r.id) ? { ...r, travelSeconds: fixed.get(r.id)! } : r)) : rows
+}
+
 // ---------- Referência (medianas) ----------
 
 export type Baseline = {
@@ -278,14 +350,18 @@ async function loadBaseline(date: string): Promise<Baseline> {
     where: { date: range, status: { not: 'CANCELADA' }, sessions: { some: {} } },
     include: nativeInclude,
   })
-  const nativeDates = new Set(nativeVisits.map((v) => fromDbDate(v.date)))
   const history = await prisma.timeHistory.findMany({ where: { date: range, OR: [{ clientSeconds: { gt: 0 } }, { travelSeconds: { gt: 0 } }] } })
 
+  // Dia a dia, as visitas do EFFEX juntas com as do TradePro (mergeDay): a mesma visita conta uma vez
+  const nativeByDate = new Map<string, NativeVisit[]>()
+  for (const v of nativeVisits) nativeByDate.set(fromDbDate(v.date), [...(nativeByDate.get(fromDbDate(v.date)) ?? []), v])
+  const historyByDate = new Map<string, DayRow[]>()
+  for (const h of historyRows(history)) historyByDate.set(h.date, [...(historyByDate.get(h.date) ?? []), h])
   const obs: Obs[] = []
-  const byDate = new Map<string, NativeVisit[]>()
-  for (const v of nativeVisits) byDate.set(fromDbDate(v.date), [...(byDate.get(fromDbDate(v.date)) ?? []), v])
-  for (const [d, visits] of byDate) for (const r of nativeRows(visits, d)) obs.push(r)
-  for (const h of historyRows(history)) if (!nativeDates.has(h.date)) obs.push(h)
+  for (const d of new Set([...nativeByDate.keys(), ...historyByDate.keys()])) {
+    const visits = nativeByDate.get(d) ?? []
+    obs.push(...mergeDay(nativeRows(visits, d), historyByDate.get(d) ?? [], lunches(visits)))
+  }
   return buildBaseline(obs, from, addDays(date, -1))
 }
 
@@ -405,16 +481,10 @@ export async function timeReport(date: string, scope: Scope = {}, now = new Date
     include: nativeInclude,
     orderBy: [{ promotorId: 'asc' }, { position: 'asc' }],
   })
-  let rows: DayRow[] = []
-  if (visits.length) {
-    rows = nativeRows(visits, today)
-    base.source = 'EFFEX'
-  } else {
-    const history = await prisma.timeHistory.findMany({ where: { date: toDbDate(date) }, orderBy: [{ promotorName: 'asc' }, { checkinAt: 'asc' }] })
-    rows = historyRows(history)
-    if (rows.length) base.source = 'TRADEPRO'
-  }
-  rows = rows.filter((r) => allowed(r, scope))
+  const history = await prisma.timeHistory.findMany({ where: { date: toDbDate(date) }, orderBy: [{ promotorName: 'asc' }, { checkinAt: 'asc' }] })
+  const rows = mergeDay(nativeRows(visits, today), historyRows(history), lunches(visits)).filter((r) => allowed(r, scope))
+  const sources = new Set(rows.map((r) => r.source))
+  base.source = sources.size > 1 ? 'MISTO' : ([...sources][0] ?? null)
   if (!rows.length) {
     warnings.push(base.isToday ? 'Nenhum roteiro lançado hoje ainda.' : 'Nenhum roteiro encontrado nesta data.')
     return base
@@ -429,7 +499,8 @@ export async function timeReport(date: string, scope: Scope = {}, now = new Date
   for (const r of rows) byPromotor.set(r.promotorKey, [...(byPromotor.get(r.promotorKey) ?? []), r])
 
   for (const [key, list] of byPromotor) {
-    const first = list[0]!
+    // Nome e usuário do EFFEX quando o promotor tem linhas dos dois sistemas
+    const first = list.find((r) => r.source === 'EFFEX') ?? list[0]!
     const done = list.filter((r) => r.state === 'FEITA')
     // Check-in em outro dia: roteiro que ficou aberto, fora dos tempos somados
     const inDay = done.filter((r) => r.checkinAt && localDay(r.checkinAt) === date)
@@ -478,7 +549,7 @@ export async function timeReport(date: string, scope: Scope = {}, now = new Date
       day.occurrences.sort((a, b) => (a.kind === b.kind ? b.diffSeconds - a.diffSeconds : a.kind === 'DESLOCAMENTO' ? -1 : 1))
     }
 
-    if (hasBaseline && base.isToday && base.source === 'EFFEX') {
+    if (hasBaseline && base.isToday && base.source !== 'TRADEPRO') {
       for (const r of list) {
         if (r.state !== 'EM_ATENDIMENTO' || !r.openSince) continue
         const elapsed = r.clientSeconds + seconds(r.openSince, now)
@@ -497,7 +568,7 @@ export async function timeReport(date: string, scope: Scope = {}, now = new Date
     }
     base.promotores.push(day)
   }
-  if (base.source === 'EFFEX') {
+  if (base.source !== 'TRADEPRO') {
     const flags = await prisma.timeFlag.findMany({ where: { date: toDbDate(date) } })
     const byKey = new Map(flags.map((f) => [`${f.visitId}|${f.kind}`, f]))
     for (const day of base.promotores) {
