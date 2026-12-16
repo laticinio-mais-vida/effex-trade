@@ -281,66 +281,87 @@ As fotos crescem com o uso (algumas centenas de KB cada). Acompanhe o disco com 
 
 O relatório de tempos compara cada visita com a mediana dos 3 meses anteriores. Até o EFFEX juntar o próprio histórico,
 essa base vem do "Relatório de Roteiros" do TradePro. Sem ele, a aba Tempos não sinaliza nada nas primeiras semanas.
-Importe ao menos os 3 últimos meses fechados, um arquivo por mês. Reimportar o mesmo período troca as linhas daquele
-período (não duplica e não mexe nos outros meses); as contas "(TESTE)" ficam de fora.
+O arquivo pode ter vários meses e precisa ter todos os estados juntos (BA e ES); as contas "(TESTE)" ficam de fora.
 
-**Antes, no cadastro (para a comparação ser por cliente):**
+Reimportar troca, **no período do arquivo, só as linhas dos colaboradores que estão no arquivo**: o mesmo arquivo duas
+vezes não duplica, e quem não veio no arquivo (ex.: quem saiu e o TradePro não exporta mais) fica como está. Os meses
+fora do período do arquivo também não mudam.
 
-- **Supervisores:** o nome do usuário supervisor no EFFEX precisa começar com o nome que vem na coluna de supervisor do
-  TradePro ("EDIR" casa com "Edir" e com "Edir Santos"). Sem isso, o supervisor não vê o histórico da equipe no app.
-  O administrador vê tudo.
-- **Promotores:** o nome do usuário promotor deve ser o mesmo do TradePro ou começar com ele, sem diferença de
-  maiúsculas e acentos ("IVAN" casa com "Ivan Souza", desde que só um usuário comece assim). A ligação é feita na
-  hora da importação: promotor cadastrado depois só entra reimportando os arquivos.
+**Os promotores são ligados pela tabela de vínculos conferida**, não pelo nome: uma linha por código do colaborador no
+TradePro (coluna "Cod."), com o login do promotor no EFFEX ou "sem usuário" (quem saiu ou não tem usuário: as linhas
+entram sem promotor e contam só para as medianas dos clientes). A simulação gera a tabela com a sugestão (pelo nome e
+pelo histórico já gravado); a importação para valer só roda com ela, e para se algum código do arquivo não estiver na
+tabela, se um login não existir ou não for de promotor, ou se o mesmo login estiver em dois códigos.
+
+**Antes, no cadastro:**
+
+- **Supervisores:** o supervisor vê o histórico dos promotores da equipe dele ligados pela tabela. As linhas sem usuário
+  aparecem para o supervisor cujo nome começa com o que vem na coluna de supervisor do TradePro ("JOAO" casa com "João"
+  e com "João Silva"); se nenhum casar, só o administrador vê.
 - **Clientes:** o histórico liga o cliente pelo **CPF/CNPJ**. Cliente do EFFEX sem CPF/CNPJ é comparado só com a média
   geral (o "*" no relatório). Preencha pelo painel (Clientes > Baixar planilha > coluna `cpf_cnpj` > Importar planilha)
   ou pela sincronização do ERP.
 
-**1. No computador:** exporte do TradePro o Relatório de Roteiros de cada mês. O arquivo vem em `.xls` antigo, que o
-importador não lê: abra no Excel e use **Salvar como > Pasta de Trabalho do Excel (.xlsx)**. Dê nomes simples,
-sem espaços (ex.: `roteiro-2026-09.xlsx`).
+**1. No computador:** exporte do TradePro o Relatório de Roteiros do período. O arquivo vem em `.xls` antigo, que o
+importador não lê: abra no Excel e use **Salvar como > Pasta de Trabalho do Excel (.xlsx)**. Dê um nome simples, sem
+espaços (ex.: `roteiro-2026-09-a-12.xlsx`).
 
-**2. Envie ao servidor** (PowerShell, na pasta onde estão os arquivos):
+**2. Envie ao servidor** (PowerShell, na pasta do arquivo):
 
 ```powershell
-scp roteiro-2026-09.xlsx roteiro-2026-10.xlsx roteiro-2026-11.xlsx bi-vps:/tmp/
+scp roteiro-2026-09-a-12.xlsx bi-vps:/tmp/
 ```
 
-**3. No servidor** (`ssh bi-vps`), faça uma cópia de segurança do banco e passe os arquivos para dentro do container
+**3. No servidor** (`ssh bi-vps`), faça uma cópia de segurança do banco e passe o arquivo para dentro do container
 da API:
 
 ```bash
 bash /opt/effex-trade/deploy/backup_banco.sh
-for f in /tmp/roteiro-*.xlsx; do docker cp "$f" effex_api:/tmp/; done
+docker cp /tmp/roteiro-2026-09-a-12.xlsx effex_api:/tmp/
 ```
 
-**4. Simule** cada arquivo (só lê e mostra o resumo, não grava nada):
+**4. Simule e gere a tabela de vínculos** (só lê, não grava nada no banco):
 
 ```bash
-docker exec -w /app effex_api npm run importar-historico -- /tmp/roteiro-2026-09.xlsx --simular
+docker exec -w /app effex_api npm run importar-historico -- /tmp/roteiro-2026-09-a-12.xlsx --simular --gerar-vinculos /tmp/vinculos.csv
+docker cp effex_api:/tmp/vinculos.csv /tmp/
 ```
 
-Confira no resumo o período (de/até), o total de linhas, os promotores (os que dizem "sem usuário correspondente no
-EFFEX" não casaram com nenhum usuário) e quantos CPF/CNPJ casam com o cadastro. Para a lista dos CPF/CNPJ sem cliente,
-acrescente `--naovinculados /tmp/sem-cliente.csv` e depois copie o arquivo para fora com
-`docker cp effex_api:/tmp/sem-cliente.csv /tmp/`.
+Confira no resumo o período, o total de linhas e a **comparação** por colaborador (linhas no banco hoje -> linhas no
+arquivo): "NÃO está no arquivo" fica como está; "o arquivo tem MENOS linhas que o banco" pede atenção antes de importar.
+Para a lista dos CPF/CNPJ sem cliente, acrescente `--naovinculados /tmp/sem-cliente.csv`.
 
-**5. Importe**, o mesmo comando sem `--simular`, um arquivo de cada vez:
+**5. Confira a tabela** no computador (`scp bi-vps:/tmp/vinculos.csv .`, abra no Excel): na coluna "Login no EFFEX",
+confirme a sugestão, troque pelo login certo ou escreva "sem usuário". Salve (.csv ou .xlsx; a primeira aba precisa ter
+as colunas "Código TradePro" e "Login no EFFEX"), envie de volta e simule com ela:
 
 ```bash
-docker exec -w /app effex_api npm run importar-historico -- /tmp/roteiro-2026-09.xlsx
-docker exec -w /app effex_api npm run importar-historico -- /tmp/roteiro-2026-10.xlsx
-docker exec -w /app effex_api npm run importar-historico -- /tmp/roteiro-2026-11.xlsx
+docker cp /tmp/vinculos-conferido.xlsx effex_api:/tmp/
+docker exec -w /app effex_api npm run importar-historico -- /tmp/roteiro-2026-09-a-12.xlsx --simular --vinculos /tmp/vinculos-conferido.xlsx
 ```
 
-**6. Apague as cópias** (o histórico tem nomes de clientes e promotores):
+**6. Importe**, o mesmo comando sem `--simular`:
 
 ```bash
-docker exec effex_api sh -c 'rm -f /tmp/roteiro-*.xlsx /tmp/sem-cliente.csv'
-rm -f /tmp/roteiro-*.xlsx /tmp/sem-cliente.csv
+docker exec -w /app effex_api npm run importar-historico -- /tmp/roteiro-2026-09-a-12.xlsx --vinculos /tmp/vinculos-conferido.xlsx
 ```
 
-**7. Confira** no painel, em **Tempos de roteiro**, um dia do último mês importado: a fonte aparece como TradePro e o
+**Quem saiu e o TradePro não exporta mais:** o TradePro tira do Relatório de Roteiros o colaborador desativado, e os
+últimos dias dele ficam só nos exports antigos (procure em Downloads o `relatorio_roteiro*.xls` mais recente que ainda
+o tem). Para não perder esses dias, salve um arquivo só com as linhas dele (o título, o cabeçalho e as linhas do
+colaborador, os valores como estão no export), monte uma tabela de vínculos só com o código dele ("sem usuário") e repita
+os passos 5 e 6 com os dois. A troca vale só para ele e só no período do arquivo: na simulação, ele deve ser o único
+trocado, e todos os outros aparecem como "NÃO está no arquivo".
+
+**7. Apague as cópias** (o histórico e a tabela têm nomes de clientes e promotores). Guarde a tabela conferida só no
+computador, fora do projeto: ela serve para uma próxima importação.
+
+```bash
+docker exec effex_api sh -c 'rm -f /tmp/roteiro-*.xlsx /tmp/vinculos*.csv /tmp/vinculos*.xlsx /tmp/sem-cliente.csv'
+rm -f /tmp/roteiro-*.xlsx /tmp/vinculos*.csv /tmp/vinculos*.xlsx /tmp/sem-cliente.csv
+```
+
+**8. Confira** no painel, em **Tempos de roteiro**, um dia do período importado: a fonte aparece como TradePro e o
 topo mostra a referência com o número de visitas.
 
 Não precisa reiniciar a API: a referência é recalculada sozinha em até 10 minutos.

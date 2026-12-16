@@ -21,6 +21,10 @@ export type HistoryRow = {
   line: number
   date: string
   promotorName: string
+  /** Código do colaborador no TradePro (coluna "Cod."): a chave da tabela de vínculos com os usuários do EFFEX */
+  promotorCode: string | null
+  /** Estado do cliente (coluna "Estado"): só para a tabela de vínculos, não é gravado */
+  state: string | null
   supervisorName: string | null
   clientKey: string
   clientName: string
@@ -36,6 +40,8 @@ export type HistoryRow = {
 
 const HEADERS = {
   promotor: ['colaborador', 'promotor'],
+  code: ['cod.', 'cod', 'codigo', 'cod. colaborador', 'codigo colaborador'],
+  state: ['estado', 'uf'],
   supervisor: ['supervisor'],
   document: ['cpf/cnpj', 'cpf cnpj', 'cnpj', 'cpf', 'documento'],
   client: ['fantasia', 'nome fantasia', 'cliente'],
@@ -81,6 +87,12 @@ export function cleanDocument(value: Cell) {
   if (digits.length === 13) return digits.padStart(14, '0')
   if (digits.length === 10) return digits.padStart(11, '0')
   return digits.length === 11 || digits.length === 14 ? digits : null
+}
+
+/** Código do colaborador como texto: o Excel pode trazer 4, "4" ou 4.0, que são o mesmo código. */
+export function cleanCode(value: Cell) {
+  const s = text(value).replace(/\.0+$/, '')
+  return s || null
 }
 
 /** Hora de parede (sem fuso) de uma célula: dia e fração do dia em milissegundos desde a meia-noite UTC "de mentira". */
@@ -154,6 +166,8 @@ export function parseHistoryTable(table: Cell[][]): ParsedHistory {
       line,
       date,
       promotorName: promotorKey(rawPromotor),
+      promotorCode: cleanCode(get('code')),
+      state: text(get('state')).toUpperCase() || null,
       supervisorName: text(get('supervisor')) || null,
       clientKey,
       clientName: text(get('client')).replace(/\s*\(CLIENTE\s*[^)]*\)/gi, '').replace(/\s*\(R \d+\)/gi, ''),
@@ -170,20 +184,32 @@ export function parseHistoryTable(table: Cell[][]): ParsedHistory {
   return result
 }
 
-/** Usuário do EFFEX para o nome do promotor da planilha: nome igual, ou um que começa com o outro (só se for um único). */
+type MatchedUser = { id: string; how: string }
+
+/**
+ * Usuário do EFFEX para o nome do promotor da planilha: nome igual, ou um que começa com o outro (só se for um único).
+ * Serve de sugestão para a tabela de vínculos; a importação para valer usa a tabela conferida (`links`).
+ */
 function promotorMatcher(users: { id: string; name: string }[]) {
   const keyed = users.map((u) => ({ id: u.id, key: nameKey(u.name) }))
-  return (name: string) => {
+  return (name: string): MatchedUser | { id: null; how: string } => {
     const key = nameKey(name)
     const exact = keyed.filter((u) => u.key === key)
-    if (exact.length === 1) return exact[0]!.id
-    if (exact.length > 1) return null
+    if (exact.length === 1) return { id: exact[0]!.id, how: 'nome exato' }
+    if (exact.length > 1) return { id: null, how: 'ambíguo: mais de um usuário com esse nome' }
     const partial = keyed.filter((u) => u.key.startsWith(`${key} `) || key.startsWith(`${u.key} `))
-    return partial.length === 1 ? partial[0]!.id : null
+    if (partial.length === 1) return { id: partial[0]!.id, how: 'nome parecido (um começa com o outro)' }
+    return { id: null, how: partial.length ? 'ambíguo: mais de um usuário parecido' : 'nenhum usuário com esse nome' }
   }
 }
 
 const BATCH = 2000
+
+/**
+ * Tabela de vínculos conferida: código do colaborador no TradePro -> id do usuário do EFFEX, ou null ("sem usuário": as
+ * linhas entram sem promotor e contam só para as medianas dos clientes).
+ */
+export type HistoryLinks = Map<string, string | null>
 
 export type ImportReport = {
   rows: number
@@ -193,29 +219,72 @@ export type ImportReport = {
   replaced: number
   visited: number
   withoutVisit: number
-  promotors: { name: string; rows: number; userId: string | null }[]
+  promotors: { name: string; codes: string[]; rows: number; userId: string | null }[]
   clients: { total: number; linked: number; unlinked: { key: string; name: string; city: string | null; rows: number }[] }
   /** Permanência ou deslocamento acima de 12 h: check-out esquecido na origem (a mediana ignora, mas vale conhecer) */
   forgottenCheckouts: number
+  /**
+   * Linhas de cada colaborador no período do arquivo: as que já estão no banco e as do arquivo. Só os colaboradores que
+   * estão no arquivo são trocados; os outros (ex.: quem saiu e o TradePro não exporta mais) ficam como estão.
+   */
+  comparison: { name: string; before: number; inFile: number }[]
+  /** Como os promotores foram ligados: pela tabela de vínculos conferida ou pela regra de nomes (só na simulação) */
+  linkedBy: 'vinculos' | 'nome'
   dryRun: boolean
 }
 
+/** Os colaboradores (pelo código do TradePro) que estão nas linhas, com os nomes e estados de cada um. */
+function byCode(rows: HistoryRow[]) {
+  const map = new Map<string, { names: Set<string>; states: Map<string, number>; rows: number; from: string; to: string }>()
+  for (const r of rows) {
+    const code = r.promotorCode ?? ''
+    let c = map.get(code)
+    if (!c) map.set(code, (c = { names: new Set(), states: new Map(), rows: 0, from: r.date, to: r.date }))
+    c.names.add(r.promotorName)
+    if (r.state) c.states.set(r.state, (c.states.get(r.state) ?? 0) + 1)
+    c.rows++
+    if (r.date < c.from) c.from = r.date
+    if (r.date > c.to) c.to = r.date
+  }
+  return map
+}
+
 /**
- * Grava o histórico no banco. Reimportar troca as linhas da mesma origem no período do arquivo (de ponta a ponta), então
- * rodar o mesmo arquivo duas vezes não duplica. Com `dryRun`, só confere e conta.
+ * Grava o histórico no banco. Reimportar troca, no período do arquivo (de ponta a ponta), só as linhas dos colaboradores
+ * que estão no arquivo: rodar o mesmo arquivo duas vezes não duplica, e quem não veio no arquivo não perde nada. Com
+ * `links` (a tabela de vínculos conferida), cada código do TradePro vai para o usuário indicado, e um código que não está
+ * na tabela interrompe a importação. Sem `links`, o promotor é achado pelo nome (só para simular). Com `dryRun`, só
+ * confere e conta.
  */
-export async function importTimeHistory(rows: HistoryRow[], options: { source?: string; dryRun?: boolean } = {}): Promise<ImportReport> {
+export async function importTimeHistory(
+  rows: HistoryRow[],
+  options: { source?: string; dryRun?: boolean; links?: HistoryLinks } = {},
+): Promise<ImportReport> {
   const source = options.source ?? HISTORY_SOURCE
   const dates = rows.map((r) => r.date).sort()
   const from = dates[0] ?? null
   const to = dates.at(-1) ?? null
+  const period = from && to ? { gte: toDbDate(from), lte: toDbDate(to) } : null
 
-  const [users, clients] = await Promise.all([
+  const [users, clients, current] = await Promise.all([
     prisma.user.findMany({ where: { role: 'PROMOTOR' }, select: { id: true, name: true } }),
     prisma.client.findMany({ where: { document: { not: null } }, select: { id: true, document: true } }),
+    period ? prisma.timeHistory.groupBy({ by: ['promotorName'], where: { source, date: period }, _count: { _all: true } }) : Promise.resolve([]),
   ])
-  const matchUser = promotorMatcher(users)
-  const userByName = new Map([...new Set(rows.map((r) => r.promotorName))].map((n) => [n, matchUser(n)]))
+
+  let promotorIdOf: (r: HistoryRow) => string | null
+  const links = options.links
+  if (links) {
+    const missing = [...byCode(rows)].filter(([code]) => !code || !links.has(code)).map(([code, c]) => `${code || 'sem código'} (${[...c.names].join(' / ')})`)
+    if (missing.length) {
+      throw new Error(`Colaborador(es) do arquivo sem linha na tabela de vínculos: ${missing.join(', ')}. Acrescente na tabela (login ou "sem usuário") e rode de novo.`)
+    }
+    promotorIdOf = (r) => links.get(r.promotorCode!) ?? null
+  } else {
+    const matchUser = promotorMatcher(users)
+    const byName = new Map([...new Set(rows.map((r) => r.promotorName))].map((n) => [n, matchUser(n).id]))
+    promotorIdOf = (r) => byName.get(r.promotorName) ?? null
+  }
   // Dois cadastros com o mesmo CPF/CNPJ: ninguém é escolhido (ambíguo)
   const clientByDoc = new Map<string, string | null>()
   for (const c of clients) clientByDoc.set(c.document!, clientByDoc.has(c.document!) ? null : c.id)
@@ -224,7 +293,7 @@ export async function importTimeHistory(rows: HistoryRow[], options: { source?: 
     source,
     date: toDbDate(r.date),
     promotorName: r.promotorName,
-    promotorId: userByName.get(r.promotorName) ?? null,
+    promotorId: promotorIdOf(r),
     supervisorName: r.supervisorName,
     clientKey: r.clientKey,
     clientName: r.clientName,
@@ -239,26 +308,35 @@ export async function importTimeHistory(rows: HistoryRow[], options: { source?: 
     comment: r.comment,
   }))
 
+  // Só os colaboradores do arquivo são trocados no período
+  const namesInFile = [...new Set(rows.map((r) => r.promotorName))]
   let replaced = 0
-  if (!options.dryRun && from && to) {
+  if (!options.dryRun && period) {
     await prisma.$transaction(
       async (tx) => {
-        replaced = (await tx.timeHistory.deleteMany({ where: { source, date: { gte: toDbDate(from), lte: toDbDate(to) } } })).count
+        replaced = (await tx.timeHistory.deleteMany({ where: { source, date: period, promotorName: { in: namesInFile } } })).count
         for (let i = 0; i < data.length; i += BATCH) await tx.timeHistory.createMany({ data: data.slice(i, i + BATCH) })
       },
       { maxWait: 10_000, timeout: 300_000 },
     )
   }
 
-  const byPromotor = new Map<string, number>()
+  const byPromotor = new Map<string, { rows: number; codes: Set<string>; userId: string | null }>()
   const byClient = new Map<string, { name: string; city: string | null; rows: number }>()
-  for (const r of rows) {
-    byPromotor.set(r.promotorName, (byPromotor.get(r.promotorName) ?? 0) + 1)
+  for (const [i, r] of rows.entries()) {
+    const p = byPromotor.get(r.promotorName) ?? { rows: 0, codes: new Set<string>(), userId: data[i]!.promotorId }
+    p.rows++
+    if (r.promotorCode) p.codes.add(r.promotorCode)
+    byPromotor.set(r.promotorName, p)
     const c = byClient.get(r.clientKey)
     if (c) c.rows++
     else byClient.set(r.clientKey, { name: r.clientName, city: r.city, rows: 1 })
   }
   const unlinked = [...byClient].filter(([key]) => !clientByDoc.get(key)).map(([key, c]) => ({ key, ...c }))
+  const before = new Map(current.map((c) => [c.promotorName, c._count._all]))
+  const comparison = [...new Set([...before.keys(), ...namesInFile])]
+    .map((name) => ({ name, before: before.get(name) ?? 0, inFile: byPromotor.get(name)?.rows ?? 0 }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
   return {
     rows: rows.length,
     from,
@@ -267,9 +345,74 @@ export async function importTimeHistory(rows: HistoryRow[], options: { source?: 
     replaced,
     visited: rows.filter((r) => r.clientSeconds > 0).length,
     withoutVisit: rows.filter((r) => r.clientSeconds <= 0).length,
-    promotors: [...byPromotor].map(([name, n]) => ({ name, rows: n, userId: userByName.get(name) ?? null })).sort((a, b) => b.rows - a.rows),
+    promotors: [...byPromotor].map(([name, p]) => ({ name, codes: [...p.codes], rows: p.rows, userId: p.userId })).sort((a, b) => b.rows - a.rows),
     clients: { total: byClient.size, linked: byClient.size - unlinked.length, unlinked },
     forgottenCheckouts: rows.filter((r) => r.clientSeconds > 12 * 3600 || r.travelSeconds > 12 * 3600).length,
+    comparison,
+    linkedBy: links ? 'vinculos' : 'nome',
     dryRun: !!options.dryRun,
   }
+}
+
+export type LinkSuggestion = {
+  code: string
+  names: string[]
+  states: string[]
+  rows: number
+  from: string
+  to: string
+  /** Linhas desse nome que já estão no banco, no período do arquivo */
+  currentRows: number
+  login: string
+  userName: string
+  active: boolean | null
+  how: string
+}
+
+/**
+ * Sugestão da tabela de vínculos, uma linha por código do TradePro: o usuário que a regra de nomes acha e o que o histórico
+ * já gravado usa para o mesmo nome. Quando as duas discordam, não sugere nada (a pessoa decide).
+ */
+export async function suggestLinks(rows: HistoryRow[], source = HISTORY_SOURCE): Promise<LinkSuggestion[]> {
+  const dates = rows.map((r) => r.date).sort()
+  const period = dates.length ? { gte: toDbDate(dates[0]!), lte: toDbDate(dates.at(-1)!) } : null
+  const [users, current] = await Promise.all([
+    prisma.user.findMany({ where: { role: 'PROMOTOR' }, select: { id: true, name: true, login: true, active: true } }),
+    period ? prisma.timeHistory.groupBy({ by: ['promotorName', 'promotorId'], where: { source, date: period }, _count: { _all: true } }) : Promise.resolve([]),
+  ])
+  const byId = new Map(users.map((u) => [u.id, u]))
+  const matchUser = promotorMatcher(users)
+  return [...byCode(rows)]
+    .map(([code, c]) => {
+      const names = [...c.names]
+      const now = current.filter((h) => c.names.has(h.promotorName))
+      const linkedNow = now.find((h) => h.promotorId)?.promotorId ?? null
+      const match = matchUser(names[0]!)
+      let id: string | null = match.id
+      let how = match.how
+      if (linkedNow && id && linkedNow !== id) {
+        how = `CONFLITO: a regra de nomes sugere ${byId.get(id)?.login}, o histórico atual usa ${byId.get(linkedNow)?.login}`
+        id = null
+      } else if (linkedNow && !id) {
+        id = linkedNow
+        how = 'como no histórico atual'
+      } else if (linkedNow && id === linkedNow) {
+        how += ' e igual ao histórico atual'
+      }
+      const u = id ? byId.get(id) : undefined
+      return {
+        code,
+        names,
+        states: [...c.states].sort((a, b) => b[1] - a[1]).map(([s]) => s),
+        rows: c.rows,
+        from: c.from,
+        to: c.to,
+        currentRows: now.reduce((s, h) => s + h._count._all, 0),
+        login: u?.login ?? '',
+        userName: u?.name ?? '',
+        active: u ? u.active : null,
+        how,
+      }
+    })
+    .sort((a, b) => (a.states[0] ?? '').localeCompare(b.states[0] ?? '') || a.names[0]!.localeCompare(b.names[0]!, 'pt-BR'))
 }
