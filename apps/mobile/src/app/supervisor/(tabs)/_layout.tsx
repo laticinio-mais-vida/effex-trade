@@ -79,8 +79,9 @@ export default function SupervisorTabs() {
             tabBarIcon: tabIcon('images-outline'),
           }}
         />
-        {/* Equipe desenha o próprio topo marinho, com a marca (desenho do Codex) */}
-        <Tabs.Screen name="equipe" options={{ title: 'Equipe', headerShown: false, tabBarIcon: tabIcon('people-outline') }} />
+        {/* Roteiros: os promotores da equipe hoje; tocar num deles abre o dia, com visita pontual e com recorrência. Desenha o
+            próprio topo marinho, com a marca (desenho do Codex) */}
+        <Tabs.Screen name="roteiros" options={{ title: 'Roteiros', headerShown: false, tabBarIcon: tabIcon('map-outline') }} />
         {/* Quilometragem da equipe (a mesma tela do painel); "Km" na aba para caber com as outras. Desenha o próprio
             topo marinho, com o total e os filtros */}
         <Tabs.Screen name="km" options={{ title: 'Quilometragem', tabBarLabel: 'Km', headerShown: false, tabBarIcon: tabIcon('speedometer-outline') }} />

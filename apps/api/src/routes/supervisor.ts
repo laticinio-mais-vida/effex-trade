@@ -15,6 +15,8 @@ import {
   serializeRequest,
 } from '../services/permissions'
 import { alertInclude, checkLunchAlerts, serializeAlert } from '../services/alerts'
+import { zFrequency } from '../services/route-frequency'
+import { addClientToRoute, listRouteItems } from '../services/route-items'
 import { cancelScheduled, listScheduled, scheduleVisit, SCHEDULE_DAYS_AHEAD } from '../services/scheduled-visits'
 import { clientSearch, located } from '../services/clients'
 import { contestListQuery, decideBodySchema, decideContest, listContests, pendingContestsCount } from '../services/contests'
@@ -223,6 +225,8 @@ export async function supervisorRoutes(app: FastifyInstance) {
       /** Visitas pontuais de hoje em diante (as de hoje também aparecem em visits) */
       scheduled: await listScheduled(req.user, id),
       scheduleDaysAhead: SCHEDULE_DAYS_AHEAD,
+      /** Roteiro fixo (dias da semana e frequência de cada cliente), para a visita com recorrência não repetir um dia */
+      route: await listRouteItems(id),
     }
   })
 
@@ -264,6 +268,27 @@ export async function supervisorRoutes(app: FastifyInstance) {
       req.body,
     )
     return scheduleVisit(req.user, { promotorId: id, ...body })
+  })
+
+  /**
+   * Visita com recorrência: inclui o cliente no roteiro fixo do promotor, no fim da ordem de cada dia da semana
+   * escolhido, com a frequência de cada dia (semanal, quinzenal, mensal, de X em X dias ou pulando semanas).
+   */
+  app.post('/promotores/:id/route-items', async (req) => {
+    const { id } = parse(zIdParam, req.params)
+    const body = parse(
+      z.object({
+        clientId: zId,
+        days: z
+          .array(z.object({ weekday: z.number().int().min(0).max(6), frequency: zFrequency.optional() }))
+          .min(1, 'escolha ao menos um dia da semana')
+          .max(7)
+          .refine((days) => new Set(days.map((d) => d.weekday)).size === days.length, 'dia da semana repetido'),
+        modules: zModules.optional(),
+      }),
+      req.body,
+    )
+    return addClientToRoute(req.user, { promotorId: id, ...body })
   })
 
   app.delete('/scheduled-visits/:id', async (req) => {

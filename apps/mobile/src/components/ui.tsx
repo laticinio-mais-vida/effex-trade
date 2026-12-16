@@ -938,7 +938,7 @@ export function EtiquetaMarca() {
 }
 
 /**
- * Topo marinho com a marca (desenho do Codex: Gestão, Equipe, Quilometragem, Trajeto, Dia do promotor): o canto de
+ * Topo marinho com a marca (desenho do Codex: Gestão, Roteiros, Quilometragem, Trajeto, Dia do promotor): o canto de
  * baixo reto, o voltar em círculo quando dá para voltar, o título reto (Bold, sem itálico), o subtítulo e, à direita, a
  * etiqueta da marca ou um botão da tela (`direita`). `children`: o resumo da tela, abaixo do título. Com o voltar, o
  * título é um degrau menor (é o nome de alguém, não o da aba).
@@ -1129,7 +1129,7 @@ export function CartaoItem({
   rotulo?: string
   /** Cascata da abertura da tela */
   entrada?: CSSAnimationProperties | null
-  /** À direita do título, forte (o andamento "2 de 6" na Equipe) */
+  /** À direita do título, forte (o andamento "2 de 6" em Roteiros) */
   valor?: string | null
   children?: ReactNode
 }) {

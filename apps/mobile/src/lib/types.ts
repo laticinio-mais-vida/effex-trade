@@ -6,6 +6,10 @@ export type VisitOrigin = 'ROTEIRO' | 'EXTRA' | 'SUBSTITUICAO' | 'PONTUAL'
 /** Etapas do atendimento: padrão (fotos antes, depois e ruptura), atividades extras e contagem de estoque. */
 export type VisitModule = 'FOTOS' | 'ATIVIDADES' | 'ESTOQUE'
 export type TaskRecurrence = 'TODA_VISITA' | 'PONTUAL' | 'SEMANAL' | 'QUINZENAL' | 'MENSAL'
+/** Frequência do cliente no roteiro fixo. DIAS: de X em X dias; SEMANAS: pulando X semanas. */
+export type FrequencyType = 'SEMANAL' | 'QUINZENAL' | 'MENSAL' | 'DIAS' | 'SEMANAS'
+/** startDate: primeira visita (referência de quinzenal, mensal e personalizado); semanal não tem. */
+export type Frequency = { type: FrequencyType; interval: number | null; startDate: string | null }
 export type PhotoType = 'FACHADA' | 'ANTES' | 'DEPOIS' | 'RUPTURA' | 'VENCIMENTO' | 'ATIVIDADE_EXTRA'
 export type AuditStatus = 'APROVADA' | 'REPROVADA'
 export type ReviewVerdict = 'CORRETA' | 'INCORRETA'
@@ -420,6 +424,8 @@ export interface SupervisorDay {
   scheduled?: ScheduledVisit[]
   /** Até quantos dias à frente dá para agendar uma visita pontual. */
   scheduleDaysAhead?: number
+  /** Roteiro fixo: em que dias da semana cada cliente está e com que frequência. */
+  route?: { clientId: string; weekday: number; frequency: Frequency; modules: VisitModule[] }[]
 }
 
 /** Visita pontual: cliente incluído pelo supervisor num único dia do promotor, fora do roteiro fixo. */

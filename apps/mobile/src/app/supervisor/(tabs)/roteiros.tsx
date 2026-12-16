@@ -1,7 +1,6 @@
 import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback } from "react";
 import { StyleSheet, Text, View } from "react-native";
-import { LayoutAnimationConfig } from "react-native-reanimated";
 import {
   CabecalhoSecao,
   Carregando,
@@ -34,12 +33,13 @@ function whereNow(p: TeamPromotor) {
 }
 
 /**
- * Equipe do supervisor (desenho do Codex: topo marinho com a marca). Exceções primeiro (sem sinal, almoço acima do
- * limite). Cada promotor num card: o último sinal em cima, o nome com o andamento à direita ("2 de 6"), onde está, a
- * barra do dia com a legenda em texto e, no rodapé, a exceção em vermelho. Tocar abre o dia do promotor. Na primeira
- * abertura da sessão, os cards sobem um a um.
+ * Roteiros dos promotores da equipe (desenho do Codex: topo marinho com a marca). Exceções primeiro (sem sinal, almoço
+ * acima do limite). Cada promotor num card: o último sinal em cima, o nome com o andamento à direita ("2 de 6"), onde
+ * está, a barra do dia com a legenda em texto e, no rodapé, a exceção em vermelho. Tocar abre o dia do promotor
+ * (liberações, visita pontual e com recorrência). Os vendedores ficam na aba Fotos. Na primeira abertura da sessão, os
+ * cards sobem um a um.
  */
-export default function Equipe() {
+export default function Roteiros() {
   const router = useRouter();
   const query = useQuery(async () => {
     const [team, alerts] = await Promise.all([
@@ -51,7 +51,7 @@ export default function Equipe() {
     return { team, alerts };
   });
   const reload = query.reload;
-  const entrada = useCascataLista("supervisor-equipe", !!query.data);
+  const entrada = useCascataLista("supervisor-roteiros", !!query.data);
   useMinuteTick();
   useFocusEffect(
     useCallback(() => {
@@ -62,7 +62,7 @@ export default function Equipe() {
   );
 
   const topo = (
-    <TopoMarca titulo="Equipe" subtitulo="Acompanhamento dos roteiros" />
+    <TopoMarca titulo="Roteiros" subtitulo="Acompanhamento da equipe" />
   );
   if (query.loading && !query.data) {
     return (
@@ -190,31 +190,6 @@ export default function Equipe() {
             </CartaoItem>
           );
         })}
-
-        {team.vendedores.length > 0 ? (
-          <LayoutAnimationConfig skipExiting>
-            <CabecalhoSecao
-              titulo="Vendedores"
-              total={team.vendedores.length}
-            />
-          </LayoutAnimationConfig>
-        ) : null}
-        {team.vendedores.map((v, i) => (
-          <CartaoItem
-            key={v.id}
-            entrada={entrada(promotores.length + i)}
-            onPress={() => router.push("/supervisor/fotos?secao=vendedores")}
-            rotulo={`${v.name}, ${v.pendingReviews > 0 ? `${v.pendingReviews} a conferir` : "tudo conferido"}`}
-            icone="person-outline"
-            tomIcone="azul"
-            titulo={v.name}
-            status={
-              v.pendingReviews > 0
-                ? { texto: `${v.pendingReviews} a conferir`, tom: "pendente" }
-                : { texto: "Tudo conferido", tom: "feito" }
-            }
-          />
-        ))}
       </View>
     </Screen>
   );

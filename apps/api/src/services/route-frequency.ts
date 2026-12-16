@@ -7,7 +7,8 @@ import { zDate } from '../lib/validate'
 /**
  * Frequência de um cliente no roteiro fixo. A primeira visita (startDate) cai no dia da semana do item e é a
  * referência para quinzenal, mensal e personalizado. Semanal não tem referência: vale toda semana.
- * O painel tem a mesma regra em apps/admin/src/routeFrequency.ts (para mostrar as próximas visitas).
+ * O painel e o app têm a mesma regra em apps/admin/src/routeFrequency.ts e apps/mobile/src/lib/routeFrequency.ts
+ * (para mostrar as próximas visitas).
  */
 export type RouteRule = { weekday: number; frequency: RouteFrequency; interval: number | null; startDate: string | null }
 

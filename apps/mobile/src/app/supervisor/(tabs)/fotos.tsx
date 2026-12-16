@@ -18,7 +18,7 @@ const secaoValida = (s: string | undefined): s is Section => !!s && (SECTIONS as
  * só entra em fade curto. Ao abrir a tela, nada anima.
  */
 export default function SupervisorFotos() {
-  // ?secao=vendedores abre direto numa das partes (ex.: tocar num vendedor na Equipe)
+  // ?secao=vendedores abre direto numa das partes
   const { secao } = useLocalSearchParams<{ secao?: string }>()
   const [section, setSection] = useState<Section>(() => (secaoValida(secao) ? secao : 'avaliar'))
   useEffect(() => {

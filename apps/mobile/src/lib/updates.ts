@@ -27,7 +27,7 @@ export const SAFE_ROUTES = new Set([
   '/vendedor/conta',
   '/supervisor',
   '/supervisor/fotos',
-  '/supervisor/equipe',
+  '/supervisor/roteiros',
   '/supervisor/conta',
 ])
 
