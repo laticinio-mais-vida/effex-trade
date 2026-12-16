@@ -100,10 +100,11 @@ type VisitWithRelations = Visit & {
 }
 
 /**
- * Visita para os apps. Os botões de Roteiros chegam nos campos que o app já usa para as mesmas regras, e assim valem
- * também no app que ainda não tem a tela deles: a cerca desligada (no cliente ou no dia) em client.geofenceExempt (o
- * cliente dispensado da cerca no cadastro tem as mesmas regras) e a ordem desligada no cliente em routeOrderWaived (o
- * cliente liberado da ordem também). geofenceOff e routeOrderOff dizem quando veio do roteiro.
+ * Visita para os apps. Os botões de cerca e ordem (do roteiro ou mudados só hoje pelo supervisor) chegam nos campos que
+ * o app já usa para as mesmas regras, e assim valem também no app que ainda não os conhece: a cerca desligada (no
+ * cliente ou no dia) em client.geofenceExempt (o cliente dispensado da cerca no cadastro tem as mesmas regras) e a ordem
+ * desligada no cliente em routeOrderWaived (o cliente liberado da ordem também). geofenceOff, routeOrderOff e
+ * clientGeofenceExempt são os valores de cada um, para os botões do app do supervisor.
  */
 export function serializeVisit(visit: VisitWithRelations) {
   const geofenceOff = visit.geofenceOff || !!visit.workDay?.geofenceOff
@@ -128,10 +129,12 @@ export function serializeVisit(visit: VisitWithRelations) {
     clientLocationUpdatedAt: visit.clientLocationUpdatedAt,
     photosWaived: visit.photosWaived,
     routeOrderWaived: visit.routeOrderWaived || visit.routeOrderOff,
-    /** Cerca eletrônica desligada no roteiro, neste cliente ou no dia inteiro */
-    geofenceOff,
-    /** Ordem do roteiro desligada neste cliente no roteiro */
+    /** Cerca eletrônica desligada neste cliente (o botão do cliente; o do dia vem no dia) */
+    geofenceOff: visit.geofenceOff,
+    /** Ordem do roteiro desligada neste cliente */
     routeOrderOff: visit.routeOrderOff,
+    /** Cliente dispensado da cerca no cadastro (client.geofenceExempt junta este com os botões de cerca) */
+    clientGeofenceExempt: visit.client.geofenceExempt,
     autoClosed: visit.autoClosed,
     ruptureConfirmedAt: visit.ruptureConfirmedAt,
     stockConfirmedAt: visit.stockConfirmedAt,

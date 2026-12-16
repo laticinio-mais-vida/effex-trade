@@ -1,18 +1,36 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { StyleSheet, Text, View } from 'react-native'
-import { LinhaAgrupada } from '@/components/ui'
+import { Interruptor, LinhaAgrupada } from '@/components/ui'
 import { formatMinutes, formatTime, originLabels, placeOf, visitMinutes } from '@/lib/format'
-import { colors, fonts, sizes } from '@/lib/theme'
+import { colors, fonts, sizes, space, type } from '@/lib/theme'
 import type { Visit } from '@/lib/types'
+
+/** Botão de cerca ou de ordem do cliente, só hoje (null: não se aplica a este cliente agora). */
+export type BotaoDoCliente = { ligado: boolean; desabilitado?: boolean; onChange: (ligado: boolean) => void } | null
 
 /**
  * Linha do cliente no Dia do promotor (desenho do Codex), numa lista só: o círculo diz o estado (✓ verde feito, número
  * marinho em atendimento, âmbar justificado, cinza a fazer, vermelho não feito num dia encerrado); embaixo do nome, uma
  * linha com o que o supervisor precisa saber (desde quando está no cliente, a liberação esperando por ele, a
  * justificativa); à direita, o tempo no cliente das visitas feitas. O cliente em atendimento fica com o fundo azul
- * claro; fora da cerca, esperando a liberação, com o fundo vermelho claro.
+ * claro; fora da cerca, esperando a liberação, com o fundo vermelho claro. Do cliente ainda por atender (ou em
+ * atendimento), embaixo, os botões de cerca e ordem de hoje, fora da área de toque do card (que abre as liberações).
  */
-export function LinhaVisita({ visit, dayOpen, dayGeofenceWaived, onPress }: { visit: Visit; dayOpen: boolean; dayGeofenceWaived: boolean; onPress: () => void }) {
+export function LinhaVisita({
+  visit,
+  dayOpen,
+  dayGeofenceWaived,
+  onPress,
+  cerca,
+  ordem,
+}: {
+  visit: Visit
+  dayOpen: boolean
+  dayGeofenceWaived: boolean
+  onPress: () => void
+  cerca?: BotaoDoCliente
+  ordem?: BotaoDoCliente
+}) {
   const inProgress = visit.status === 'EM_ATENDIMENTO'
   const pendingRequests = visit.requests?.filter((r) => r.status === 'PENDENTE').length ?? 0
   // Entrou fora da cerca e o check-out ainda espera a liberação do supervisor
@@ -36,7 +54,8 @@ export function LinhaVisita({ visit, dayOpen, dayGeofenceWaived, onPress }: { vi
                 ? { texto: 'Não feito', cor: colors.naoFeito }
                 : { texto: [origem ? `Visita ${origem.toLowerCase()}` : null, lugar].filter(Boolean).join(' · ') || 'A fazer' }
 
-  return (
+  const corMarcada = awaitingGeofence ? colors.naoFeitoSuave : colors.emAtendimentoSuave
+  const card = (
     <LinhaAgrupada
       inicio={<Marca visit={visit} dayOpen={dayOpen} />}
       titulo={visit.client.name}
@@ -44,10 +63,32 @@ export function LinhaVisita({ visit, dayOpen, dayGeofenceWaived, onPress }: { vi
       corSubtitulo={linha.cor}
       valor={visit.status === 'CONCLUIDA' && visit.checkinAt ? formatMinutes(visitMinutes(visit)) : null}
       marcada={inProgress}
-      corMarcada={awaitingGeofence ? colors.naoFeitoSuave : colors.emAtendimentoSuave}
+      corMarcada={corMarcada}
       onPress={onPress}
       rotulo={`${visit.position}. ${visit.client.name}, ${linha.texto}. Toque para conceder uma liberação`}
     />
+  )
+  if (!cerca && !ordem) return card
+  return (
+    <View>
+      {card}
+      <View style={[estilos.botoes, { backgroundColor: inProgress ? corMarcada : colors.superficie }]}>
+        {cerca ? (
+          <View style={estilos.botao}>
+            <Ionicons name="location-outline" size={16} color={colors.textoSecundario} />
+            <Text style={type.secundario}>Cerca</Text>
+            <Interruptor pequeno ligado={cerca.ligado} desabilitado={cerca.desabilitado} onChange={cerca.onChange} rotulo={`Cerca eletrônica hoje em ${visit.client.name}`} />
+          </View>
+        ) : null}
+        {ordem ? (
+          <View style={estilos.botao}>
+            <Ionicons name="list-outline" size={16} color={colors.textoSecundario} />
+            <Text style={type.secundario}>Ordem</Text>
+            <Interruptor pequeno ligado={ordem.ligado} desabilitado={ordem.desabilitado} onChange={ordem.onChange} rotulo={`Ordem de atendimento hoje em ${visit.client.name}`} />
+          </View>
+        ) : null}
+      </View>
+    </View>
   )
 }
 
@@ -79,4 +120,17 @@ function Marca({ visit, dayOpen }: { visit: Visit; dayOpen: boolean }) {
 const estilos = StyleSheet.create({
   marca: { width: sizes.pontoPasso, height: sizes.pontoPasso, borderRadius: sizes.pontoPasso / 2, alignItems: 'center', justifyContent: 'center' },
   numero: { fontFamily: fonts.bold, fontSize: 13, lineHeight: 16 },
+  // Alinhados com o nome: a margem da linha (14) + o círculo (28) + o espaço até o texto (12)
+  botoes: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: space.xl,
+    rowGap: space.xs,
+    paddingLeft: space.md + space.xs / 2 + sizes.pontoPasso + space.md,
+    paddingRight: space.md + space.xs / 2,
+    paddingBottom: space.sm + space.xs / 2,
+    marginTop: -space.xs,
+  },
+  botao: { flexDirection: 'row', alignItems: 'center', gap: space.xs + space.xs / 2 },
 })

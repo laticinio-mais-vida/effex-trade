@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router'
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Alert, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native'
 import Animated, { LayoutAnimationConfig, useAnimatedRef } from 'react-native-reanimated'
 import Ionicons from '@expo/vector-icons/Ionicons'
@@ -13,6 +13,7 @@ import {
   EmptyState,
   ErroCarregar,
   Field,
+  Interruptor,
   LinkAcao,
   ListaAcoes,
   ListaAgrupada,
@@ -27,7 +28,7 @@ import {
 } from '@/components/ui'
 import { ClientSearch } from '@/features/ClientSearch'
 import { ReorderList } from '@/features/ReorderList'
-import { LinhaVisita } from '@/features/supervisor/LinhaVisita'
+import { LinhaVisita, type BotaoDoCliente } from '@/features/supervisor/LinhaVisita'
 import { MiniMapa } from '@/features/supervisor/RouteMap'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
@@ -172,6 +173,9 @@ export default function PromotorDia() {
   const rolagemOrdem = useAnimatedRef<Animated.ScrollView>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** Botões de hoje (cerca, ordem, almoço automático) gravando agora, e quantos ainda esperam a resposta */
+  const [gravando, setGravando] = useState<string[]>([])
+  const botoesNoAr = useRef(0)
 
   const titulo = query.data?.day.promotor.name ?? nome ?? 'Dia do promotor'
   const voltar = router.canGoBack() ? () => router.back() : undefined
@@ -195,15 +199,14 @@ export default function PromotorDia() {
   const finished = done + justified
   const total = day.visits.length
   const dayOpen = !day.workDay?.closedAt && !day.workDay?.endedAt
-  const orderApplies = !!day.routeOrderEnforced && !day.workDay?.routeOrderWaived && dayOpen
-  const dayGeofenceWaived = !!day.workDay?.geofenceWaived
+  const wd = day.workDay
+  // Ordem pelas Regras do promotor neste dia da semana (sem contar o botão do dia nem a liberação)
+  const orderInRules = day.rulesContext ? day.rulesContext.orderWeekdays.includes(weekdayOf(day.date)) : !!day.routeOrderEnforced
+  const dayOrderOn = orderInRules && !wd?.routeOrderOff
+  const orderApplies = dayOrderOn && !wd?.routeOrderWaived && dayOpen
+  const dayGeofenceWaived = !!wd?.geofenceWaived
+  const autoLunchHour = day.rulesContext?.autoLunchHour ?? 0
   const visitTypes = visit ? applicableTypes(visit, types, orderApplies, dayGeofenceWaived) : []
-  // Botões do dia desligados no roteiro fixo (cerca, ordem e almoço automático)
-  const offToday = [
-    day.workDay?.geofenceOff ? 'cerca eletrônica' : null,
-    day.workDay?.routeOrderOff ? 'ordem de atendimento' : null,
-    day.workDay?.autoLunchOff ? 'almoço automático' : null,
-  ].filter((x): x is string => !!x)
   // Atendimentos abertos fora da cerca, com o check-out esperando a liberação
   const awaitingGeofence = dayGeofenceWaived
     ? 0
@@ -240,6 +243,81 @@ export default function PromotorDia() {
   ]
     .filter(Boolean)
     .join(' · ')
+
+  /**
+   * Botões de hoje: o botão já aparece mudado enquanto grava. Recarrega quando o último gravou (no meio de outro, o outro
+   * piscaria de volta); com erro, a recarga devolve o que está gravado.
+   */
+  async function gravarBotao(chave: string, caminho: string, corpo: object, aplicar: (d: SupervisorDay) => SupervisorDay) {
+    query.setData((q) => (q ? { ...q, day: aplicar(q.day) } : q))
+    setGravando((g) => [...g, chave])
+    botoesNoAr.current += 1
+    try {
+      await api(caminho, { method: 'PUT', body: corpo })
+    } catch (e) {
+      Alert.alert('Não foi possível salvar', errorMessage(e))
+    } finally {
+      setGravando((g) => g.filter((x) => x !== chave))
+      botoesNoAr.current -= 1
+      if (botoesNoAr.current === 0) void query.reload()
+    }
+  }
+
+  /** Cerca, ordem ou almoço automático do dia, só hoje (o roteiro fixo não muda). */
+  const mudarDia = (mudanca: { geofence?: boolean; routeOrder?: boolean; autoLunch?: boolean }) =>
+    gravarBotao(`dia-${Object.keys(mudanca)[0]}`, `/supervisor/promotores/${day.promotor.id}/today-rules`, mudanca, (d) => ({
+      ...d,
+      workDay: d.workDay && {
+        ...d.workDay,
+        ...(mudanca.geofence !== undefined ? { geofenceOff: !mudanca.geofence } : {}),
+        ...(mudanca.routeOrder !== undefined ? { routeOrderOff: !mudanca.routeOrder } : {}),
+        ...(mudanca.autoLunch !== undefined ? { autoLunchOff: !mudanca.autoLunch } : {}),
+      },
+    }))
+
+  /** Cerca ou ordem de um cliente, só hoje. */
+  const mudarCliente = (v: Visit, mudanca: { geofence?: boolean; routeOrder?: boolean }) =>
+    gravarBotao(`${mudanca.geofence !== undefined ? 'cerca' : 'ordem'}-${v.id}`, `/supervisor/visits/${v.id}/rules`, mudanca, (d) => ({
+      ...d,
+      visits: d.visits.map((x) =>
+        x.id !== v.id
+          ? x
+          : {
+              ...x,
+              ...(mudanca.geofence !== undefined
+                ? { geofenceOff: !mudanca.geofence, client: { ...x.client, geofenceExempt: !!x.clientGeofenceExempt || !mudanca.geofence || !!d.workDay?.geofenceOff } }
+                : {}),
+              ...(mudanca.routeOrder !== undefined
+                ? { routeOrderOff: !mudanca.routeOrder, routeOrderWaived: !mudanca.routeOrder || (!!x.routeOrderWaived && !x.routeOrderOff) }
+                : {}),
+            },
+      ),
+    }))
+
+  /** Cliente que ainda dá para mudar hoje: por atender ou em atendimento, com o roteiro aberto. */
+  const mudavel = (v: Visit) => dayOpen && (v.status === 'PENDENTE' || v.status === 'EM_ATENDIMENTO')
+
+  /** Cerca do cliente: travada quando outra coisa já solta a cerca (cadastro, cerca do dia, liberação do supervisor). */
+  function botaoCerca(v: Visit): BotaoDoCliente {
+    if (!mudavel(v)) return null
+    const solta = !!v.clientGeofenceExempt || !!wd?.geofenceOff || v.geofenceWaived || dayGeofenceWaived
+    return {
+      ligado: !v.geofenceOff && !solta,
+      desabilitado: solta || gravando.includes(`cerca-${v.id}`),
+      onChange: (ligado) => void mudarCliente(v, { geofence: ligado }),
+    }
+  }
+
+  /** Ordem do cliente: só do cliente do roteiro ainda por atender; travada sem ordem no dia ou com a liberação do supervisor. */
+  function botaoOrdem(v: Visit): BotaoDoCliente {
+    if (!mudavel(v) || v.status !== 'PENDENTE' || v.origin === 'EXTRA' || v.origin === 'PONTUAL') return null
+    const liberado = !!v.routeOrderWaived && !v.routeOrderOff
+    return {
+      ligado: orderApplies && !v.routeOrderWaived,
+      desabilitado: !orderApplies || liberado || gravando.includes(`ordem-${v.id}`),
+      onChange: (ligado) => void mudarCliente(v, { routeOrder: ligado }),
+    }
+  }
 
   function openVisit(v: Visit) {
     setVisit(v)
@@ -449,13 +527,6 @@ export default function PromotorDia() {
       },
     })
   }
-  // Os botões do roteiro fixo (os mesmos de Roteiros no painel): valem toda semana, não só hoje
-  acoes.push({
-    titulo: 'Cerca, ordem e almoço do roteiro',
-    detalhe: 'Ligar e desligar em cada dia da semana e em cada cliente',
-    icone: 'options-outline',
-    onPress: () => router.push(`/supervisor/roteiro/${day.promotor.id}?nome=${encodeURIComponent(day.promotor.name)}`),
-  })
   if (orderApplies && pending.length >= 2) {
     acoes.push({
       titulo: 'Liberar o dia sem ordem do roteiro',
@@ -493,7 +564,6 @@ export default function PromotorDia() {
 
       <View style={estilos.corpo}>
         {day.workDay?.routeOrderWaived ? <Banner tone="success" text="Ordem do roteiro liberada no dia inteiro." /> : null}
-        {offToday.length > 0 ? <Banner tone="info" text={`Desligado hoje no roteiro fixo: ${listNames(offToday)}.`} /> : null}
         {dayGeofenceWaived ? <Banner tone="success" text="Cerca eletrônica liberada no dia inteiro." /> : null}
         {awaitingGeofence > 0 ? (
           <Banner
@@ -509,6 +579,39 @@ export default function PromotorDia() {
               onPress={() => router.push(`/supervisor/trajeto/${day.promotor.id}?date=${day.date}&nome=${encodeURIComponent(day.promotor.name)}`)}
             />
           </Animated.View>
+        ) : null}
+
+        {wd && dayOpen ? (
+          <View style={estilos.botoesDia}>
+            <Text style={typeScale.rotulo}>Cerca, ordem e almoço de hoje</Text>
+            <View style={estilos.botoesDiaLinha}>
+              <BotaoDoDia
+                icone="location-outline"
+                rotulo="Cerca"
+                leitor="Cerca eletrônica hoje"
+                ligado={!wd.geofenceOff && !dayGeofenceWaived}
+                desabilitado={dayGeofenceWaived || gravando.includes('dia-geofence')}
+                onChange={(v) => void mudarDia({ geofence: v })}
+              />
+              <BotaoDoDia
+                icone="list-outline"
+                rotulo="Ordem"
+                leitor="Ordem de atendimento hoje"
+                ligado={dayOrderOn && !wd.routeOrderWaived}
+                desabilitado={!orderInRules || !!wd.routeOrderWaived || gravando.includes('dia-routeOrder')}
+                onChange={(v) => void mudarDia({ routeOrder: v })}
+              />
+              <BotaoDoDia
+                icone="restaurant-outline"
+                rotulo="Almoço automático"
+                leitor={autoLunchHour > 0 ? `Almoço automático depois das ${autoLunchHour}h, hoje` : 'Almoço automático, desligado em Regras'}
+                ligado={!wd.autoLunchOff && autoLunchHour > 0}
+                desabilitado={autoLunchHour <= 0 || gravando.includes('dia-autoLunch')}
+                onChange={(v) => void mudarDia({ autoLunch: v })}
+              />
+            </View>
+            <Text style={typeScale.secundario}>Valem só hoje. Para todas as semanas, use Roteiros no painel.</Text>
+          </View>
         ) : null}
 
         {day.visits.length === 0 ? (
@@ -529,7 +632,15 @@ export default function PromotorDia() {
             <Animated.View style={entrada(1)}>
               <ListaAgrupada>
                 {day.visits.map((v) => (
-                  <LinhaVisita key={v.id} visit={v} dayOpen={dayOpen} dayGeofenceWaived={dayGeofenceWaived} onPress={() => openVisit(v)} />
+                  <LinhaVisita
+                    key={v.id}
+                    visit={v}
+                    dayOpen={dayOpen}
+                    dayGeofenceWaived={dayGeofenceWaived}
+                    onPress={() => openVisit(v)}
+                    cerca={botaoCerca(v)}
+                    ordem={botaoOrdem(v)}
+                  />
                 ))}
               </ListaAgrupada>
             </Animated.View>
@@ -854,6 +965,33 @@ export default function PromotorDia() {
 
 /** Item da legenda do topo: o ponto na cor clara do status e o texto. */
 /** Atalho do trajeto (desenho do Codex): a miniatura do mapa com os clientes do dia, o título e a seta. */
+/** Um botão do dia: ícone e nome em cima, o botão embaixo (três lado a lado). */
+function BotaoDoDia({
+  icone,
+  rotulo,
+  leitor,
+  ligado,
+  desabilitado,
+  onChange,
+}: {
+  icone: keyof typeof Ionicons.glyphMap
+  rotulo: string
+  leitor: string
+  ligado: boolean
+  desabilitado?: boolean
+  onChange: (ligado: boolean) => void
+}) {
+  return (
+    <View style={estilos.botaoDia}>
+      <View style={estilos.botaoDiaNome}>
+        <Ionicons name={icone} size={16} color={colors.marinho} />
+        <Text style={[typeScale.secundario, { color: colors.texto, textAlign: 'center', flexShrink: 1 }]}>{rotulo}</Text>
+      </View>
+      <Interruptor ligado={ligado} desabilitado={desabilitado} onChange={onChange} rotulo={leitor} />
+    </View>
+  )
+}
+
 function AtalhoTrajeto({ pontos, onPress }: { pontos: Coord[]; onPress: () => void }) {
   return (
     <Pressavel onPress={onPress} accessibilityRole="button" escala={motion.escala.cartao} cores style={estilos.atalho}>
@@ -949,4 +1087,15 @@ const estilos = StyleSheet.create({
   chipAtivo: { borderColor: colors.marinho },
   chipDesligado: { opacity: 0.4 },
   dias: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
+  botoesDia: {
+    gap: space.sm,
+    padding: space.md,
+    borderRadius: radius.md,
+    borderWidth: borders.fina,
+    borderColor: colors.divisoria,
+    backgroundColor: colors.listaAcoes,
+  },
+  botoesDiaLinha: { flexDirection: 'row', gap: space.sm },
+  botaoDia: { flex: 1, alignItems: 'center', justifyContent: 'space-between', gap: space.xs },
+  botaoDiaNome: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.xs, minHeight: 40 },
 })

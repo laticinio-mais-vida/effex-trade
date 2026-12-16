@@ -1,7 +1,7 @@
 import { isUniqueViolation, prisma, Prisma, type VisitModule, type VisitOrigin, type VisitStatus } from '../db'
 import { toDbDate, todayIn } from '../lib/dates'
 import { fallsOn, routeRule } from './route-frequency'
-import { dayRuleFor, visitRuleColumns, workDayRuleColumns } from './route-rules'
+import { dayRuleFor, visitRuleColumns, workDayRuleColumns, type DayRules } from './route-rules'
 import { hasDueTask, loadTaskContext } from './tasks'
 import { mergeModules, onlyActivities } from './visit-structure'
 
@@ -159,18 +159,32 @@ export type TodayRouteUpdate = {
 const ROUTE_CHANGED_NOTE = 'O roteiro de hoje foi alterado pelo administrador.'
 
 /**
+ * Botões que mudaram no roteiro agora (antes -> depois) e ainda não estão assim no dia de hoje. Só o que mudou vai para
+ * hoje: o que o supervisor ligou ou desligou só no dia, pelo app, fica como está. Sem o antes, vale tudo do roteiro.
+ */
+function ruleChanges<T extends Record<string, boolean>>(before: T | undefined, after: T, today: T): Partial<T> {
+  const changes: Partial<T> = {}
+  for (const key of Object.keys(after) as (keyof T)[]) {
+    if ((!before || before[key] !== after[key]) && today[key] !== after[key]) changes[key] = after[key]
+  }
+  return changes
+}
+
+/**
  * Leva ao dia de hoje do promotor a alteração do roteiro fixo que acabou de ser gravada (na mesma transação, com
  * lockPromotorDay). Só os clientes do roteiro ainda pendentes (nem abertos nem justificados) mudam:
  *  - quem saiu do roteiro sai do dia; quem já foi atendido, justificado ou está em atendimento fica como está;
  *  - quem entrou ganha a visita no lugar dele na ordem do roteiro;
  *  - nova estrutura de atendimento vale para os pendentes;
  *  - se a ordem do roteiro mudou, os pendentes seguem a ordem nova nos lugares que já ocupavam na lista;
- *  - os botões do dia (cerca, ordem, almoço) valem na hora, e os de cada cliente valem para os pendentes e para o que
- *    está em atendimento (a cerca desligada solta o check-out de quem entrou fora dela).
+ *  - o botão que mudou no roteiro vale na hora: o do dia (cerca, ordem, almoço automático) e o de cada cliente, este
+ *    para o pendente e para o que está em atendimento (a cerca desligada solta o check-out de quem entrou fora dela).
+ *    Botão que não mudou no roteiro não mexe no dia: fica o que o supervisor mudou só hoje, pelo app.
  * Extras, substituições e visitas pontuais ficam como estão (a pontual pendente vira visita do roteiro se o cliente
- * entrar nele, e volta a pontual se ele sair). `before` é o plano de hoje pelo roteiro de antes da alteração.
+ * entrar nele, e volta a pontual se ele sair). `before` é o plano de hoje pelo roteiro de antes da alteração;
+ * `beforeDay`, os botões do dia da semana de hoje antes dela (sem ele, os botões do dia não mudaram).
  */
-export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: PlannedVisit[]): Promise<TodayRouteUpdate | null> {
+export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: PlannedVisit[], beforeDay?: DayRules): Promise<TodayRouteUpdate | null> {
   const date = todayIn()
   const workDay = await tx.workDay.findUnique({ where: { promotorId_date: { promotorId, date: toDbDate(date) } } })
   // Dia ainda não gerado: quando for, já sai com o roteiro novo
@@ -178,10 +192,16 @@ export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: Pla
   const result: TodayRouteUpdate = { date, closed: false, added: [], removed: [], changed: [], kept: [], reordered: false, rules: [], dayRules: false }
   if (workDay.closedAt || workDay.endedAt) return { ...result, closed: true }
 
-  const dayColumns = workDayRuleColumns(await dayRuleFor(tx, promotorId, workDay.date.getUTCDay()))
-  if (dayColumns.geofenceOff !== workDay.geofenceOff || dayColumns.routeOrderOff !== workDay.routeOrderOff || dayColumns.autoLunchOff !== workDay.autoLunchOff) {
-    await tx.workDay.update({ where: { id: workDay.id }, data: dayColumns })
-    result.dayRules = true
+  if (beforeDay) {
+    const dayChanges = ruleChanges(workDayRuleColumns(beforeDay), workDayRuleColumns(await dayRuleFor(tx, promotorId, workDay.date.getUTCDay())), {
+      geofenceOff: workDay.geofenceOff,
+      routeOrderOff: workDay.routeOrderOff,
+      autoLunchOff: workDay.autoLunchOff,
+    })
+    if (Object.keys(dayChanges).length > 0) {
+      await tx.workDay.update({ where: { id: workDay.id }, data: dayChanges })
+      result.dayRules = true
+    }
   }
 
   const plan = await planRouteDay(tx, promotorId, date)
@@ -266,8 +286,10 @@ export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: Pla
     const own = ofClient.find((v) => v.origin === 'ROTEIRO' && v.status !== 'CANCELADA')
     if (own) {
       if (own.status !== 'PENDENTE' && own.status !== 'EM_ATENDIMENTO') continue
-      if (rules.geofenceOff !== own.geofenceOff || rules.routeOrderOff !== own.routeOrderOff) {
-        const { count } = await tx.visit.updateMany({ where: { id: own.id, status: { in: ['PENDENTE', 'EM_ATENDIMENTO'] } }, data: rules })
+      const previous = before.find((b) => b.clientId === p.clientId)
+      const ruleData = ruleChanges(previous && visitRuleColumns(previous), rules, { geofenceOff: own.geofenceOff, routeOrderOff: own.routeOrderOff })
+      if (Object.keys(ruleData).length > 0) {
+        const { count } = await tx.visit.updateMany({ where: { id: own.id, status: { in: ['PENDENTE', 'EM_ATENDIMENTO'] } }, data: ruleData })
         if (count > 0) result.rules.push(own.client)
       }
       if (own.status !== 'PENDENTE') continue

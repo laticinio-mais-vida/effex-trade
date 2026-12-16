@@ -11,7 +11,7 @@ import { clientMatcher, clientSearch, erpActive, erpFieldChanges, located, panel
 import { clientSales, salesPeriod } from '../../services/erp-sales'
 import { listPermissionTypes } from '../../services/permissions'
 import { frequencyColumns, serializeFrequency, zFrequency } from '../../services/route-frequency'
-import { dayRulesOf, routeRulesContext, saveDayRules, zDayRules, type DayRules } from '../../services/route-rules'
+import { dayRuleFor, dayRulesOf, routeRulesContext, saveDayRules, zDayRules, type DayRules } from '../../services/route-rules'
 import { listRouteSkips, skipRouteDate, undoRouteSkip } from '../../services/route-skips'
 import { distanceMatrix } from '../../services/routing'
 import { listScheduled, SCHEDULE_DAYS_AHEAD } from '../../services/scheduled-visits'
@@ -659,6 +659,7 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
       async (tx) => {
         await lockPromotorDay(tx, promotorId)
         const before = await planRouteDay(tx, promotorId, todayIn())
+        const beforeDay = await dayRuleFor(tx, promotorId, toDbDate(todayIn()).getUTCDay())
         // Botões dos clientes que já estavam no dia, para quem veio sem eles
         const previous = await tx.routeItem.findMany({
           where: { promotorId, weekday: { in: rows.map((r) => r.weekday) } },
@@ -675,7 +676,7 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
         // Quem saiu do roteiro inteiro perde as datas puladas: se voltar depois, não some de um dia sem ninguém ver
         const remaining = await tx.routeItem.findMany({ where: { promotorId }, select: { clientId: true }, distinct: ['clientId'] })
         await tx.routeSkip.deleteMany({ where: { promotorId, date: { gte: toDbDate(todayIn()) }, clientId: { notIn: remaining.map((r) => r.clientId) } } })
-        return syncTodayWithRoute(tx, promotorId, before)
+        return syncTodayWithRoute(tx, promotorId, before, beforeDay)
       },
       { timeout: 30_000 },
     )

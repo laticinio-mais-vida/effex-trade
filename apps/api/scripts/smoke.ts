@@ -2574,50 +2574,71 @@ console.log('Botões de Roteiros: cerca, ordem e almoço automático (no dia e e
   r = await call(token, 'POST', `/promotor/visits/${va.id}/checkout`, farA)
   check('cerca desligada no cliente: check-out de longe', r.status === 200 && r.data.status === 'CONCLUIDA', r.data)
 
-  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, { autoLunch: true })
+  // App do supervisor: botões do Dia do promotor, só hoje (o roteiro fixo não muda)
+  const routeDayOf = async () => (await call(admin, 'GET', `/admin/routes/${pid}`)).data.weekdays.find((x: any) => x.weekday === weekday)
+  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/today-rules`, { autoLunch: true })
   d = await bDay()
   check(
-    'supervisor liga o almoço automático do dia: vale hoje',
-    r.status === 200 && r.data.rules.autoLunch === true && r.data.today?.dayRules === true && d.rules.autoLunchHour === autoHour && d.workDay.autoLunchOff === false,
+    'supervisor liga o almoço automático só hoje',
+    r.status === 200 && r.data.autoLunchOff === false && d.rules.autoLunchHour === autoHour && d.workDay.autoLunchOff === false,
     { r: r.data, rules: d.rules.autoLunchHour },
   )
+  check('botão de hoje não muda o roteiro fixo', (await routeDayOf()).rules.autoLunch === false)
   r = await call(token, 'POST', `/promotor/visits/${vc.id}/checkin`, checkinForm(near(vc.client)))
   check('teste: terceiro atendimento aberto', r.status === 200 && r.data.status === 'EM_ATENDIMENTO', r.data)
   await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'DISPENSA_FOTOS', visitId: vc.id })
   r = await call(token, 'POST', `/promotor/visits/${vc.id}/checkout`, near(vc.client))
   if (hourNow >= 1) check('almoço automático ligado: o check-out depois da hora abre o almoço', r.status === 200 && !!r.data.lunchStartedAt, r.data)
   else console.log('  (almoço automático: pulado, o teste rodou à meia-noite)')
-
-  // App do supervisor: o roteiro fixo com os botões, e cada botão grava na hora (e vale hoje)
-  r = await call(supervisor, 'GET', `/supervisor/promotores/${pid}/route`)
-  const appDay = r.data.weekdays?.find((x: any) => x.weekday === weekday)
-  check('app do supervisor recebe o roteiro fixo com os botões', r.status === 200 && appDay?.rules.autoLunch === true && flags(appDay.clients) === 'cO,Co,CO,CO', r.data)
-  check('app do supervisor sabe o que as Regras dizem', r.data.rulesContext?.autoLunchHour === autoHour, r.data.rulesContext)
-  r = await call(supervisor2, 'GET', `/supervisor/promotores/${pid}/route`)
-  check('supervisor de outra equipe não vê o roteiro', r.status === 404, r.data)
-  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, {})
+  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/today-rules`, {})
   check('botão do dia sem nada recusado', r.status === 400, r.data)
-  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, { geofence: false })
-  check(
-    'supervisor desliga a cerca do dia: vale hoje',
-    r.status === 200 && r.data.rules.geofence === false && r.data.rules.autoLunch === true && r.data.today?.dayRules === true,
-    r.data,
-  )
+  r = await call(supervisor2, 'PUT', `/supervisor/promotores/${pid}/today-rules`, { geofence: false })
+  check('supervisor de outra equipe não mexe no dia', r.status === 404, r.data)
+
+  r = await call(supervisor, 'PUT', `/supervisor/visits/${vd.id}/rules`, { routeOrder: false })
   d = await bDay()
-  check('cerca do dia desligada chega em todos os clientes do dia', d.workDay.geofenceOff === true && d.visits.every((v: any) => v.client.geofenceExempt === true), d.workDay)
+  const dVd = d.visits.find((v: any) => v.id === vd.id)
+  check('supervisor desliga a ordem de um cliente só hoje', r.status === 200 && r.data.routeOrderOff === true && dVd.routeOrderOff === true && dVd.routeOrderWaived === true, r.data)
+  check('ordem de hoje não muda o roteiro fixo', flags((await routeDayOf()).clients) === 'cO,Co,CO,CO')
+  r = await call(supervisor2, 'PUT', `/supervisor/visits/${vd.id}/rules`, { geofence: false })
+  check('supervisor de outra equipe não mexe no cliente', r.status === 404, r.data)
+  r = await call(supervisor, 'PUT', `/supervisor/visits/${va.id}/rules`, { geofence: true })
+  check('cliente já atendido recusado', r.status === 409 && r.data.code === 'STATUS_INVALIDO', r.data)
+
+  // Salvar o roteiro no painel sem mudar os botões não desfaz o que o supervisor mudou só hoje; o botão que mudou lá vale hoje
+  r = await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: [ca.id, cb.id, cc.id, cd.id] })
+  d = await bDay()
+  check(
+    'salvar o roteiro no painel não desfaz o que mudou só hoje',
+    r.status === 200 && !r.data.today?.dayRules && r.data.today?.rules.length === 0 && d.workDay.autoLunchOff === false && d.visits.find((v: any) => v.id === vd.id).routeOrderOff === true,
+    { today: r.data.today, wd: d.workDay },
+  )
+  r = await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: [ca.id, cb.id, cc.id, cd.id], rules: { geofence: false, routeOrder: true, autoLunch: false } })
+  d = await bDay()
+  check(
+    'cerca do dia desligada no roteiro chega hoje, e o almoço mudado só hoje fica',
+    r.status === 200 && r.data.today?.dayRules === true && d.workDay.geofenceOff === true && d.workDay.autoLunchOff === false && d.visits.every((v: any) => v.client.geofenceExempt === true),
+    { today: r.data.today, wd: d.workDay },
+  )
   const farD: Loc = { latitude: cd.latitude + 0.05, longitude: cd.longitude, accuracy: 10 }
   r = await call(token, 'POST', `/promotor/visits/${vd.id}/checkin`, checkinForm(farD))
   check('cerca do dia desligada: check-in de longe sem pedido', r.status === 200 && r.data.checkinWithoutGeofence === true && r.data.checkinOutsideGeofence === false, r.data)
+  r = await call(supervisor, 'PUT', `/supervisor/visits/${vd.id}/rules`, { routeOrder: true })
+  check('ordem de cliente em atendimento recusada', r.status === 409 && r.data.code === 'STATUS_INVALIDO', r.data)
+  r = await call(supervisor, 'PUT', `/supervisor/visits/${vd.id}/rules`, { geofence: false })
+  check('cerca de cliente em atendimento muda', r.status === 200 && r.data.geofenceOff === true, r.data)
   r = await call(supervisor, 'GET', `/supervisor/promotores/${pid}/day`)
-  check('dia do promotor no app do supervisor mostra a cerca desligada', r.status === 200 && r.data.workDay?.geofenceOff === true, r.data.workDay)
+  const supVd = r.data.visits?.find((v: any) => v.id === vd.id)
+  check(
+    'dia do promotor no app do supervisor traz os botões de hoje e as Regras',
+    r.status === 200 && r.data.workDay?.geofenceOff === true && r.data.workDay.autoLunchOff === false && r.data.rulesContext?.autoLunchHour === autoHour && supVd?.geofenceOff === true && supVd.clientGeofenceExempt === false,
+    { wd: r.data.workDay, ctx: r.data.rulesContext },
+  )
 
-  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/clients/${cd.id}/rules`, { routeOrder: false })
-  check('supervisor desliga a ordem de um cliente', r.status === 200 && r.data.rules.routeOrder === false && r.data.rules.geofence === true, r.data)
-  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/clients/${cExtra.id}/rules`, { geofence: false })
-  check('cliente fora do roteiro do dia recusado', r.status === 409 && r.data.code === 'FORA_DO_ROTEIRO', r.data)
-  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, { routeOrder: false })
+  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/today-rules`, { routeOrder: false })
   d = await bDay()
-  check('ordem do dia desligada: sem próximo obrigatório', r.status === 200 && d.rules.enforceRouteOrder === false && d.nextVisitId === null && d.workDay.routeOrderOff === true, d.rules)
+  check('ordem do dia desligada só hoje: sem próximo obrigatório', r.status === 200 && d.rules.enforceRouteOrder === false && d.nextVisitId === null && d.workDay.routeOrderOff === true, d.rules)
+  check('ordem de hoje não muda o roteiro fixo (dia)', (await routeDayOf()).rules.routeOrder === true)
   r = await call(supervisor, 'GET', `/supervisor/promotores/${pid}/day`)
   check('app do supervisor não oferece liberar a ordem com ela desligada', r.data.routeOrderEnforced === false, r.data.routeOrderEnforced)
   r = await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'LIVRE_ORDEM_DIA' })
@@ -2644,10 +2665,9 @@ console.log('Botões de Roteiros: cerca, ordem e almoço automático (no dia e e
     { app: appResult?.checkinWithoutGeofence ?? appResult, servidor: r.data },
   )
 
-  // Limpeza: dia de volta ao padrão (tudo ligado apaga a linha) e roteiro vazio
-  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, { geofence: true, routeOrder: true, autoLunch: true })
+  // Limpeza: roteiro vazio e o dia de volta ao padrão (tudo ligado apaga a linha)
+  r = await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: [], rules: { geofence: true, routeOrder: true, autoLunch: true } })
   check('tudo ligado volta ao padrão', r.status === 200 && (await prisma.routeDayRule.count({ where: { promotorId: pid } })) === 0, r.data)
-  await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: [] })
   await call(admin, 'POST', '/admin/settings/overrides/clear', { promotorIds: [pid] })
 }
 

@@ -16,8 +16,9 @@ import {
 } from '../services/permissions'
 import { alertInclude, checkLunchAlerts, serializeAlert } from '../services/alerts'
 import { zFrequency } from '../services/route-frequency'
-import { addClientToRoute, listRouteItems, routeWithRules, setDayRules, setItemRules } from '../services/route-items'
-import { zDayRulesPatch, zItemRulesPatch } from '../services/route-rules'
+import { setTodayRules, setVisitRules } from '../services/day-rules'
+import { addClientToRoute, listRouteItems } from '../services/route-items'
+import { routeRulesContext, zDayRulesPatch, zItemRulesPatch } from '../services/route-rules'
 import { cancelScheduled, listScheduled, scheduleVisit, SCHEDULE_DAYS_AHEAD } from '../services/scheduled-visits'
 import { clientSearch, located } from '../services/clients'
 import { contestListQuery, decideBodySchema, decideContest, listContests, pendingContestsCount } from '../services/contests'
@@ -226,14 +227,16 @@ export async function supervisorRoutes(app: FastifyInstance) {
             closedAt: workDay.closedAt,
             routeOrderWaived: workDay.routeOrderWaived,
             geofenceWaived: workDay.geofenceWaived,
-            /** Botões do dia desligados em Roteiros (cerca, ordem e almoço automático) */
+            /** Botões do dia desligados (cerca, ordem e almoço automático): vindos do roteiro ou mudados só hoje no app */
             geofenceOff: workDay.geofenceOff,
             routeOrderOff: workDay.routeOrderOff,
             autoLunchOff: workDay.autoLunchOff,
           }
         : null,
-      /** Ordem obrigatória no dia: em Regras e no botão do dia em Roteiros (a liberação do supervisor vem em workDay) */
+      /** Ordem obrigatória no dia: em Regras e no botão do dia (a liberação do supervisor vem em workDay) */
       routeOrderEnforced: routeOrderEnforced(settings, date) && !workDay?.routeOrderOff,
+      /** O que as Regras do promotor dizem sobre os botões do dia (dias com ordem, hora do almoço automático, raio da cerca) */
+      rulesContext: await routeRulesContext(id),
       visits: visits.map((v) => serializeVisit(v)),
       /** Visitas pontuais de hoje em diante (as de hoje também aparecem em visits) */
       scheduled: await listScheduled(req.user, id),
@@ -304,21 +307,12 @@ export async function supervisorRoutes(app: FastifyInstance) {
     return addClientToRoute(req.user, { promotorId: id, ...body })
   })
 
-  // ---------------- Botões do roteiro fixo (cerca, ordem e almoço) ----------------
-  /** Roteiro fixo do promotor com os botões de cada dia da semana e de cada cliente. */
-  app.get('/promotores/:id/route', async (req) => routeWithRules(req.user, parse(zIdParam, req.params).id))
+  // ---------------- Botões do dia (cerca, ordem e almoço automático), só hoje ----------------
+  /** Liga ou desliga botões do dia de hoje do promotor: { geofence?, routeOrder?, autoLunch? }. O roteiro fixo não muda. */
+  app.put('/promotores/:id/today-rules', async (req) => setTodayRules(req.user, parse(zIdParam, req.params).id, parse(zDayRulesPatch, req.body)))
 
-  /** Liga ou desliga botões de um dia da semana: { geofence?, routeOrder?, autoLunch? }. */
-  app.put('/promotores/:id/route-days/:weekday/rules', async (req) => {
-    const params = parse(z.object({ id: zId, weekday: z.coerce.number().int().min(0).max(6) }), req.params)
-    return setDayRules(req.user, params.id, params.weekday, parse(zDayRulesPatch, req.body))
-  })
-
-  /** Liga ou desliga a cerca ou a ordem de um cliente num dia da semana: { geofence?, routeOrder? }. */
-  app.put('/promotores/:id/route-days/:weekday/clients/:clientId/rules', async (req) => {
-    const params = parse(z.object({ id: zId, weekday: z.coerce.number().int().min(0).max(6), clientId: zId }), req.params)
-    return setItemRules(req.user, params.id, params.weekday, params.clientId, parse(zItemRulesPatch, req.body))
-  })
+  /** Liga ou desliga a cerca ou a ordem de um cliente só hoje: { geofence?, routeOrder? }. O roteiro fixo não muda. */
+  app.put('/visits/:id/rules', async (req) => setVisitRules(req.user, parse(zIdParam, req.params).id, parse(zItemRulesPatch, req.body)))
 
   app.delete('/scheduled-visits/:id', async (req) => {
     const { id } = parse(zIdParam, req.params)
