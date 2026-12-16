@@ -1,6 +1,6 @@
 import { prisma, Prisma, type PhotoType, type Visit, type VisitModule } from '../db'
 import { nameKey } from '../lib/cities'
-import { fromDbDate, hourIn, minutesBetween, toDbDate } from '../lib/dates'
+import { fromDbDate, hourIn, minutesBetween, timeIn, toDbDate } from '../lib/dates'
 import { badRequest, conflict, forbidden, HttpError, notFound, ruleViolation } from '../lib/errors'
 import { distanceMeters, formatDistance } from '../lib/geo'
 import { isOfflineOp, opNow, opToday } from '../lib/moment'
@@ -117,6 +117,22 @@ const onLunch = (wd: LunchState) => !!wd.lunchStartedAt && !wd.lunchEndedAt
 function assertNotOnLunch(wd: LunchState) {
   if (onLunch(wd)) {
     throw ruleViolation('Você está no horário de almoço. Nenhuma atividade pode ser feita agora; a volta do almoço é a abertura do próximo cliente.', 'EM_ALMOCO')
+  }
+}
+
+/**
+ * Tempo mínimo de almoço: a volta (abrir, reabrir ou justificar um cliente) só depois dele, contado do início do almoço.
+ * Encerrar o roteiro não espera.
+ */
+function assertLunchMinimum(wd: LunchState, settings: Settings, at: Date) {
+  if (!onLunch(wd) || settings.lunchMinMinutes <= 0) return
+  const backAt = new Date(wd.lunchStartedAt!.getTime() + settings.lunchMinMinutes * 60_000)
+  if (at < backAt) {
+    throw ruleViolation(
+      `O almoço é de no mínimo ${settings.lunchMinMinutes} min (desde ${timeIn(wd.lunchStartedAt!)}). A volta fica liberada às ${timeIn(backAt)}.`,
+      'ALMOCO_MINIMO',
+      { lunchStartedAt: wd.lunchStartedAt, backAt, min: settings.lunchMinMinutes },
+    )
   }
 }
 
@@ -314,6 +330,7 @@ export async function getDayForPromotor(promotorId: string, date: string) {
       enforceVisitSequence: settings.enforceVisitSequence,
       afterPhotoWarningMinutes: settings.afterPhotoWarningMinutes,
       lunchBreakEnabled: settings.lunchBreakEnabled,
+      lunchMinMinutes: settings.lunchMinMinutes,
       lunchAlertMinutes: settings.lunchAlertMinutes,
       autoLunchHour: settings.autoLunchHour,
       requireCompleteRouteToEnd: settings.requireCompleteRouteToEnd,
@@ -661,6 +678,8 @@ async function openVisit(promotorId: string, visitId: string, loc: LocationInput
     throw conflict(mode === 'checkin' ? 'Esta visita não está pendente.' : 'Só é possível reabrir um atendimento concluído hoje.', 'STATUS_INVALIDO')
   }
   if (isClosed(visit.workDay)) throw conflict('O roteiro de hoje já foi encerrado.', 'ROTEIRO_ENCERRADO')
+  // Abrir (ou reabrir) durante o almoço é a volta do almoço: só depois do tempo mínimo
+  if (strict()) assertLunchMinimum(visit.workDay, settings, opNow())
 
   if (loc.mocked && settings.blockMockedLocation) {
     throw ruleViolation('Localização simulada detectada. Desative apps de GPS falso para continuar.', 'GPS_SIMULADO')
@@ -932,6 +951,7 @@ export async function justify(promotorId: string, visitId: string, input: { reas
   // Cliente fechado depois do almoço: a justificativa é a volta do almoço e precisa ser feita na cerca
   // deste cliente ou na do próximo cliente do roteiro
   if (strict() && onLunch(visit.workDay)) {
+    assertLunchMinimum(visit.workDay, settings, opNow())
     if (input.latitude == null || input.longitude == null) {
       throw ruleViolation('Ative o GPS: a volta do almoço precisa confirmar que você está no cliente.', 'LOCALIZACAO_OBRIGATORIA')
     }

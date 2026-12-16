@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Badge, Banner, Button, Card, EmptyState, ErrorView, LoadingView, Muted, Pressavel, ProgressBar, Screen, SectionTitle, showToast, styles, ToastHost } from '@/components/ui'
 import { CaixaFerramentas, type AcaoCaixa } from '@/features/promotor/CaixaFerramentas'
 import { ClienteDoDia } from '@/features/promotor/ClienteDoDia'
-import { dayClosed, onLunch, permissionLabels, useDay } from '@/features/promotor/DayContext'
+import { dayClosed, lunchBackAt, onLunch, permissionLabels, useDay, useLunchLock } from '@/features/promotor/DayContext'
 import { checkoutPendente, limparCheckout } from '@/features/promotor/momentoCheckout'
 import { PremiacaoCards, type PremiacaoView } from '@/features/promotor/PremiacaoCards'
 import { api, ApiError, errorMessage } from '@/lib/api'
@@ -53,6 +53,8 @@ export default function MeuDia() {
   const { reduzido } = useMovimento()
   const { day, requests, loading, error, refreshing, refresh, reload, tracking } = useDay()
   const [startingLunch, setStartingLunch] = useState(false)
+  // Tempo mínimo de almoço: até esta hora a volta (abertura do próximo cliente) fica travada
+  const lunchLock = useLunchLock(day)
   // Primeira abertura: liga a cascata até ela terminar; depois o que monta (um cliente novo, por exemplo) entra direto
   const [comCascata, setComCascata] = useState(() => !cascataTocou)
   const temDia = !!day
@@ -86,8 +88,15 @@ export default function MeuDia() {
     limparCheckout()
     sentir.sucesso()
     // Depois do horário das regras, o check-out de quem não almoçou abre o almoço (o dia já chega "em almoço")
-    if (onLunch(day)) showToast('Check-out feito: hora do almoço', `Almoço desde ${formatTime(day.workDay?.lunchStartedAt)}. A volta é a abertura do próximo cliente.`)
-    else showToast('Check-out feito', `${v.client.name} · ${formatMinutes(visitMinutes(v))}`)
+    if (onLunch(day)) {
+      const backAt = lunchBackAt(day)
+      showToast(
+        'Check-out feito: hora do almoço',
+        backAt
+          ? `Almoço desde ${formatTime(day.workDay?.lunchStartedAt)}. A volta (abertura do próximo cliente) fica liberada às ${formatTime(backAt.toISOString())}.`
+          : `Almoço desde ${formatTime(day.workDay?.lunchStartedAt)}. A volta é a abertura do próximo cliente.`,
+      )
+    } else showToast('Check-out feito', `${v.client.name} · ${formatMinutes(visitMinutes(v))}`)
   }, [day, focado])
 
   if (loading && !day) return <LoadingView text="Carregando seu roteiro..." />
@@ -109,6 +118,8 @@ export default function MeuDia() {
   const canStartLunch = canAct && day.rules.lunchBreakEnabled && started && !wd?.lunchStartedAt
   const lunchAlert = day.rules.lunchAlertMinutes ?? 0
   const lunchAlertText = lunchAlert > 0 ? `Se o almoço passar de ${formatLimit(lunchAlert)}, seu supervisor é avisado.` : null
+  const lunchMin = day.rules.lunchMinMinutes ?? 0
+  const lunchMinText = lunchMin > 0 ? `O almoço é de no mínimo ${formatLimit(lunchMin)}.` : null
   const dayOrderRequest = requests.find((r) => r.type === 'LIVRE_ORDEM_DIA' && r.status === 'PENDENTE')
   const openVisit = (v: Visit, open?: boolean) => router.push(open ? `/promotor/visita/${v.id}?abrir=1` : `/promotor/visita/${v.id}`)
   const trackingWarning = started && canAct ? (tracking.reason ?? (tracking.mode === 'background' ? null : trackingProblem[tracking.mode])) : null
@@ -162,7 +173,7 @@ export default function MeuDia() {
   }
 
   function startLunch() {
-    Alert.alert('Iniciar almoço?', ['Durante o almoço nenhuma atividade pode ser feita. A volta do almoço é a abertura do próximo cliente.', lunchAlertText].filter(Boolean).join(' '), [
+    Alert.alert('Iniciar almoço?', ['Durante o almoço nenhuma atividade pode ser feita. A volta do almoço é a abertura do próximo cliente.', lunchMinText, lunchAlertText].filter(Boolean).join(' '), [
       { text: 'Cancelar', style: 'cancel' },
       {
         text: 'Iniciar almoço',
@@ -248,7 +259,16 @@ export default function MeuDia() {
               <Card>
                 <Animated.View key={agora} entering={reduzido ? entradaFade : entradaTrocaSubindo} exiting={reduzido ? saidaFade : saidaTroca} style={{ gap: space.md }}>
                   <AgoraConteudo
-                    day={{ ended, lunch, started, allowExtra: day.rules.allowExtraVisits, closedAt: wd?.closedAt ?? wd?.endedAt ?? null, lunchStartedAt: wd?.lunchStartedAt ?? null }}
+                    day={{
+                      ended,
+                      lunch,
+                      started,
+                      allowExtra: day.rules.allowExtraVisits,
+                      closedAt: wd?.closedAt ?? wd?.endedAt ?? null,
+                      lunchStartedAt: wd?.lunchStartedAt ?? null,
+                      lunchBackAt: lunchLock ? lunchLock.toISOString() : null,
+                      lunchMin,
+                    }}
                     rules={day.rules}
                     inProgress={inProgress}
                     next={nextVisit}
@@ -357,7 +377,17 @@ function agoraDe({
   return null
 }
 
-type AgoraDay = { ended: boolean; lunch: boolean; started: boolean; allowExtra: boolean; closedAt: string | null; lunchStartedAt: string | null }
+type AgoraDay = {
+  ended: boolean
+  lunch: boolean
+  started: boolean
+  allowExtra: boolean
+  closedAt: string | null
+  lunchStartedAt: string | null
+  /** Tempo mínimo de almoço ainda correndo: hora em que a volta fica liberada */
+  lunchBackAt: string | null
+  lunchMin: number
+}
 
 /** Ícone e texto em cinza, lado a lado (lugar, passos, tempo). */
 function Info({ icone, children }: { icone: keyof typeof Ionicons.glyphMap; children: ReactNode }) {
@@ -437,12 +467,21 @@ function AgoraConteudo({
             {tasksOpen > 0 ? <Info icone="list-outline">{`${tasksOpen} ${tasksOpen === 1 ? 'atividade' : 'atividades'}`}</Info> : null}
           </View>
         ) : null}
-        {day.lunch ? (
+        {day.lunch && day.lunchBackAt ? (
+          <Muted>
+            O almoço é de no mínimo {formatLimit(day.lunchMin)}: a volta (abertura deste cliente) fica liberada às {formatTime(day.lunchBackAt)}.
+            {lunchAlertText ? ` ${lunchAlertText}` : ''}
+          </Muted>
+        ) : day.lunch ? (
           <Muted>A volta do almoço é a abertura deste cliente.{lunchAlertText ? ` ${lunchAlertText}` : ''}</Muted>
         ) : !day.started ? (
           <Muted>O roteiro e o horário de início do trabalho começam quando você abrir este atendimento.</Muted>
         ) : null}
-        <Button title={day.lunch ? 'Abrir atendimento (volta do almoço) →' : 'Abrir atendimento →'} onPress={() => onOpen(next, true)} />
+        <Button
+          title={day.lunchBackAt ? `Volta do almoço às ${formatTime(day.lunchBackAt)}` : day.lunch ? 'Abrir atendimento (volta do almoço) →' : 'Abrir atendimento →'}
+          disabled={!!day.lunchBackAt}
+          onPress={() => onOpen(next, true)}
+        />
       </>
     )
   }

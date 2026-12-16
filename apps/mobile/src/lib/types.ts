@@ -185,7 +185,9 @@ export interface DayRules {
   /** Aviso se a foto de depois sair antes deste tempo desde a foto de antes (0 = desligado). */
   afterPhotoWarningMinutes: number
   lunchBreakEnabled: boolean
-  /** Almoço acima deste tempo (min) gera alerta ao supervisor (0 = desligado). Não há tempo mínimo. */
+  /** A volta do almoço (abrir, reabrir ou justificar cliente) só depois deste tempo (min) desde o início (0 = desligado). */
+  lunchMinMinutes?: number
+  /** Almoço acima deste tempo (min) gera alerta ao supervisor (0 = desligado). */
   lunchAlertMinutes?: number
   /** A partir desta hora, o check-out de quem não abriu o almoço abre o almoço sozinho (0 = desligado). */
   autoLunchHour?: number

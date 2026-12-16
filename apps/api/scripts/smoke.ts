@@ -14,7 +14,7 @@ import { prisma } from '../src/db'
 import { env } from '../src/env'
 import { apply as applyInApp, RuleError, ruptureInfo, type Action as AppAction, type LocalState } from '../../mobile/src/lib/offline/engine'
 import { purgeClientOps } from '../src/lib/client-ops'
-import { addDays, hourIn, localDayRange, todayIn, toDbDate } from '../src/lib/dates'
+import { addDays, hourIn, localDayRange, timeIn, todayIn, toDbDate } from '../src/lib/dates'
 import { HttpError } from '../src/lib/errors'
 import { distanceMeters } from '../src/lib/geo'
 import { signSync } from '../src/routes/sync'
@@ -79,6 +79,9 @@ check('promotor não acessa painel', (await call(promotor, 'GET', '/admin/dashbo
 // O almoço automático no check-out depende do relógio: fica desligado no teste e é testado com a hora controlada
 // (promotor de teste, na seção do almoço)
 check('almoço automático desligado para o teste', (await call(admin, 'PUT', '/admin/settings', { values: { autoLunchHour: 0 } })).status === 200)
+// O tempo mínimo de almoço também: o teste volta do almoço na hora. A regra é testada com exceção por promotor (abaixo,
+// na volta do almoço, e em "Regras do app iguais às do servidor")
+check('tempo mínimo de almoço desligado para o teste', (await call(admin, 'PUT', '/admin/settings', { values: { lunchMinMinutes: 0 } })).status === 200)
 
 console.log('Roteiro do dia')
 const day = await call(promotor, 'GET', '/promotor/day')
@@ -224,6 +227,20 @@ check('só um almoço por dia', r.status === 409 && r.data.code === 'ALMOCO_JA_F
 console.log('Encerramento automático e reabertura do cliente')
 const afterFirst = (await call(promotor, 'GET', '/promotor/day')).data
 const nextVisit = afterFirst.visits.find((v: any) => v.id === afterFirst.nextVisitId)
+// Tempo mínimo de almoço (60 min, só para este promotor): a volta espera, com a hora da liberação na mensagem
+await call(admin, 'PUT', '/admin/settings', { values: { lunchMinMinutes: 60 }, promotorIds: [promotorId] })
+check('dia informa o tempo mínimo de almoço ao app', (await call(promotor, 'GET', '/promotor/day')).data.rules.lunchMinMinutes === 60)
+r = await call(promotor, 'POST', `/promotor/visits/${nextVisit.id}/checkin`, checkinForm(near(nextVisit.client)))
+const lunchBack = new Date(new Date(afterFirst.workDay.lunchStartedAt).getTime() + 60 * 60_000)
+check(
+  'volta do almoço antes do tempo mínimo recusada',
+  r.status === 422 && r.data.code === 'ALMOCO_MINIMO' && r.data.details?.min === 60 && new Date(r.data.details?.backAt).getTime() === lunchBack.getTime() && r.data.error.includes(timeIn(lunchBack)),
+  r.data,
+)
+r = await call(promotor, 'POST', `/promotor/visits/${nextVisit.id}/justify`, { reasonId: day.data.reasons[0].id, text: 'Loja fechada para balanço hoje.', ...near(nextVisit.client) })
+check('justificativa (volta do almoço) antes do tempo mínimo recusada', r.status === 422 && r.data.code === 'ALMOCO_MINIMO', r.data)
+check('recusa não encerrou o almoço', !(await call(promotor, 'GET', '/promotor/day')).data.workDay.lunchEndedAt)
+await call(admin, 'POST', '/admin/settings/overrides/clear', { promotorIds: [promotorId], keys: ['lunchMinMinutes'] })
 r = await call(promotor, 'POST', `/promotor/visits/${nextVisit.id}/checkin`, checkinForm(near(nextVisit.client)))
 check('abertura do próximo cliente encerrou o almoço', r.status === 200 && !!r.data.lunchEndedAt, r.data)
 const lastPhotoAt = new Date(Date.now() - 1000).toISOString()
@@ -2318,6 +2335,8 @@ console.log('Regras do app iguais às do servidor (o mesmo dia nos dois lados)')
   const extraClient = located.find((c) => !withMix.includes(c))
   check('há clientes com mix para o teste', withMix.length === 3 && !!extraClient, withMix.length)
   await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: withMix.map((c) => c.id) })
+  // Tempo mínimo de almoço ligado para este promotor: o app recebe a regra no dia e recusa igual ao servidor
+  await call(admin, 'PUT', '/admin/settings', { values: { lunchMinMinutes: 60 }, promotorIds: [pid] })
 
   const serverDay = async () => (await call(token, 'GET', '/promotor/day')).data
   const catalog = (await call(token, 'GET', '/promotor/offline-catalog')).data
@@ -2438,6 +2457,12 @@ console.log('Regras do app iguais às do servidor (o mesmo dia nos dois lados)')
     await lunch()
     await lunch() // de novo
     await photo(0, 'VENCIMENTO') // atendimento já encerrado
+    await checkin(1) // volta do almoço antes do tempo mínimo
+    await justify(1) // idem, pela justificativa
+    // Passa a hora: o almoço começou há 61 min nos dois lados
+    const lunchStartedAt = new Date(Date.now() - 61 * 60_000)
+    await prisma.workDay.update({ where: { id: state.day.workDay!.id }, data: { lunchStartedAt } })
+    state.day.workDay!.lunchStartedAt = lunchStartedAt.toISOString()
     await justify(1, true) // na volta do almoço, longe do cliente
     await justify(1)
 
@@ -2458,6 +2483,7 @@ console.log('Regras do app iguais às do servidor (o mesmo dia nos dois lados)')
     await checkin(0) // roteiro encerrado
   }
   await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: [] })
+  await call(admin, 'POST', '/admin/settings/overrides/clear', { promotorIds: [pid] })
 }
 
 await prisma.$disconnect()

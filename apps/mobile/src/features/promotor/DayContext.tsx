@@ -162,6 +162,30 @@ export function onLunch(day: Day | null | undefined) {
   return !!day?.workDay?.lunchStartedAt && !day.workDay.lunchEndedAt
 }
 
+/** Tempo mínimo de almoço: a hora em que a volta fica liberada (null sem almoço aberto ou com a regra desligada). */
+export function lunchBackAt(day: Day | null | undefined) {
+  const min = day?.rules.lunchMinMinutes ?? 0
+  if (!onLunch(day) || min <= 0) return null
+  return new Date(new Date(day!.workDay!.lunchStartedAt!).getTime() + min * 60_000)
+}
+
+/**
+ * Volta do almoço ainda travada pelo tempo mínimo: devolve a hora da liberação, ou null quando já pode voltar. A tela
+ * se atualiza sozinha nessa hora (abrir, reabrir e justificar cliente voltam a valer).
+ */
+export function useLunchLock(day: Day | null | undefined) {
+  const backAt = lunchBackAt(day)
+  const ms = backAt?.getTime() ?? 0
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    const wait = ms - Date.now()
+    if (!ms || wait <= 0) return
+    const timer = setTimeout(() => setTick((t) => t + 1), wait + 500)
+    return () => clearTimeout(timer)
+  }, [ms])
+  return backAt && Date.now() < ms ? backAt : null
+}
+
 export const permissionLabels: Record<string, string> = {
   CHECKIN_FORA_CERCA: 'Liberar cerca eletrônica do cliente',
   CERCA_LIVRE_DIA: 'Liberar cerca eletrônica do dia',

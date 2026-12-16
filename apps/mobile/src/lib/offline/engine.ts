@@ -186,6 +186,27 @@ function assertNotOnLunch(day: Day) {
   }
 }
 
+/** HH:MM no relógio do celular. */
+const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+
+/**
+ * Tempo mínimo de almoço: a volta (abrir, reabrir ou justificar um cliente) só depois dele, contado do início do almoço.
+ * Encerrar o roteiro não espera.
+ */
+function assertLunchMinimum(day: Day, at: Date) {
+  const min = day.rules.lunchMinMinutes ?? 0
+  if (!onLunch(day) || min <= 0) return
+  const startedAt = new Date(day.workDay!.lunchStartedAt!)
+  const backAt = new Date(startedAt.getTime() + min * 60_000)
+  if (at < backAt) {
+    throw ruleViolation(`O almoço é de no mínimo ${min} min (desde ${hhmm(startedAt)}). A volta fica liberada às ${hhmm(backAt)}.`, 'ALMOCO_MINIMO', {
+      lunchStartedAt: startedAt.toISOString(),
+      backAt: backAt.toISOString(),
+      min,
+    })
+  }
+}
+
 function assertPhotoStep(visit: Visit) {
   if (!modulesOf(visit).includes('FOTOS')) throw ruleViolation('Este atendimento não tem a etapa de fotos de antes, depois e ruptura.', 'ETAPA_INEXISTENTE')
 }
@@ -395,6 +416,8 @@ export function apply(current: LocalState, action: Action, at: Date, opts: Apply
       throw conflict(mode === 'checkin' ? 'Esta visita não está pendente.' : 'Só é possível reabrir um atendimento concluído hoje.', 'STATUS_INVALIDO')
     }
     if (check && dayClosed(day)) throw conflict('O roteiro de hoje já foi encerrado.', 'ROTEIRO_ENCERRADO')
+    // Abrir (ou reabrir) durante o almoço é a volta do almoço: só depois do tempo mínimo
+    if (check) assertLunchMinimum(day, at)
     if (check && loc.mocked && rules.blockMockedLocation) {
       throw ruleViolation('Localização simulada detectada. Desative apps de GPS falso para continuar.', 'GPS_SIMULADO')
     }
@@ -697,6 +720,7 @@ export function apply(current: LocalState, action: Action, at: Date, opts: Apply
     // na do próximo cliente do roteiro
     const lunch = onLunch(day)
     if (check && lunch) {
+      assertLunchMinimum(day, at)
       if (input.latitude == null || input.longitude == null) {
         throw ruleViolation('Ative o GPS: a volta do almoço precisa confirmar que você está no cliente.', 'LOCALIZACAO_OBRIGATORIA')
       }

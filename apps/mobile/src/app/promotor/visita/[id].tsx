@@ -20,7 +20,7 @@ import {
   type EstadoPasso,
   type TomContador,
 } from '@/features/promotor/Atendimento'
-import { dayClosed, onLunch, permissionLabels, useDay } from '@/features/promotor/DayContext'
+import { dayClosed, onLunch, permissionLabels, useDay, useLunchLock } from '@/features/promotor/DayContext'
 import { avisarCheckout } from '@/features/promotor/momentoCheckout'
 import { PhotoInfoSheet, type PhotoExtra } from '@/features/promotor/PhotoInfoSheet'
 import { ProductPicker } from '@/features/promotor/ProductPicker'
@@ -128,6 +128,8 @@ export default function VisitaScreen() {
   const { id, abrir } = useLocalSearchParams<{ id: string; abrir?: string }>()
   const router = useRouter()
   const { day, reload: reloadDay } = useDay()
+  // Tempo mínimo de almoço: até esta hora não dá para abrir, reabrir nem justificar cliente (a volta do almoço)
+  const lunchLock = useLunchLock(day)
   // papi: a mesma chamada à API, que sem internet responde com a cópia do dia guardada no celular e guarda as ações para
   // enviar depois (lib/offline/promotor.ts)
   const query = useQuery(() => papi<Visit>(`/promotor/visits/${id}`), [id])
@@ -205,6 +207,10 @@ export default function VisitaScreen() {
   const pendingRequests = visit.requests?.filter((r) => r.status === 'PENDENTE') ?? []
   const dayEnded = dayClosed(day)
   const lunch = onLunch(day)
+  const lunchSince = `Você está em almoço desde ${formatTime(day.workDay?.lunchStartedAt)}.`
+  const lunchLockText = lunchLock
+    ? `O almoço é de no mínimo ${rules.lunchMinMinutes} min. A volta fica liberada às ${formatTime(lunchLock.toISOString())}.`
+    : ''
   const isNext = day.nextVisitId === visit.id
   const blockedByOrder =
     rules.enforceRouteOrder &&
@@ -331,6 +337,7 @@ export default function VisitaScreen() {
       case 'PRODUTO_FORA_DO_MIX':
         return Alert.alert('Produto fora do mix', e.message)
       case 'EM_ALMOCO':
+      case 'ALMOCO_MINIMO':
         void refreshAll()
         return Alert.alert('Horário de almoço', e.message)
       case 'LOCALIZACAO_OBRIGATORIA':
@@ -399,6 +406,8 @@ export default function VisitaScreen() {
    * A ordem do roteiro não vale para reabrir um cliente já atendido.
    */
   async function checkin(mode: OpenMode = 'checkin') {
+    // Antes do GPS e da câmera, para não tirar a foto da fachada à toa
+    if (lunchLock) return Alert.alert('Horário de almoço', lunchLockText)
     if (mode === 'checkin' && blockedByOrder) return askOrderChange()
     const failTitle = mode === 'reopen' ? 'Atendimento não reaberto' : 'Atendimento não aberto'
     setBusy(mode)
@@ -875,7 +884,7 @@ export default function VisitaScreen() {
                   icone="restaurant-outline"
                   tom="ambar"
                   titulo="O almoço começa no check-out"
-                  texto={`Já passou das ${autoLunchHour}h e você ainda não fez a pausa. Ao concluir a visita, o almoço começa automaticamente.`}
+                  texto={`Já passou das ${autoLunchHour}h e você ainda não fez a pausa. Ao concluir a visita, o almoço começa automaticamente${(rules.lunchMinMinutes ?? 0) > 0 ? `, com no mínimo ${rules.lunchMinMinutes} min` : ''}.`}
                 />
               ) : null}
               <Field label="Observações do atendimento" opcional value={notes} onChangeText={setNotes} multiline placeholder="Escreva uma observação" />
@@ -1070,7 +1079,7 @@ export default function VisitaScreen() {
               {lunch ? (
                 <Banner
                   tone="warning"
-                  text={`Você está em almoço desde ${formatTime(day.workDay?.lunchStartedAt)}. Abrir este atendimento (ou justificá-lo) encerra o almoço. A justificativa precisa ser feita na cerca deste cliente ou do próximo do roteiro.`}
+                  text={`${lunchSince} ${lunchLock ? `${lunchLockText} Depois disso, abrir` : 'Abrir'} este atendimento (ou justificá-lo) encerra o almoço. A justificativa precisa ser feita na cerca deste cliente ou do próximo do roteiro.`}
                 />
               ) : null}
               {blockedByOrder && nextVisit ? (
@@ -1080,7 +1089,12 @@ export default function VisitaScreen() {
                 />
               ) : null}
               {needsFacade ? <Muted>Para abrir o atendimento você precisa estar na loja e tirar a foto da fachada.</Muted> : null}
-              <Button title={needsFacade ? 'Abrir atendimento (foto da fachada)' : 'Abrir atendimento'} onPress={() => void checkin('checkin')} loading={busy === 'checkin'} />
+              <Button
+                title={lunchLock ? `Volta do almoço às ${formatTime(lunchLock.toISOString())}` : needsFacade ? 'Abrir atendimento (foto da fachada)' : 'Abrir atendimento'}
+                onPress={() => void checkin('checkin')}
+                loading={busy === 'checkin'}
+                disabled={!!lunchLock}
+              />
               {buscandoGps && busy === 'checkin' ? <AvisoGps /> : null}
               {blockedByOrder ? (
                 <>
@@ -1157,13 +1171,14 @@ export default function VisitaScreen() {
 
         {canReopen ? (
           <View style={{ gap: space.sm }}>
-            {lunch ? <Banner tone="warning" text={`Você está em almoço desde ${formatTime(day.workDay?.lunchStartedAt)}. Reabrir este cliente encerra o almoço.`} /> : null}
+            {lunch ? <Banner tone="warning" text={`${lunchSince} ${lunchLock ? `${lunchLockText} Depois disso, reabrir` : 'Reabrir'} este cliente encerra o almoço.`} /> : null}
             <Muted>Voltou a este cliente? Reabra e continue de onde parou.{needsFacade ? ' É preciso estar na loja e tirar a foto da fachada.' : ''}</Muted>
             <Button
               title={needsFacade ? 'Reabrir atendimento (foto da fachada)' : 'Reabrir atendimento'}
               variant="secondary"
               onPress={() => void checkin('reopen')}
               loading={busy === 'reopen'}
+              disabled={!!lunchLock}
             />
             {buscandoGps && busy === 'reopen' ? <AvisoGps /> : null}
           </View>
@@ -1180,7 +1195,8 @@ export default function VisitaScreen() {
           <Animated.View layout={lugar} style={{ marginTop: space.md }}>
             <ListaAcoes
               acoes={[
-                { titulo: 'Justificar não atendimento', onPress: () => setJustifyOpen(true) },
+                // No almoço a justificativa é a volta: espera o tempo mínimo, como a abertura
+                { titulo: 'Justificar não atendimento', onPress: () => setJustifyOpen(true), disabled: !!lunchLock },
                 ...(visit.status === 'PENDENTE' ? [{ titulo: 'Pedir troca deste cliente', onPress: () => goRequest('SUBSTITUIR_CLIENTE') }] : []),
                 ...(visit.status === 'PENDENTE' && visit.origin === 'EXTRA'
                   ? [{ titulo: 'Remover cliente extra', onPress: removeExtra, perigo: true, disabled: busy === 'remove' }]

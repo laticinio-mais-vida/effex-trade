@@ -11,6 +11,11 @@ export function hourIn(timezone = env.timezone, at = new Date()) {
   return Number(hour ?? 0)
 }
 
+/** Horário local (HH:MM) no fuso da operação. */
+export function timeIn(at: Date, timezone = env.timezone) {
+  return new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at)
+}
+
 /** Converte AAAA-MM-DD para o Date usado nas colunas @db.Date (meia-noite UTC). */
 export function toDbDate(date: string) {
   return new Date(`${date}T00:00:00.000Z`)
