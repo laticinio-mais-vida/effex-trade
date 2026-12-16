@@ -550,11 +550,11 @@ export type Frequency = { type: FrequencyType; interval: number | null; startDat
  * geofence e routeOrder: botões do cliente neste dia (cerca eletrônica e ordem do roteiro; ligado = a regra vale).
  */
 export type RouteClient = LocatedClient & { frequency: Frequency; modules: VisitModule[]; outsideArea?: boolean; geofence: boolean; routeOrder: boolean }
-/** Botões do dia da semana no roteiro fixo: cerca eletrônica, ordem do roteiro e tempo mínimo de almoço (ligado = a regra vale). */
-export type RouteDayRules = { geofence: boolean; routeOrder: boolean; lunchMinimum: boolean }
+/** Botões do dia da semana no roteiro fixo: cerca eletrônica, ordem do roteiro e almoço automático (ligado = a regra vale). */
+export type RouteDayRules = { geofence: boolean; routeOrder: boolean; autoLunch: boolean }
 export type RouteDay = { weekday: number; rules: RouteDayRules; clients: RouteClient[] }
-/** O que as Regras do promotor dizem sobre os botões: raio da cerca, dias com ordem obrigatória, tempo mínimo de almoço (0 = sem). */
-export type RouteRulesContext = { geofenceRadiusMeters: number; orderWeekdays: number[]; lunchMinMinutes: number }
+/** O que as Regras do promotor dizem sobre os botões: raio da cerca, dias com ordem obrigatória, hora do almoço automático (0 = sem). */
+export type RouteRulesContext = { geofenceRadiusMeters: number; orderWeekdays: number[]; autoLunchHour: number }
 /** Data em que o cliente foi tirado do roteiro só naquele dia (nas outras semanas continua). */
 export type RouteSkip = { id: string; clientId: string; date: string }
 /** Visita pontual: o cliente entra só numa data no dia do promotor, fora do roteiro fixo (no fim da lista, sem ordem). */
@@ -585,7 +585,7 @@ export type TodayRouteUpdate = {
   reordered: boolean
   /** Continuam no dia com a cerca ou a ordem mudada nos botões do cliente (pendentes e em atendimento) */
   rules: Ref[]
-  /** Os botões do dia (cerca, ordem, tempo mínimo de almoço) mudaram */
+  /** Os botões do dia (cerca, ordem, almoço automático) mudaram */
   dayRules: boolean
 }
 

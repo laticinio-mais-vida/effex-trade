@@ -2486,7 +2486,7 @@ console.log('Regras do app iguais às do servidor (o mesmo dia nos dois lados)')
   await call(admin, 'POST', '/admin/settings/overrides/clear', { promotorIds: [pid] })
 }
 
-console.log('Botões de Roteiros: cerca, ordem e tempo mínimo de almoço (no dia e em cada cliente)')
+console.log('Botões de Roteiros: cerca, ordem e almoço automático (no dia e em cada cliente)')
 {
   const tokenFor = (user: { id: string; role: string; name: string }) => {
     const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url')
@@ -2499,21 +2499,24 @@ console.log('Botões de Roteiros: cerca, ordem e tempo mínimo de almoço (no di
   const token = tokenFor({ id: pid, role: 'PROMOTOR', name: 'Promotor Botões' })
   const located = ((await call(admin, 'GET', '/admin/clients?pageSize=200&located=true&state=BA&city=Salvador')).data.items as any[]).filter((c) => !c.geofenceExempt && c.active)
   const [ca, cb, cc, cd, cExtra] = located
-  // Tempo mínimo de almoço ligado em Regras para este promotor: o botão do dia é que desliga
-  await call(admin, 'PUT', '/admin/settings', { values: { lunchMinMinutes: 60 }, promotorIds: [pid] })
+  // Almoço automático em Regras para este promotor a partir da hora atual (à meia-noite não dá para testar: a regra
+  // começa em 1h); o botão do dia é que desliga
+  const hourNow = hourIn(env.timezone)
+  const autoHour = Math.max(1, hourNow)
+  await call(admin, 'PUT', '/admin/settings', { values: { autoLunchHour: autoHour }, promotorIds: [pid] })
 
   let route = (await call(admin, 'GET', `/admin/routes/${pid}`)).data
   check(
     'roteiro novo: botões do dia ligados e Regras do promotor junto',
-    route.weekdays.every((d: any) => d.rules.geofence && d.rules.routeOrder && d.rules.lunchMinimum) &&
-      route.rulesContext?.lunchMinMinutes === 60 &&
+    route.weekdays.every((d: any) => d.rules.geofence && d.rules.routeOrder && d.rules.autoLunch) &&
+      route.rulesContext?.autoLunchHour === autoHour &&
       route.rulesContext.orderWeekdays.includes(weekday) &&
       route.rulesContext.geofenceRadiusMeters > 0,
     route.rulesContext,
   )
   r = await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, {
     items: [{ clientId: ca.id, geofence: false }, { clientId: cb.id, routeOrder: false }, { clientId: cc.id }, { clientId: cd.id }],
-    rules: { geofence: true, routeOrder: true, lunchMinimum: false },
+    rules: { geofence: true, routeOrder: true, autoLunch: false },
   })
   check('painel grava os botões do dia e dos clientes com o roteiro', r.status === 200, r.data)
   route = (await call(admin, 'GET', `/admin/routes/${pid}`)).data
@@ -2521,13 +2524,13 @@ console.log('Botões de Roteiros: cerca, ordem e tempo mínimo de almoço (no di
   const flags = (list: any[]) => list.map((c: any) => `${c.geofence ? 'C' : 'c'}${c.routeOrder ? 'O' : 'o'}`).join()
   check(
     'botões gravados',
-    wdRoute.rules.lunchMinimum === false && wdRoute.rules.geofence && wdRoute.rules.routeOrder && flags(wdRoute.clients) === 'cO,Co,CO,CO',
+    wdRoute.rules.autoLunch === false && wdRoute.rules.geofence && wdRoute.rules.routeOrder && flags(wdRoute.clients) === 'cO,Co,CO,CO',
     { rules: wdRoute.rules, clients: flags(wdRoute.clients) },
   )
   // Quem salva sem os botões (só a lista de clientes) não apaga os que já estavam
   await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: [ca.id, cb.id, cc.id, cd.id] })
   wdRoute = (await call(admin, 'GET', `/admin/routes/${pid}`)).data.weekdays.find((d: any) => d.weekday === weekday)
-  check('salvar sem os botões mantém os gravados', wdRoute.rules.lunchMinimum === false && flags(wdRoute.clients) === 'cO,Co,CO,CO', { rules: wdRoute.rules, clients: flags(wdRoute.clients) })
+  check('salvar sem os botões mantém os gravados', wdRoute.rules.autoLunch === false && flags(wdRoute.clients) === 'cO,Co,CO,CO', { rules: wdRoute.rules, clients: flags(wdRoute.clients) })
 
   const bDay = async () => (await call(token, 'GET', '/promotor/day')).data
   let d = await bDay()
@@ -2542,9 +2545,9 @@ console.log('Botões de Roteiros: cerca, ordem e tempo mínimo de almoço (no di
       vc.client.geofenceExempt === false &&
       d.nextVisitId === va.id &&
       d.rules.enforceRouteOrder === true &&
-      d.rules.lunchMinMinutes === 0 &&
-      d.workDay.lunchMinimumOff === true,
-    { next: d.nextVisitId, rules: d.rules.lunchMinMinutes, va: va.geofenceOff, vb: vb.routeOrderOff },
+      d.rules.autoLunchHour === 0 &&
+      d.workDay.autoLunchOff === true,
+    { next: d.nextVisitId, autoLunchHour: d.rules.autoLunchHour, va: va.geofenceOff, vb: vb.routeOrderOff },
   )
   r = await call(token, 'POST', `/promotor/visits/${vc.id}/checkin`, checkinForm(near(vc.client)))
   check('cliente com a ordem ligada segue a ordem', r.status === 409 && r.data.code === 'FORA_DA_ORDEM', r.data)
@@ -2552,7 +2555,7 @@ console.log('Botões de Roteiros: cerca, ordem e tempo mínimo de almoço (no di
   check('cliente com a ordem desligada abre fora da sequência', r.status === 200 && r.data.status === 'EM_ATENDIMENTO', r.data)
   await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'DISPENSA_FOTOS', visitId: vb.id })
   r = await call(token, 'POST', `/promotor/visits/${vb.id}/checkout`, near(vb.client))
-  check('teste: atendimento fora da ordem encerrado', r.status === 200, r.data)
+  check('almoço automático desligado no dia: o check-out depois da hora não abre o almoço', r.status === 200 && !r.data.lunchStartedAt, r.data)
   r = await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'LIVRE_ORDEM_CLIENTE', visitId: vc.id })
   check('liberar da ordem um cliente com a ordem ligada continua valendo', r.status === 200, r.data)
   r = await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'CHECKIN_FORA_CERCA', visitId: va.id })
@@ -2571,19 +2574,25 @@ console.log('Botões de Roteiros: cerca, ordem e tempo mínimo de almoço (no di
   r = await call(token, 'POST', `/promotor/visits/${va.id}/checkout`, farA)
   check('cerca desligada no cliente: check-out de longe', r.status === 200 && r.data.status === 'CONCLUIDA', r.data)
 
-  r = await call(token, 'POST', '/promotor/lunch/start', near(ca))
-  check('teste: almoço aberto', r.status === 200, r.data)
+  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, { autoLunch: true })
+  d = await bDay()
+  check(
+    'supervisor liga o almoço automático do dia: vale hoje',
+    r.status === 200 && r.data.rules.autoLunch === true && r.data.today?.dayRules === true && d.rules.autoLunchHour === autoHour && d.workDay.autoLunchOff === false,
+    { r: r.data, rules: d.rules.autoLunchHour },
+  )
   r = await call(token, 'POST', `/promotor/visits/${vc.id}/checkin`, checkinForm(near(vc.client)))
-  check('almoço desligado no dia: a volta não espera o tempo mínimo', r.status === 200 && r.data.status === 'EM_ATENDIMENTO', r.data)
+  check('teste: terceiro atendimento aberto', r.status === 200 && r.data.status === 'EM_ATENDIMENTO', r.data)
   await call(supervisor, 'POST', '/supervisor/permissions', { promotorId: pid, type: 'DISPENSA_FOTOS', visitId: vc.id })
   r = await call(token, 'POST', `/promotor/visits/${vc.id}/checkout`, near(vc.client))
-  check('teste: terceiro atendimento encerrado', r.status === 200, r.data)
+  if (hourNow >= 1) check('almoço automático ligado: o check-out depois da hora abre o almoço', r.status === 200 && !!r.data.lunchStartedAt, r.data)
+  else console.log('  (almoço automático: pulado, o teste rodou à meia-noite)')
 
   // App do supervisor: o roteiro fixo com os botões, e cada botão grava na hora (e vale hoje)
   r = await call(supervisor, 'GET', `/supervisor/promotores/${pid}/route`)
   const appDay = r.data.weekdays?.find((x: any) => x.weekday === weekday)
-  check('app do supervisor recebe o roteiro fixo com os botões', r.status === 200 && appDay?.rules.lunchMinimum === false && flags(appDay.clients) === 'cO,Co,CO,CO', r.data)
-  check('app do supervisor sabe o que as Regras dizem', r.data.rulesContext?.lunchMinMinutes === 60, r.data.rulesContext)
+  check('app do supervisor recebe o roteiro fixo com os botões', r.status === 200 && appDay?.rules.autoLunch === true && flags(appDay.clients) === 'cO,Co,CO,CO', r.data)
+  check('app do supervisor sabe o que as Regras dizem', r.data.rulesContext?.autoLunchHour === autoHour, r.data.rulesContext)
   r = await call(supervisor2, 'GET', `/supervisor/promotores/${pid}/route`)
   check('supervisor de outra equipe não vê o roteiro', r.status === 404, r.data)
   r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, {})
@@ -2591,7 +2600,7 @@ console.log('Botões de Roteiros: cerca, ordem e tempo mínimo de almoço (no di
   r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, { geofence: false })
   check(
     'supervisor desliga a cerca do dia: vale hoje',
-    r.status === 200 && r.data.rules.geofence === false && r.data.rules.lunchMinimum === false && r.data.today?.dayRules === true,
+    r.status === 200 && r.data.rules.geofence === false && r.data.rules.autoLunch === true && r.data.today?.dayRules === true,
     r.data,
   )
   d = await bDay()
@@ -2636,7 +2645,7 @@ console.log('Botões de Roteiros: cerca, ordem e tempo mínimo de almoço (no di
   )
 
   // Limpeza: dia de volta ao padrão (tudo ligado apaga a linha) e roteiro vazio
-  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, { geofence: true, routeOrder: true, lunchMinimum: true })
+  r = await call(supervisor, 'PUT', `/supervisor/promotores/${pid}/route-days/${weekday}/rules`, { geofence: true, routeOrder: true, autoLunch: true })
   check('tudo ligado volta ao padrão', r.status === 200 && (await prisma.routeDayRule.count({ where: { promotorId: pid } })) === 0, r.data)
   await call(admin, 'PUT', `/admin/routes/${pid}/${weekday}`, { clientIds: [] })
   await call(admin, 'POST', '/admin/settings/overrides/clear', { promotorIds: [pid] })

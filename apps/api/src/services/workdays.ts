@@ -152,7 +152,7 @@ export type TodayRouteUpdate = {
   reordered: boolean
   /** Continuam no dia com a cerca ou a ordem mudada nos botões do cliente (pendentes e em atendimento) */
   rules: DayClient[]
-  /** Os botões do dia (cerca, ordem, tempo mínimo de almoço) mudaram */
+  /** Os botões do dia (cerca, ordem, almoço automático) mudaram */
   dayRules: boolean
 }
 
@@ -179,7 +179,7 @@ export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: Pla
   if (workDay.closedAt || workDay.endedAt) return { ...result, closed: true }
 
   const dayColumns = workDayRuleColumns(await dayRuleFor(tx, promotorId, workDay.date.getUTCDay()))
-  if (dayColumns.geofenceOff !== workDay.geofenceOff || dayColumns.routeOrderOff !== workDay.routeOrderOff || dayColumns.lunchMinimumOff !== workDay.lunchMinimumOff) {
+  if (dayColumns.geofenceOff !== workDay.geofenceOff || dayColumns.routeOrderOff !== workDay.routeOrderOff || dayColumns.autoLunchOff !== workDay.autoLunchOff) {
     await tx.workDay.update({ where: { id: workDay.id }, data: dayColumns })
     result.dayRules = true
   }

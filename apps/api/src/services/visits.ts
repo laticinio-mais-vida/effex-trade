@@ -108,8 +108,8 @@ function routeOrderAppliesOn(settings: Settings, date: string, workDay: { routeO
   return routeOrderEnforced(settings, date) && !workDay?.routeOrderWaived && !workDay?.routeOrderOff
 }
 
-/** Tempo mínimo de almoço do dia: o das Regras, ou nenhum com o botão do almoço desligado no dia em Roteiros. */
-const lunchMinutesOn = (settings: Settings, workDay: { lunchMinimumOff: boolean } | null) => (workDay?.lunchMinimumOff ? 0 : settings.lunchMinMinutes)
+/** Hora do almoço automático do dia: a das Regras, ou nenhuma (0) com o botão do almoço desligado no dia em Roteiros. */
+const autoLunchHourOn = (settings: Settings, workDay: { autoLunchOff: boolean } | null) => (workDay?.autoLunchOff ? 0 : settings.autoLunchHour)
 
 /** Avisa o supervisor (push) do check-in fora da cerca. No app aberto, o pedido já aparece na caixa de liberações. */
 async function notifyGeofenceRequest(promotorId: string, clientName: string, distance: number) {
@@ -143,8 +143,8 @@ function assertNotOnLunch(wd: LunchState) {
  * Tempo mínimo de almoço: a volta (abrir, reabrir ou justificar um cliente) só depois dele, contado do início do almoço.
  * Encerrar o roteiro não espera.
  */
-function assertLunchMinimum(wd: LunchState & { lunchMinimumOff: boolean }, settings: Settings, at: Date) {
-  const min = lunchMinutesOn(settings, wd)
+function assertLunchMinimum(wd: LunchState, settings: Settings, at: Date) {
+  const min = settings.lunchMinMinutes
   if (!onLunch(wd) || min <= 0) return
   const backAt = new Date(wd.lunchStartedAt!.getTime() + min * 60_000)
   if (at < backAt) {
@@ -344,12 +344,12 @@ export async function getDayForPromotor(promotorId: string, date: string) {
           /** Cerca eletrônica liberada pelo supervisor no dia inteiro */
           geofenceWaived: workDay.geofenceWaived,
           /**
-           * Botões do dia em Roteiros. A ordem e o almoço já vêm aplicados em rules (enforceRouteOrder, lunchMinMinutes) e a
+           * Botões do dia em Roteiros. A ordem e o almoço já vêm aplicados em rules (enforceRouteOrder, autoLunchHour) e a
            * cerca em cada visita (client.geofenceExempt); a cerca vai aqui também para o cliente extra incluído sem internet
            */
           geofenceOff: workDay.geofenceOff,
           routeOrderOff: workDay.routeOrderOff,
-          lunchMinimumOff: workDay.lunchMinimumOff,
+          autoLunchOff: workDay.autoLunchOff,
           /** Última vez que o promotor reabriu o roteiro depois de encerrado */
           reopenedAt: lastReopen?.reopenedAt ?? null,
         }
@@ -361,9 +361,9 @@ export async function getDayForPromotor(promotorId: string, date: string) {
       enforceVisitSequence: settings.enforceVisitSequence,
       afterPhotoWarningMinutes: settings.afterPhotoWarningMinutes,
       lunchBreakEnabled: settings.lunchBreakEnabled,
-      lunchMinMinutes: lunchMinutesOn(settings, workDay),
+      lunchMinMinutes: settings.lunchMinMinutes,
       lunchAlertMinutes: settings.lunchAlertMinutes,
-      autoLunchHour: settings.autoLunchHour,
+      autoLunchHour: autoLunchHourOn(settings, workDay),
       requireCompleteRouteToEnd: settings.requireCompleteRouteToEnd,
       autoCloseForgottenVisit: settings.autoCloseForgottenVisit,
       requireGeofenceOnCheckout: settings.requireGeofenceOnCheckout,
@@ -514,17 +514,26 @@ export async function startLunch(promotorId: string, loc: LocationInput | null) 
 
 /**
  * Almoço automático: depois do horário das regras (padrão 12h), o check-out de quem ainda não abriu o almoço abre o
- * almoço no horário do check-out. Só com cliente pendente no roteiro, porque a volta do almoço é a abertura do próximo.
+ * almoço no horário do check-out. Só com cliente pendente no roteiro, porque a volta do almoço é a abertura do próximo,
+ * e não no dia com o almoço automático desligado em Roteiros.
  * Devolve o início do almoço, ou null se não abriu. No check-out feito offline vale o que o app decidiu e mostrou ao
  * promotor na hora (`appDecision`), com o roteiro que ele tinha no celular.
  */
-async function autoStartLunch(tx: Tx, settings: Settings, visit: Visit & { workDay: LunchState }, at: Date, loc: LocationInput | null, appDecision?: boolean) {
+async function autoStartLunch(
+  tx: Tx,
+  settings: Settings,
+  visit: Visit & { workDay: LunchState & { autoLunchOff: boolean } },
+  at: Date,
+  loc: LocationInput | null,
+  appDecision?: boolean,
+) {
   if (visit.workDay.lunchStartedAt) return null
   if (isOfflineOp() && appDecision !== undefined) {
     if (!appDecision) return null
   } else {
-    if (!settings.lunchBreakEnabled || settings.autoLunchHour === 0) return null
-    if (fromDbDate(visit.date) !== opToday() || hourIn(undefined, at) < settings.autoLunchHour) return null
+    const hour = autoLunchHourOn(settings, visit.workDay)
+    if (!settings.lunchBreakEnabled || hour === 0) return null
+    if (fromDbDate(visit.date) !== opToday() || hourIn(undefined, at) < hour) return null
     const pending = await tx.visit.count({ where: { workDayId: visit.workDayId, status: 'PENDENTE' } })
     if (pending === 0) return null
   }

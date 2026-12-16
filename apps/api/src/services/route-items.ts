@@ -72,7 +72,7 @@ async function scopedPromotor(user: AuthUser, promotorId: string) {
 }
 
 /**
- * Roteiro fixo do promotor com os botões de cada dia da semana (cerca, ordem e tempo mínimo de almoço) e de cada cliente
+ * Roteiro fixo do promotor com os botões de cada dia da semana (cerca, ordem e almoço automático) e de cada cliente
  * do dia (cerca e ordem), para a tela de regras do roteiro no app do supervisor.
  */
 export async function routeWithRules(user: AuthUser, promotorId: string) {

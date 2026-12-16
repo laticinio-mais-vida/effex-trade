@@ -585,7 +585,7 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
       promotor: { ...promotor, areas },
       weekdays: Array.from({ length: 7 }, (_, weekday) => ({
         weekday,
-        /** Botões do dia: cerca eletrônica, ordem do roteiro e tempo mínimo de almoço (ligado = a regra vale) */
+        /** Botões do dia: cerca eletrônica, ordem do roteiro e almoço automático (ligado = a regra vale) */
         rules: dayRules[weekday]!,
         clients: items.filter((i) => i.weekday === weekday).map((i) => ({
           ...serializeClient(i.client),
@@ -597,7 +597,7 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
           outsideArea: !inAreas(i.client, areas),
         })),
       })),
-      /** O que as Regras do promotor dizem sobre os botões (raio da cerca, dias com ordem, tempo mínimo de almoço) */
+      /** O que as Regras do promotor dizem sobre os botões (raio da cerca, dias com ordem, hora do almoço automático) */
       rulesContext,
       /** Datas de hoje em diante em que o cliente foi tirado do roteiro só naquele dia */
       skips,
@@ -686,7 +686,7 @@ export async function adminCadastrosRoutes(app: FastifyInstance) {
       .array(z.object({ clientId: zId, frequency: zFrequency.optional(), modules: zModules.optional(), geofence: z.boolean().optional(), routeOrder: z.boolean().optional() }))
       .max(100)
       .optional(),
-    /** Botões do dia (cerca, ordem, tempo mínimo de almoço); sem eles, ficam os gravados */
+    /** Botões do dia (cerca, ordem, almoço automático); sem eles, ficam os gravados */
     rules: zDayRules.optional(),
   }
 

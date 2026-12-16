@@ -81,8 +81,8 @@ const sameRoute = (a: RouteClient[], b: RouteClient[]) =>
 /** "toda quarta", "todo sábado" */
 const everyDay = (d: number) => `${d === 0 || d === 6 ? 'todo' : 'toda'} ${dayName(d)}`
 /** Botões do dia sem nada gravado: tudo ligado (as regras valem) */
-const ALL_ON: RouteDayRules = { geofence: true, routeOrder: true, lunchMinimum: true }
-const sameRules = (a: RouteDayRules, b: RouteDayRules) => a.geofence === b.geofence && a.routeOrder === b.routeOrder && a.lunchMinimum === b.lunchMinimum
+const ALL_ON: RouteDayRules = { geofence: true, routeOrder: true, autoLunch: true }
+const sameRules = (a: RouteDayRules, b: RouteDayRules) => a.geofence === b.geofence && a.routeOrder === b.routeOrder && a.autoLunch === b.autoLunch
 /** Cliente que entra num dia: cerca e ordem ligadas */
 const RULES_ON = { geofence: true, routeOrder: true } as const
 const onlyActivities = (modules: VisitModule[]) => modules.length === 1 && modules[0] === 'ATIVIDADES'
@@ -227,7 +227,7 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
   // Botões do dia mostrado e o que as Regras do promotor dizem sobre eles
   const dayRules = rulesOf(weekday)
   const orderInRules = !!query.data?.rulesContext.orderWeekdays.includes(weekday)
-  const lunchMin = query.data?.rulesContext.lunchMinMinutes ?? 0
+  const autoLunchHour = query.data?.rulesContext.autoLunchHour ?? 0
   const dayOrderOn = dayRules.routeOrder && orderInRules
   // Ajuste só vale enquanto o cliente está no dia mostrado
   const adjust = adjusting && list.some((c) => c.id === adjusting.client.id) ? adjusting : null
@@ -659,16 +659,16 @@ function RouteEditor({ promotorId, onPromotorChange }: { promotorId: string; onP
                     />
                     <DayRule
                       icon="restaurant-outline"
-                      name="Tempo mínimo de almoço"
-                      checked={dayRules.lunchMinimum && lunchMin > 0}
-                      disabled={lunchMin <= 0}
-                      onChange={(v) => setDayRule(weekday, { lunchMinimum: v })}
+                      name="Almoço automático"
+                      checked={dayRules.autoLunch && autoLunchHour > 0}
+                      disabled={autoLunchHour <= 0}
+                      onChange={(v) => setDayRule(weekday, { autoLunch: v })}
                       help={
-                        lunchMin <= 0
-                          ? 'Sem tempo mínimo de almoço em Regras.'
-                          : dayRules.lunchMinimum
-                            ? `A volta do almoço só depois de ${lunchMin} min.`
-                            : 'A volta do almoço não espera o tempo mínimo.'
+                        autoLunchHour <= 0
+                          ? 'Sem almoço automático em Regras.'
+                          : dayRules.autoLunch
+                            ? `Depois das ${autoLunchHour}h, o almoço começa sozinho no check-out de quem ainda não fez a pausa.`
+                            : 'O almoço não começa sozinho: o promotor inicia a pausa.'
                       }
                     />
                   </div>
@@ -1109,7 +1109,7 @@ function TodayUpdateNotice({ update, onClose }: { update: TodayRouteUpdate; onCl
             {update.removed.length > 0 && <li>Retirados: {names(update.removed)}.</li>}
             {update.changed.length > 0 && <li>Nova estrutura de atendimento: {names(update.changed)}.</li>}
             {update.reordered && <li>Os clientes pendentes seguem a nova ordem.</li>}
-            {update.dayRules && <li>Cerca eletrônica, ordem e almoço do dia atualizados.</li>}
+            {update.dayRules && <li>Cerca eletrônica, ordem e almoço automático do dia atualizados.</li>}
             {update.rules.length > 0 && <li>Cerca ou ordem mudada: {names(update.rules)}.</li>}
             {update.kept.length > 0 && (
               <li>

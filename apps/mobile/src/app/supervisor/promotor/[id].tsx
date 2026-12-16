@@ -198,11 +198,11 @@ export default function PromotorDia() {
   const orderApplies = !!day.routeOrderEnforced && !day.workDay?.routeOrderWaived && dayOpen
   const dayGeofenceWaived = !!day.workDay?.geofenceWaived
   const visitTypes = visit ? applicableTypes(visit, types, orderApplies, dayGeofenceWaived) : []
-  // Botões do dia desligados no roteiro fixo (cerca, ordem e almoço)
+  // Botões do dia desligados no roteiro fixo (cerca, ordem e almoço automático)
   const offToday = [
     day.workDay?.geofenceOff ? 'cerca eletrônica' : null,
     day.workDay?.routeOrderOff ? 'ordem de atendimento' : null,
-    day.workDay?.lunchMinimumOff ? 'tempo mínimo de almoço' : null,
+    day.workDay?.autoLunchOff ? 'almoço automático' : null,
   ].filter((x): x is string => !!x)
   // Atendimentos abertos fora da cerca, com o check-out esperando a liberação
   const awaitingGeofence = dayGeofenceWaived

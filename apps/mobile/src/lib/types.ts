@@ -237,11 +237,11 @@ export interface Day {
     geofenceWaived?: boolean
     /**
      * Botões do dia desligados em Roteiros: cerca eletrônica (já vem em client.geofenceExempt de cada visita), ordem do
-     * roteiro (rules.enforceRouteOrder já vem desligado) e tempo mínimo de almoço (rules.lunchMinMinutes já vem 0).
+     * roteiro (rules.enforceRouteOrder já vem desligado) e almoço automático (rules.autoLunchHour já vem 0).
      */
     geofenceOff?: boolean
     routeOrderOff?: boolean
-    lunchMinimumOff?: boolean
+    autoLunchOff?: boolean
   } | null
   rules: DayRules
   nextVisitId: string | null
@@ -441,7 +441,7 @@ export interface SupervisorDay {
     /** Botões do dia desligados em Roteiros */
     geofenceOff?: boolean
     routeOrderOff?: boolean
-    lunchMinimumOff?: boolean
+    autoLunchOff?: boolean
   } | null
   /** A ordem do roteiro é obrigatória neste dia pelas regras do promotor e pelo botão do dia em Roteiros (sem contar liberações). */
   routeOrderEnforced?: boolean
@@ -458,7 +458,8 @@ export interface SupervisorDay {
 export interface RouteDayRules {
   geofence: boolean
   routeOrder: boolean
-  lunchMinimum: boolean
+  /** Almoço automático (depois do horário de Regras, o check-out abre o almoço) */
+  autoLunch: boolean
 }
 
 /** Roteiro fixo do promotor com os botões de cada dia e de cada cliente (GET /supervisor/promotores/:id/route). */
@@ -482,8 +483,8 @@ export interface RouteWithRules {
       routeOrder: boolean
     }[]
   }[]
-  /** O que as Regras do promotor dizem: raio da cerca, dias com ordem obrigatória e tempo mínimo de almoço (0 = sem) */
-  rulesContext: { geofenceRadiusMeters: number; orderWeekdays: number[]; lunchMinMinutes: number }
+  /** O que as Regras do promotor dizem: raio da cerca, dias com ordem obrigatória e hora do almoço automático (0 = sem) */
+  rulesContext: { geofenceRadiusMeters: number; orderWeekdays: number[]; autoLunchHour: number }
 }
 
 /** Visita pontual: cliente incluído pelo supervisor num único dia do promotor, fora do roteiro fixo. */

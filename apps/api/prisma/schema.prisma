@@ -292,8 +292,9 @@ model RouteDayRule {
   /// Ordem do roteiro no dia. Desligada: os clientes podem ser atendidos em qualquer sequência. Só pesa quando a ordem é
   /// obrigatória no dia da semana em Regras
   routeOrder   Boolean  @default(true)
-  /// Tempo mínimo de almoço no dia. Desligado: a volta do almoço não espera. Só pesa quando há tempo mínimo em Regras
-  lunchMinimum Boolean  @default(true)
+  /// Almoço automático no dia (depois do horário de Regras, o check-out abre o almoço de quem ainda não fez a pausa).
+  /// Desligado: o almoço só começa quando o promotor inicia. Só pesa quando o almoço automático está ligado em Regras
+  autoLunch    Boolean  @default(true)
   updatedAt    DateTime @updatedAt
 
   @@id([promotorId, weekday])
@@ -370,10 +371,10 @@ model WorkDay {
   geofenceWaived Boolean @default(false)
   /// Regras do dia da semana desligadas no roteiro fixo (RouteDayRule), copiadas ao gerar o dia e de novo quando o roteiro
   /// muda: cerca eletrônica (check-in e check-out de qualquer lugar, sem atualizar a localização do cliente), ordem do
-  /// roteiro e tempo mínimo de almoço
-  geofenceOff     Boolean @default(false)
-  routeOrderOff   Boolean @default(false)
-  lunchMinimumOff Boolean @default(false)
+  /// roteiro e almoço automático
+  geofenceOff   Boolean @default(false)
+  routeOrderOff Boolean @default(false)
+  autoLunchOff  Boolean @default(false)
   createdAt  DateTime  @default(now())
 
   /// Quando o km percorrido (GPS) do dia foi calculado e gravado nas aberturas (vazio = ainda não calculado)

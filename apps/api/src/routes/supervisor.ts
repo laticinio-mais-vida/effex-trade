@@ -226,10 +226,10 @@ export async function supervisorRoutes(app: FastifyInstance) {
             closedAt: workDay.closedAt,
             routeOrderWaived: workDay.routeOrderWaived,
             geofenceWaived: workDay.geofenceWaived,
-            /** Botões do dia desligados em Roteiros (cerca, ordem e tempo mínimo de almoço) */
+            /** Botões do dia desligados em Roteiros (cerca, ordem e almoço automático) */
             geofenceOff: workDay.geofenceOff,
             routeOrderOff: workDay.routeOrderOff,
-            lunchMinimumOff: workDay.lunchMinimumOff,
+            autoLunchOff: workDay.autoLunchOff,
           }
         : null,
       /** Ordem obrigatória no dia: em Regras e no botão do dia em Roteiros (a liberação do supervisor vem em workDay) */
@@ -308,7 +308,7 @@ export async function supervisorRoutes(app: FastifyInstance) {
   /** Roteiro fixo do promotor com os botões de cada dia da semana e de cada cliente. */
   app.get('/promotores/:id/route', async (req) => routeWithRules(req.user, parse(zIdParam, req.params).id))
 
-  /** Liga ou desliga botões de um dia da semana: { geofence?, routeOrder?, lunchMinimum? }. */
+  /** Liga ou desliga botões de um dia da semana: { geofence?, routeOrder?, autoLunch? }. */
   app.put('/promotores/:id/route-days/:weekday/rules', async (req) => {
     const params = parse(z.object({ id: zId, weekday: z.coerce.number().int().min(0).max(6) }), req.params)
     return setDayRules(req.user, params.id, params.weekday, parse(zDayRulesPatch, req.body))

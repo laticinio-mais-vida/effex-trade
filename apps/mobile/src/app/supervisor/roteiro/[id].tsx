@@ -21,7 +21,7 @@ const aPartirDe = (d: number) => `${d === 0 || d === 6 ? 'do próximo' : 'da pr�
 
 /**
  * Cerca, ordem e almoço do roteiro fixo de um promotor (os mesmos botões de Roteiros no painel). Em cada dia da semana:
- * a cerca eletrônica, a ordem do roteiro e o tempo mínimo de almoço; em cada cliente do dia, a cerca e a ordem. Ligado =
+ * a cerca eletrônica, a ordem do roteiro e o almoço automático; em cada cliente do dia, a cerca e a ordem. Ligado =
  * a regra vale. Cada toque grava na hora e, sendo o dia de hoje, já vale no app do promotor. Os clientes e a ordem
  * deles continuam mudando no painel (a visita com recorrência inclui pelo Dia do promotor).
  */
@@ -65,7 +65,7 @@ export default function RoteiroFixo() {
   const ctx = data.rulesContext
   const ordemEmRegras = ctx.orderWeekdays.includes(dia)
   const ordemNoDia = wd.rules.routeOrder && ordemEmRegras
-  const tudoLigado = wd.rules.geofence && wd.rules.routeOrder && wd.rules.lunchMinimum
+  const tudoLigado = wd.rules.geofence && wd.rules.routeOrder && wd.rules.autoLunch
 
   /** Troca só o dia mostrado nos dados da tela (o botão já aparece mudado enquanto grava). */
   const mudarDia = (d: RouteWithRules, muda: (w: DiaRoteiro) => DiaRoteiro): RouteWithRules => ({
@@ -170,20 +170,20 @@ export default function RoteiroFixo() {
             </LinhaRegra>
             <LinhaRegra
               icone="restaurant-outline"
-              titulo="Tempo mínimo de almoço"
+              titulo="Almoço automático"
               texto={
-                ctx.lunchMinMinutes <= 0
-                  ? 'Sem tempo mínimo de almoço em Regras.'
-                  : wd.rules.lunchMinimum
-                    ? `A volta do almoço só depois de ${ctx.lunchMinMinutes} min.`
-                    : 'A volta do almoço não espera o tempo mínimo.'
+                ctx.autoLunchHour <= 0
+                  ? 'Sem almoço automático em Regras.'
+                  : wd.rules.autoLunch
+                    ? `Depois das ${ctx.autoLunchHour}h, o almoço começa sozinho no check-out de quem ainda não fez a pausa.`
+                    : 'O almoço não começa sozinho: o promotor inicia a pausa.'
               }
             >
               <Interruptor
-                ligado={wd.rules.lunchMinimum && ctx.lunchMinMinutes > 0}
-                desabilitado={ctx.lunchMinMinutes <= 0 || ocupado('dia-lunchMinimum')}
-                onChange={(v) => void mudarRegraDoDia({ lunchMinimum: v })}
-                rotulo={`Tempo mínimo de almoço ${todo(dia)}`}
+                ligado={wd.rules.autoLunch && ctx.autoLunchHour > 0}
+                desabilitado={ctx.autoLunchHour <= 0 || ocupado('dia-autoLunch')}
+                onChange={(v) => void mudarRegraDoDia({ autoLunch: v })}
+                rotulo={`Almoço automático ${todo(dia)}`}
               />
             </LinhaRegra>
           </View>
