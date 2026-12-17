@@ -1,7 +1,8 @@
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useRef, useState, type ReactNode } from 'react'
-import { Alert, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native'
+import { Alert, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native'
 import Animated, { LayoutAnimationConfig, useAnimatedRef } from 'react-native-reanimated'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import {
   Banner,
@@ -9,7 +10,6 @@ import {
   CabecalhoSecao,
   Carregando,
   CartaoItem,
-  CheckOption,
   EmptyState,
   ErroCarregar,
   Field,
@@ -21,50 +21,30 @@ import {
   Pressavel,
   ProgressBar,
   Screen,
-  Segmented,
   Sheet,
+  showToast,
   styles,
+  ToastHost,
   TopoMarca,
 } from '@/components/ui'
 import { ClientSearch } from '@/features/ClientSearch'
 import { ReorderList } from '@/features/ReorderList'
 import { LinhaVisita, type BotaoDoCliente } from '@/features/supervisor/LinhaVisita'
 import { RoteiroSemana, SeletorDia } from '@/features/supervisor/RoteiroSemana'
-import { DateChip, todo } from '@/features/supervisor/roteiro/campos'
+import { todo } from '@/features/supervisor/roteiro/campos'
+import { FolhaCliente, tituloFolha, type ModoFolha } from '@/features/supervisor/roteiro/FolhaCliente'
+import { IncluirClientes } from '@/features/supervisor/roteiro/IncluirClientes'
+import { useRoteiroFixo } from '@/features/supervisor/roteiro/useRoteiroFixo'
 import { MiniMapa } from '@/features/supervisor/RouteMap'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
 import { QUEUED_NOTICE, sendDecision } from '@/lib/offline/decisions'
-import {
-  addDays,
-  DEFAULT_MODULES,
-  formatDiaExtenso,
-  formatLongDate,
-  formatShortDay,
-  formatTime,
-  isDefaultStructure,
-  MODULE_ORDER,
-  moduleLabels,
-  placeOf,
-  structureLabel,
-  todayLocal,
-} from '@/lib/format'
+import { formatDiaExtenso, formatNumber, formatShortDay, formatTime, isDefaultStructure, placeOf, structureLabel, todayLocal } from '@/lib/format'
 import { cascata, entradaFade, entradaNumero, saidaFade, saidaNumero, transicaoPasso, useCascataLista, useMovimento } from '@/lib/motion'
-import {
-  DAYS_INTERVAL,
-  frequencyLabel,
-  intervalError,
-  nextVisits,
-  upcomingWeekdays,
-  WEEK_ORDER,
-  weekdayName,
-  weekdayOf,
-  weekdayShort,
-  weekOfMonthLabel,
-  WEEKS_SKIPPED,
-} from '@/lib/routeFrequency'
+import { fallsOn, WEEK_ORDER, weekdayOf } from '@/lib/routeFrequency'
+import { distanceMeters, pathMeters, suggestOrder } from '@/lib/routeOrder'
 import { borders, colors, motion, radius, sizes, space, tabular, type as typeScale } from '@/lib/theme'
-import type { Client, Coord, Frequency, FrequencyType, PermissionTypeDef, ScheduledVisit, SupervisorDay, Visit, VisitModule } from '@/lib/types'
+import type { Client, Coord, PermissionTypeDef, RouteClient, RouteDistances, ScheduledVisit, SupervisorDay, Visit } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
 
 /**
@@ -85,31 +65,6 @@ function applicableTypes(visit: Visit, types: PermissionTypeDef[], orderApplies:
     return visit.status === 'PENDENTE'
   })
 }
-
-const moduleHelp: Record<VisitModule, string> = {
-  FOTOS: 'Fotos de antes e depois e confirmação de ruptura',
-  ATIVIDADES: 'Atividade extra que você escreve abaixo (e as já cadastradas para o cliente)',
-  ESTOQUE: 'Contagem feita fora do app: o promotor só confirma que fez',
-}
-const onlyActivities = (modules: VisitModule[]) => modules.length === 1 && modules[0] === 'ATIVIDADES'
-/** No roteiro fixo não há atividade escrita na hora: valem as cadastradas para o cliente. */
-const recurringModuleHelp: Record<VisitModule, string> = { ...moduleHelp, ATIVIDADES: 'Atividades extras cadastradas para o cliente (no painel, em Atividades)' }
-
-/** Só em um dia (visita pontual) ou com recorrência (entra no roteiro fixo). */
-type AddMode = 'pontual' | 'recorrente'
-/** "Outra" abre a frequência personalizada: de X em X dias ou pulando X semanas. */
-type FrequencyChoice = 'SEMANAL' | 'QUINZENAL' | 'MENSAL' | 'OUTRA'
-type CustomType = 'DIAS' | 'SEMANAS'
-const WEEKLY: Frequency = { type: 'SEMANAL', interval: null, startDate: null }
-const initialInterval = (t: CustomType) => String(t === 'DIAS' ? DAYS_INTERVAL.initial : WEEKS_SKIPPED.initial)
-const listNames = (names: string[]) => (names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} e ${names.at(-1)}`)
-
-/** Resposta da inclusão no roteiro fixo: o que a mudança fez no dia de hoje do promotor (null: dia ainda não gerado). */
-type RouteAddResult = { client: { id: string; name: string }; weekdays: number[]; today: { closed: boolean; added: { id: string; name: string }[] } | null }
-
-/** Cliente que já está no dia de hoje (a API recusa incluí-lo de novo como visita pontual). */
-const busyToday = (visits: Visit[], clientId: string) =>
-  visits.some((v) => v.client.id === clientId && (v.status === 'PENDENTE' || v.status === 'EM_ATENDIMENTO' || v.status === 'CONCLUIDA'))
 
 /**
  * O que muda de lugar quando um card de cima muda de altura (cabeçalhos e a lista de ações) acompanha em vez de pular.
@@ -157,23 +112,10 @@ export default function PromotorDia() {
   const [type, setType] = useState<PermissionTypeDef | null>(null)
   /** Cliente que entra no lugar da visita (liberação "Substituir cliente do roteiro") */
   const [substituto, setSubstituto] = useState<Client | null>(null)
-  /** Cliente da visita pontual ou com recorrência. Separado do substituto: um não pode montar o conteúdo da folha do outro */
-  const [client, setClient] = useState<Client | null>(null)
   const [note, setNote] = useState('')
   const [reordering, setReordering] = useState(false)
   const [freeDay, setFreeDay] = useState(false)
   const [freeGeofence, setFreeGeofence] = useState(false)
-  const [scheduling, setScheduling] = useState(false)
-  const [addMode, setAddMode] = useState<AddMode>('pontual')
-  const [scheduleDate, setScheduleDate] = useState('')
-  const [routeDays, setRouteDays] = useState<number[]>([])
-  const [frequencyChoice, setFrequencyChoice] = useState<FrequencyChoice>('SEMANAL')
-  const [customType, setCustomType] = useState<CustomType>('SEMANAS')
-  const [intervalText, setIntervalText] = useState('')
-  const [firstVisits, setFirstVisits] = useState<Partial<Record<number, string>>>({})
-  const [modules, setModules] = useState<VisitModule[]>(DEFAULT_MODULES)
-  const [activityTitle, setActivityTitle] = useState('')
-  const [activityPhoto, setActivityPhoto] = useState(true)
   const [order, setOrder] = useState<string[]>([])
   /** Rolagem da folha de alterar a ordem: a lista de arrastar rola sozinha quando o cartão chega perto da borda */
   const rolagemOrdem = useAnimatedRef<Animated.ScrollView>()
@@ -185,14 +127,27 @@ export default function PromotorDia() {
   /** Dia da semana escolhido na fileira (null: o de hoje) e, no de hoje, se mostra o roteiro fixo no lugar do dia de hoje */
   const [diaEscolhido, setDiaEscolhido] = useState<number | null>(null)
   const [fixoDeHoje, setFixoDeHoje] = useState(false)
+  /** Roteiro fixo do promotor e as gravações nele, as mesmas dos outros dias; gravou, o dia de hoje recarrega junto */
+  const roteiro = useRoteiroFixo(id, () => void query.reload())
+  /** Cliente de hoje com a folha do roteiro fixo aberta: dias, frequência, estrutura, atividades, localização ou tirar */
+  const [folha, setFolha] = useState<{ cliente: RouteClient; weekday: number; modo: ModoFolha; semHoje: boolean } | null>(null)
+  const [incluindo, setIncluindo] = useState(false)
+  /** Sugestão de ordem dos clientes por atender (pelo menor deslocamento), na folha de alterar a ordem de hoje */
+  const [sugestao, setSugestao] = useState<string | null>(null)
+  const [sugerindo, setSugerindo] = useState(false)
+  const insets = useSafeAreaInsets()
 
   const titulo = query.data?.day.promotor.name ?? nome ?? 'Dia do promotor'
   const voltar = router.canGoBack() ? () => router.back() : undefined
   const hojeData = query.data?.day.date ?? todayLocal()
   const diaDeHoje = weekdayOf(hojeData)
   const dia = diaEscolhido ?? diaDeHoje
-  /** Voltando ao dia de hoje, busca o dia de novo: o roteiro fixo mudado pode ter mudado os clientes de hoje */
-  function escolherDia(d: number) {
+  /**
+   * Voltando ao dia de hoje, busca o dia de novo: o roteiro fixo mudado pode ter mudado os clientes de hoje. O aviso do
+   * que foi salvo é do dia mostrado e sai, a não ser quando a própria mudança leva ao outro dia (`manterAviso`).
+   */
+  function escolherDia(d: number, manterAviso = false) {
+    if (!manterAviso) roteiro.setAviso(null)
     setDiaEscolhido(d === diaDeHoje ? null : d)
     setFixoDeHoje(false)
     if (d === diaDeHoje) void query.reload()
@@ -201,6 +156,7 @@ export default function PromotorDia() {
     return (
       <RoteiroSemana
         promotorId={id}
+        roteiro={roteiro}
         nome={query.data?.day.promotor.name ?? nome}
         weekday={dia}
         onDia={escolherDia}
@@ -248,26 +204,6 @@ export default function PromotorDia() {
   /** Só clientes das cidades do supervisor e deste promotor */
   const searchClients = (search: string) =>
     api<Client[]>(`/supervisor/clients?promotorId=${encodeURIComponent(id)}${search ? `&search=${encodeURIComponent(search)}` : ''}`)
-  // Hoje só entra enquanto o promotor não encerrou o roteiro
-  const scheduleDates = Array.from({ length: (day.scheduleDaysAhead ?? 30) + 1 }, (_, i) => addDays(day.date, i)).filter((d) => d !== day.date || dayOpen)
-
-  // Visita com recorrência: o cliente entra no roteiro fixo, nos dias da semana marcados, com a mesma frequência em todos
-  const recurringFrom = dayOpen ? day.date : addDays(day.date, 1)
-  const frequencyType: FrequencyType = frequencyChoice === 'OUTRA' ? customType : frequencyChoice
-  const parsedInterval = /^\d+$/.test(intervalText.trim()) ? Number(intervalText.trim()) : null
-  const frequencyProblem = frequencyChoice === 'OUTRA' ? intervalError(frequencyType, parsedInterval) : null
-  /** Opções de primeira visita do dia da semana: hoje (com o roteiro aberto) e as próximas semanas */
-  const firstVisitOptions = (d: number) => upcomingWeekdays(d, recurringFrom)
-  const firstVisitOf = (d: number) => firstVisits[d] ?? firstVisitOptions(d)[0]!
-  const frequencyFor = (d: number): Frequency =>
-    frequencyType === 'SEMANAL'
-      ? WEEKLY
-      : { type: frequencyType, interval: frequencyType === 'DIAS' || frequencyType === 'SEMANAS' ? parsedInterval : null, startDate: firstVisitOf(d) }
-  const selectedDays = WEEK_ORDER.filter((d) => routeDays.includes(d))
-  /** Dias da semana em que o cliente já está no roteiro fixo deste promotor */
-  const routeDaysOf = (clientId: string) => [...new Set((day.route ?? []).filter((r) => r.clientId === clientId).map((r) => r.weekday))]
-  const takenDays = client ? routeDaysOf(client.id) : []
-  const recurringReady = selectedDays.length > 0 && !frequencyProblem
   // Primeira abertura da sessão: o resumo do topo em fade (a tela já chega deslizando, então o fundo não anima)
   const entradaTopo = entrada(0) ? cascata(0, motion.cascata.topo, 0, reduzido) : null
   const jornada = [
@@ -353,6 +289,7 @@ export default function PromotorDia() {
   }
 
   function openVisit(v: Visit) {
+    setFolha(null)
     setVisit(v)
     setType(null)
     setSubstituto(null)
@@ -360,29 +297,12 @@ export default function PromotorDia() {
     setError(null)
   }
 
-  function openScheduling(mode: AddMode) {
-    setAddMode(mode)
-    setScheduleDate(scheduleDates[0] ?? '')
-    setRouteDays([])
-    setFrequencyChoice('SEMANAL')
-    setCustomType('SEMANAS')
-    setIntervalText('')
-    setFirstVisits({})
-    setModules(DEFAULT_MODULES)
-    setActivityTitle('')
-    setActivityPhoto(true)
-    setClient(null)
-    setNote('')
-    setError(null)
-    setScheduling(true)
-  }
-
   function closeAll() {
     setVisit(null)
     setReordering(false)
     setFreeDay(false)
     setFreeGeofence(false)
-    setScheduling(false)
+    setFolha(null)
   }
 
   async function grant(payload: { type: string; visitId?: string; payload?: unknown }) {
@@ -399,110 +319,6 @@ export default function PromotorDia() {
       await query.reload()
       if (res.queued) Alert.alert('Liberação guardada', `${QUEUED_NOTICE} O promotor só vê a liberação depois disso.`)
       else Alert.alert('Liberação concedida', 'O promotor já vê a mudança no app dele.')
-    } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  /** Liga ou desliga uma etapa; o atendimento precisa de pelo menos uma. */
-  function toggleModule(m: VisitModule) {
-    const next = MODULE_ORDER.filter((x) => (x === m ? !modules.includes(m) : modules.includes(x)))
-    if (next.length > 0) setModules(next)
-  }
-
-  const activityReady = !onlyActivities(modules) || activityTitle.trim().length >= 3
-
-  async function schedule() {
-    if (!client) return
-    setBusy(true)
-    setError(null)
-    try {
-      const title = activityTitle.trim()
-      const res = await sendDecision(
-        `/supervisor/promotores/${day.promotor.id}/scheduled-visits`,
-        {
-          body: {
-            clientId: client.id,
-            date: scheduleDate,
-            note: note.trim() || undefined,
-            modules,
-            activity: modules.includes('ATIVIDADES') && title ? { title, requiresPhoto: activityPhoto } : undefined,
-          },
-        },
-        { label: `Visita pontual · ${client.name} · ${day.promotor.name}`, refs: [] },
-      )
-      closeAll()
-      await query.reload()
-      if (res.queued) Alert.alert('Visita pontual guardada', `${QUEUED_NOTICE} ${client.name} entra no roteiro do promotor depois disso.`)
-      else
-        Alert.alert(
-          'Visita pontual incluída',
-          scheduleDate === day.date
-            ? `${client.name} entrou no fim do roteiro de hoje do promotor.`
-            : `${client.name} vai aparecer no roteiro do promotor em ${formatLongDate(scheduleDate)}.`,
-        )
-    } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  function chooseFrequency(choice: FrequencyChoice) {
-    setFrequencyChoice(choice)
-    if (choice === 'OUTRA' && !intervalText) setIntervalText(initialInterval(customType))
-  }
-
-  function chooseCustomType(t: CustomType) {
-    setCustomType(t)
-    setIntervalText(initialInterval(t))
-  }
-
-  function toggleRouteDay(d: number) {
-    setRouteDays((days) => (days.includes(d) ? days.filter((x) => x !== d) : [...days, d]))
-  }
-
-  function chooseClient(c: Client | null) {
-    setClient(c)
-    // Dia em que o cliente já está no roteiro fixo não pode ser marcado de novo
-    if (c) setRouteDays((days) => days.filter((d) => !routeDaysOf(c.id).includes(d)))
-  }
-
-  async function addToRoute() {
-    if (!client || !recurringReady) return
-    setBusy(true)
-    setError(null)
-    try {
-      const days = selectedDays.map((d) => ({ weekday: d, frequency: frequencyFor(d) }))
-      const res = await sendDecision<RouteAddResult>(
-        `/supervisor/promotores/${day.promotor.id}/route-items`,
-        { body: { clientId: client.id, days, modules } },
-        { label: `Roteiro fixo · ${client.name} · ${day.promotor.name}`, refs: [] },
-      )
-      const where = listNames(days.map((d) => `${weekdayName[d.weekday]} (${frequencyLabel(d.weekday, d.frequency).toLowerCase()})`))
-      closeAll()
-      await query.reload()
-      if (res.queued) {
-        Alert.alert('Inclusão guardada', `${QUEUED_NOTICE} ${client.name} entra no roteiro fixo do promotor depois disso.`)
-        return
-      }
-      const today = res.data.today
-      const enteredToday = !!today?.added.some((c) => c.id === client.id)
-      const tomorrow = addDays(day.date, 1)
-      const next = days
-        .map((d) => nextVisits(d.weekday, d.frequency, tomorrow, 1)[0])
-        .filter((d): d is string => !!d)
-        .sort()[0]
-      const lines = [`${client.name} entrou no roteiro fixo do promotor: ${where}.`]
-      if (enteredToday) lines.push('Já entrou também no roteiro de hoje.')
-      else if (today?.closed && days.some((d) => nextVisits(d.weekday, d.frequency, day.date, 1)[0] === day.date)) {
-        lines.push('O promotor já encerrou o roteiro de hoje: começa na próxima visita.')
-      }
-      if (next) lines.push(`Próxima visita: ${formatShortDay(next, day.date).toLowerCase()}.`)
-      lines.push('Para mudar ou tirar o cliente do roteiro fixo, escolha o dia da semana no topo da tela (o de hoje, em “Roteiro fixo”, no fim da tela).')
-      Alert.alert('Cliente incluído no roteiro', lines.join(' '))
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -530,37 +346,71 @@ export default function PromotorDia() {
     ])
   }
 
-  /** Cliente que dá para tirar só de hoje: ainda por atender, com o roteiro aberto, do roteiro fixo ou visita pontual. */
-  const podeTirar = (v: Visit) => dayOpen && v.status === 'PENDENTE' && (v.origin === 'ROTEIRO' || (v.origin === 'PONTUAL' && !!v.scheduled))
-
+  const dadosRoteiro = roteiro.query.data
   /**
-   * Tira o cliente só do roteiro de hoje (a data pulada do roteiro fixo, como "Só em um dia" no painel); nas outras
-   * semanas ele continua. A visita pontual de hoje é removida.
+   * Onde o cliente da visita de hoje está no roteiro fixo: no dia da semana de hoje ou, no "de X em X dias", no dia de
+   * onde ele vem. A visita pontual e o cliente incluído pelo promotor não estão no roteiro fixo.
    */
-  function tirarHoje(v: Visit) {
+  function noRoteiroFixo(v: Visit): { cliente: RouteClient; weekday: number } | null {
+    if (!dadosRoteiro || v.origin === 'PONTUAL' || v.origin === 'EXTRA') return null
+    for (const d of [diaDeHoje, ...WEEK_ORDER.filter((x) => x !== diaDeHoje)]) {
+      const c = dadosRoteiro.weekdays.find((w) => w.weekday === d)?.clients.find((x) => x.id === v.client.id)
+      if (c && (d === diaDeHoje || fallsOn(d, c.frequency, day.date))) return { cliente: c, weekday: d }
+    }
+    return null
+  }
+  /** Ainda dá para tirar o cliente só de hoje: está por atender e o promotor não encerrou o dia */
+  const saiHoje = (v: Visit) => dayOpen && v.status === 'PENDENTE'
+  /** ✕ do cliente: a visita pontual ainda por atender ou o cliente do roteiro fixo (em qualquer estado, como nos outros dias) */
+  const temTirar = (v: Visit) => (v.origin === 'PONTUAL' && !!v.scheduled && saiHoje(v)) || !!noRoteiroFixo(v)
+
+  /** Abre a folha do cliente no roteiro fixo, a mesma dos outros dias (no lugar da folha de liberações, se ela estiver aberta). */
+  function abrirFolha(v: Visit, modo: ModoFolha) {
+    const item = noRoteiroFixo(v)
+    if (!item) return
+    setVisit(null)
+    setFolha({ ...item, modo, semHoje: !saiHoje(v) })
+  }
+
+  /** ✕: a visita pontual sai de hoje; o cliente do roteiro fixo abre as opções de tirar (só hoje ou noutra data, do dia ou de todos os dias). */
+  function tirar(v: Visit) {
     if (v.origin === 'PONTUAL' && v.scheduled) {
       cancelScheduled({ id: v.scheduled.id, clientName: v.client.name, date: v.date })
       return
     }
-    Alert.alert(
-      'Tirar do roteiro de hoje?',
-      `${v.client.name} sai do roteiro de hoje do promotor e continua nas outras semanas. Para desfazer, use o roteiro fixo de ${todo(diaDeHoje)}.`,
-      [
-        { text: 'Voltar', style: 'cancel' },
-        {
-          text: 'Tirar só hoje',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await api(`/admin/routes/${day.promotor.id}/skips`, { method: 'POST', body: { clientId: v.client.id, date: day.date } })
-              await query.reload()
-            } catch (e) {
-              Alert.alert('Não foi possível tirar', errorMessage(e))
-            }
-          },
-        },
-      ],
-    )
+    abrirFolha(v, 'tirar')
+  }
+
+  /** Ordem dos clientes por atender pelo menor deslocamento, como nos outros dias; a lista fica para ajustar e aplicar. */
+  async function sugerirHoje() {
+    const lista = order
+      .map((vid) => pending.find((v) => v.id === vid))
+      .filter((v): v is Visit => !!v)
+      .map((v) => ({ id: v.id, clientId: v.client.id, latitude: v.client.latitude, longitude: v.client.longitude }))
+    type Ponto = (typeof lista)[number]
+    setSugerindo(true)
+    let m: RouteDistances | null = null
+    try {
+      m = await api<RouteDistances>('/admin/route-distances', { method: 'POST', body: { clientIds: [...new Set(lista.map((x) => x.clientId))].sort() } })
+    } catch {
+      // Sem as distâncias pelas ruas, a sugestão sai em linha reta
+    } finally {
+      setSugerindo(false)
+    }
+    const indice = new Map(m?.clientIds.map((c, i) => [c, i]) ?? [])
+    const dist = (a: Ponto, b: Ponto) => {
+      const i = indice.get(a.clientId)
+      const j = indice.get(b.clientId)
+      return m && i != null && j != null ? m.meters[i]![j]! : distanceMeters(a, b)
+    }
+    const km = (x: number) => `${formatNumber(x / 1000, 1)} km`
+    const antes = pathMeters(lista, dist)
+    const nova = suggestOrder(lista, dist)
+    const depois = pathMeters(nova, dist)
+    if (depois < antes - 1) {
+      setOrder(nova.map((x) => x.id))
+      setSugestao(`Ordem sugerida: ${km(antes)} → ${km(depois)} (${km(antes - depois)} a menos). Ajuste se precisar e aplique.`)
+    } else setSugestao('A ordem atual já é a de menor deslocamento.')
   }
 
   const original = pending.map((v) => v.id)
@@ -571,22 +421,24 @@ export default function PromotorDia() {
   if (pending.length >= 2) {
     acoes.push({
       titulo: 'Alterar a ordem de hoje',
+      detalhe: pending.length >= 3 ? 'Com a sugestão de menor deslocamento' : null,
       icone: 'shuffle-outline',
       onPress: () => {
         setOrder(original)
         setNote('')
         setError(null)
+        setSugestao(null)
         setReordering(true)
       },
     })
   }
   acoes.push({
-    titulo: dayOpen ? 'Incluir cliente hoje' : 'Incluir visita pontual',
-    detalhe: dayOpen ? 'Só hoje, no fim da lista (ou agende para outro dia)' : 'O promotor já encerrou hoje: agende para outro dia',
+    titulo: 'Incluir cliente',
+    detalhe: 'Só em um dia ou recorrente',
     icone: 'add',
-    onPress: () => openScheduling('pontual'),
+    disabled: !dadosRoteiro,
+    onPress: () => setIncluindo(true),
   })
-  acoes.push({ titulo: 'Incluir visita com recorrência', detalhe: 'O cliente entra no roteiro fixo', icone: 'repeat-outline', onPress: () => openScheduling('recorrente') })
   if (dayOpen && day.workDay && !dayGeofenceWaived && day.visits.length > 0) {
     acoes.push({
       titulo: 'Liberar a cerca eletrônica do dia',
@@ -617,7 +469,15 @@ export default function PromotorDia() {
   })
 
   return (
-    <Screen padded={false} refreshing={query.refreshing} onRefresh={query.refresh}>
+    <View style={estilos.casca}>
+    <Screen
+      padded={false}
+      refreshing={query.refreshing}
+      onRefresh={() => {
+        void roteiro.query.reload()
+        void query.refresh()
+      }}
+    >
       <TopoMarca titulo={titulo} subtitulo={formatDiaExtenso(day.date)} onVoltar={voltar}>
         <Animated.View style={[estilos.resumo, entradaTopo]}>
           <View style={estilos.contagem}>
@@ -647,6 +507,7 @@ export default function PromotorDia() {
           totalHoje={total}
           porDia={day.route ? Object.fromEntries(WEEK_ORDER.map((d) => [d, day.route!.filter((r) => r.weekday === d).length])) : null}
         />
+        {roteiro.aviso ? <Banner tone="success" text={roteiro.aviso} /> : null}
         {day.workDay?.routeOrderWaived ? <Banner tone="success" text="Ordem do roteiro liberada no dia inteiro." /> : null}
         {dayGeofenceWaived ? <Banner tone="success" text="Cerca eletrônica liberada no dia inteiro." /> : null}
         {awaitingGeofence > 0 ? (
@@ -704,7 +565,7 @@ export default function PromotorDia() {
             tomIcone="verde"
             title="Sem visitas programadas"
             text="Este promotor não tem clientes no roteiro deste dia."
-            acao={<Button title="Incluir visita" icone="add" small onPress={() => openScheduling('pontual')} />}
+            acao={<Button title="Incluir cliente" icone="add" small disabled={!dadosRoteiro} onPress={() => setIncluindo(true)} />}
           />
         ) : (
           <>
@@ -724,13 +585,14 @@ export default function PromotorDia() {
                     onPress={() => openVisit(v)}
                     cerca={botaoCerca(v)}
                     ordem={botaoOrdem(v)}
-                    onTirar={podeTirar(v) ? () => tirarHoje(v) : undefined}
+                    onTirar={temTirar(v) ? () => tirar(v) : undefined}
                   />
                 ))}
               </ListaAgrupada>
             </Animated.View>
             <Text style={typeScale.secundario}>
-              Toque num cliente para conceder uma liberação{day.visits.some(podeTirar) ? '; o ✕ tira o cliente só do roteiro de hoje' : ''}.
+              Toque num cliente para conceder uma liberação ou mudar os dias, a frequência e a estrutura dele no roteiro fixo
+              {day.visits.some(temTirar) ? `; o ✕ tira do roteiro (só hoje ou noutra data, de ${todo(diaDeHoje)} ou de todos os dias)` : ''}.
             </Text>
           </>
         )}
@@ -751,9 +613,42 @@ export default function PromotorDia() {
         ))}
       </View>
 
-      <Sheet visible={!!visit} title={visit ? `Liberar: ${visit.client.name}` : ''} onClose={closeAll}>
-        {visit ? (
+      <Sheet visible={!!visit || !!folha} title={folha ? tituloFolha(folha.cliente, folha.modo) : visit ? `Liberar: ${visit.client.name}` : ''} onClose={closeAll}>
+        {folha && dadosRoteiro ? (
+          <FolhaCliente
+            key={folha.cliente.id}
+            cliente={folha.cliente}
+            modo={folha.modo}
+            onModo={(m) => setFolha((f) => f && { ...f, modo: m })}
+            weekday={folha.weekday}
+            hoje={day.date}
+            dados={dadosRoteiro}
+            promotor={dadosRoteiro.promotor}
+            raio={dadosRoteiro.rulesContext.geofenceRadiusMeters}
+            salvar={roteiro.salvar}
+            pular={(date) => roteiro.pular(folha.cliente, date)}
+            ajustarLocal={(p) => roteiro.ajustarLocal(folha.cliente, p)}
+            onAviso={(t) => {
+              roteiro.setAviso(t)
+              showToast('Pronto', t)
+            }}
+            onFechar={closeAll}
+            semHoje={folha.semHoje}
+          />
+        ) : visit ? (
           <>
+            {noRoteiroFixo(visit) ? (
+              <ListaAcoes
+                acoes={[
+                  {
+                    titulo: 'Mudar no roteiro fixo',
+                    detalhe: 'Dias da semana, frequência, estrutura, atividades, localização ou tirar do roteiro',
+                    icone: 'create-outline',
+                    onPress: () => abrirFolha(visit, 'editar'),
+                  },
+                ]}
+              />
+            ) : null}
             {visit.origin === 'PONTUAL' && visit.scheduled && visit.status === 'PENDENTE' ? (
               <ListaAcoes
                 acoes={[
@@ -808,7 +703,12 @@ export default function PromotorDia() {
         ) : null}
       </Sheet>
 
-      <Sheet visible={reordering} title="Alterar ordem dos pendentes" onClose={closeAll} rolagemRef={rolagemOrdem}>
+      <Sheet visible={reordering} title="Alterar a ordem de hoje" onClose={closeAll} rolagemRef={rolagemOrdem}>
+        <Muted>Só os clientes ainda por atender, só hoje. Para todas as semanas, use o roteiro fixo de {todo(diaDeHoje)}.</Muted>
+        {pending.length >= 3 ? (
+          <Button title="Usar sugestão de ordenação" variant="secondary" icone="git-network-outline" loading={sugerindo} onPress={() => void sugerirHoje()} />
+        ) : null}
+        {sugestao ? <Banner tone="success" text={sugestao} /> : null}
         <ReorderList
           items={pending.map((v) => ({ id: v.id, title: v.client.name, subtitle: placeOf(v.client) }))}
           order={order}
@@ -835,218 +735,30 @@ export default function PromotorDia() {
         <Button title="Conceder liberação" loading={busy} onPress={() => grant({ type: 'CERCA_LIVRE_DIA' })} />
       </Sheet>
 
-      <Sheet visible={scheduling} title={addMode === 'pontual' ? 'Visita pontual' : 'Visita com recorrência'} onClose={closeAll}>
-        <Segmented
-          options={[
-            { value: 'pontual', label: 'Só em um dia' },
-            { value: 'recorrente', label: 'Com recorrência' },
-          ]}
-          value={addMode}
-          onChange={(m) => {
-            setAddMode(m)
-            setError(null)
-          }}
-        />
-        {addMode === 'pontual' ? (
-          <>
-            <Muted>
-              O cliente entra só no dia escolhido, fora do roteiro fixo: vai para o fim da lista do promotor e pode ser atendido a qualquer momento. Se não
-              for atendido, o promotor precisa justificar.
-            </Muted>
-            <Text style={styles.label}>Dia</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
-              {scheduleDates.map((d) => (
-                <DateChip key={d} label={formatShortDay(d, day.date)} active={d === scheduleDate} onPress={() => setScheduleDate(d)} />
-              ))}
-            </ScrollView>
-          </>
-        ) : (
-          <>
-            <Muted>
-              O cliente entra no roteiro fixo do promotor, no fim da ordem de cada dia marcado, e se repete na frequência escolhida até ser tirado do
-              roteiro (no dia da semana, no topo desta tela).
-            </Muted>
-            <Text style={styles.label}>Dias da semana</Text>
-            <View style={estilos.dias}>
-              {WEEK_ORDER.map((d) => (
-                <DateChip
-                  key={d}
-                  label={weekdayShort[d]!}
-                  active={routeDays.includes(d)}
-                  disabled={takenDays.includes(d)}
-                  onPress={() => toggleRouteDay(d)}
-                />
-              ))}
-            </View>
-            {takenDays.length > 0 && client ? (
-              <Muted>
-                {client.name} já está no roteiro de {listNames(WEEK_ORDER.filter((d) => takenDays.includes(d)).map((d) => weekdayName[d]!))} deste promotor.
-              </Muted>
-            ) : null}
-            <Text style={styles.label}>Frequência</Text>
-            <Segmented
-              options={[
-                { value: 'SEMANAL', label: 'Semanal' },
-                { value: 'QUINZENAL', label: 'Quinzenal' },
-                { value: 'MENSAL', label: 'Mensal' },
-                { value: 'OUTRA', label: 'Outra' },
-              ]}
-              value={frequencyChoice}
-              onChange={chooseFrequency}
-            />
-            {frequencyChoice === 'OUTRA' ? (
-              <>
-                <Segmented
-                  options={[
-                    { value: 'SEMANAS', label: 'Pulando semanas' },
-                    { value: 'DIAS', label: 'De X em X dias' },
-                  ]}
-                  value={customType}
-                  onChange={chooseCustomType}
-                />
-                <Field
-                  label={customType === 'DIAS' ? 'De quantos em quantos dias' : 'Quantas semanas pular entre as visitas'}
-                  value={intervalText}
-                  onChangeText={(t) => setIntervalText(t.replace(/\D/g, '').slice(0, 2))}
-                  keyboardType="number-pad"
-                  maxLength={2}
-                  error={frequencyProblem}
-                  hint={
-                    customType === 'DIAS'
-                      ? 'Quando cair em outro dia da semana, o cliente entra no fim da lista daquele dia; no domingo, passa para a segunda.'
-                      : `Ex.: pulando ${WEEKS_SKIPPED.initial} semanas, o cliente é atendido uma semana sim e ${WEEKS_SKIPPED.initial} não.`
-                  }
-                />
-              </>
-            ) : null}
-            {frequencyType === 'SEMANAL' && selectedDays.length > 0 ? (
-              <Muted>Toda semana: {listNames(selectedDays.map((d) => weekdayName[d]!))}.</Muted>
-            ) : null}
-            {frequencyType !== 'SEMANAL'
-              ? selectedDays.map((d) => {
-                  const first = firstVisitOf(d)
-                  return (
-                    <View key={d} style={{ gap: space.xs }}>
-                      <Text style={styles.label}>Primeira visita · {weekdayName[d]}</Text>
-                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
-                        {firstVisitOptions(d).map((date) => (
-                          <DateChip
-                            key={date}
-                            label={formatShortDay(date, day.date)}
-                            active={date === first}
-                            onPress={() => setFirstVisits((f) => ({ ...f, [d]: date }))}
-                          />
-                        ))}
-                      </ScrollView>
-                      {frequencyProblem ? null : (
-                        <Muted>
-                          {frequencyType === 'MENSAL' ? `Toda ${weekOfMonthLabel(d, first)}. ` : ''}
-                          Próximas visitas:{' '}
-                          {nextVisits(d, frequencyFor(d), first)
-                            .map((x) => formatShortDay(x, day.date).toLowerCase())
-                            .join(', ')}
-                          .
-                        </Muted>
-                      )}
-                    </View>
-                  )
-                })
-              : null}
-            {!frequencyProblem && dayOpen && selectedDays.some((d) => weekdayOf(day.date) === d && nextVisits(d, frequencyFor(d), day.date, 1)[0] === day.date) ? (
-              <Banner tone="info" text="Hoje está entre as visitas: o cliente entra também no roteiro de hoje do promotor." />
-            ) : null}
-          </>
-        )}
-        <Text style={styles.label}>Cliente</Text>
-        {client ? (
-          <CartaoItem
-            icone="storefront-outline"
-            tomIcone="azul"
-            titulo={client.name}
-            descricao={client.city ? placeOf(client) : null}
-            acao={<LinkAcao titulo="Trocar cliente" onPress={() => chooseClient(null)} />}
-          />
-        ) : (
-          <ClientSearch
-            fetcher={searchClients}
-            onSelect={chooseClient}
-            note={(c) => {
-              if (addMode === 'pontual') return scheduleDate === day.date && busyToday(day.visits, c.id) ? 'Já está no roteiro de hoje deste promotor' : null
-              const taken = routeDaysOf(c.id)
-              return taken.length ? `Já está no roteiro fixo: ${WEEK_ORDER.filter((d) => taken.includes(d)).map((d) => weekdayShort[d]!.toLowerCase()).join(', ')}` : null
+      <Sheet visible={incluindo} title="Incluir cliente" onClose={() => setIncluindo(false)}>
+        {incluindo && dadosRoteiro ? (
+          <IncluirClientes
+            weekday={diaDeHoje}
+            hoje={day.date}
+            dados={dadosRoteiro}
+            buscarClientes={searchClients}
+            salvar={roteiro.salvar}
+            agendar={roteiro.agendar}
+            onAviso={(t) => {
+              roteiro.setAviso(t)
+              showToast('Visita pontual', t)
             }}
+            // A visita pontual de outro dia aparece no roteiro daquele dia da semana (o aviso fica)
+            onIrParaDia={(d) => escolherDia(d, true)}
+            onFechar={() => setIncluindo(false)}
+            semHoje={!dayOpen}
+            modoInicial="data"
           />
-        )}
-        {client && addMode === 'pontual' ? (
-          <>
-            <Text style={styles.label}>Estrutura do atendimento</Text>
-            {MODULE_ORDER.map((m) => (
-              <CheckOption key={m} label={moduleLabels[m]} detail={moduleHelp[m]} checked={modules.includes(m)} onPress={() => toggleModule(m)} />
-            ))}
-            {modules.includes('ATIVIDADES') ? (
-              <>
-                <Field
-                  label={onlyActivities(modules) ? 'Atividade para o promotor' : 'Atividade para o promotor (opcional)'}
-                  value={activityTitle}
-                  onChangeText={setActivityTitle}
-                  placeholder="Ex.: Colocar as placas de preço da campanha"
-                  hint="Obrigatória para o check-out e feita uma vez, só nesta visita."
-                />
-                <Segmented
-                  options={[
-                    { value: 'foto', label: 'Exige foto' },
-                    { value: 'sem', label: 'Sem foto' },
-                  ]}
-                  value={activityPhoto ? 'foto' : 'sem'}
-                  onChange={(v) => setActivityPhoto(v === 'foto')}
-                />
-              </>
-            ) : null}
-            <Field label="Recado para o promotor" value={note} onChangeText={setNote} multiline placeholder="Opcional: o que fazer neste cliente" />
-            {!activityReady ? <Muted>Só com atividade extra, escreva a atividade que o promotor vai fazer.</Muted> : null}
-            {error ? <Banner tone="danger" text={error} /> : null}
-            <Button
-              title={
-                // Sem dia para escolher (o botão fica desativado): o título não pode tentar formatar uma data vazia
-                !scheduleDate
-                  ? 'Agendar visita pontual'
-                  : scheduleDate === day.date
-                    ? 'Incluir no roteiro de hoje'
-                    : `Agendar para ${formatShortDay(scheduleDate, day.date).toLowerCase()}`
-              }
-              loading={busy}
-              disabled={!scheduleDate || !activityReady}
-              onPress={schedule}
-            />
-          </>
-        ) : null}
-        {client && addMode === 'recorrente' ? (
-          <>
-            <Text style={styles.label}>Estrutura do atendimento</Text>
-            {MODULE_ORDER.map((m) => (
-              <CheckOption key={m} label={moduleLabels[m]} detail={recurringModuleHelp[m]} checked={modules.includes(m)} onPress={() => toggleModule(m)} />
-            ))}
-            {onlyActivities(modules) ? (
-              <Muted>Só com atividade extra, o cliente entra no dia apenas quando houver atividade cadastrada para ele.</Muted>
-            ) : null}
-            {selectedDays.length === 0 ? <Muted>Marque ao menos um dia da semana.</Muted> : null}
-            {error ? <Banner tone="danger" text={error} /> : null}
-            <Button
-              title={
-                selectedDays.length === 1
-                  ? `Incluir no roteiro de ${weekdayName[selectedDays[0]!]}`
-                  : selectedDays.length > 1
-                    ? `Incluir no roteiro de ${selectedDays.length} dias`
-                    : 'Incluir no roteiro'
-              }
-              loading={busy}
-              disabled={!recurringReady}
-              onPress={addToRoute}
-            />
-          </>
         ) : null}
       </Sheet>
     </Screen>
+    <ToastHost bottom={insets.bottom + space.lg} />
+    </View>
   )
 }
 
@@ -1146,7 +858,6 @@ const estilos = StyleSheet.create({
     borderColor: colors.divisoria,
   },
   atalhoTextos: { flex: 1, gap: space.xs / 2 },
-  dias: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
   botoesDia: {
     gap: space.sm,
     padding: space.md,

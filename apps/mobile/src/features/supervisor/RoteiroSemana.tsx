@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useRouter } from 'expo-router'
-import { useRef, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native'
 import Animated, { useAnimatedRef } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -27,15 +27,16 @@ import {
 import { ReorderList } from '@/features/ReorderList'
 import { RouteMap } from '@/features/supervisor/RouteMap'
 import { api, errorMessage } from '@/lib/api'
-import { addDays, formatNumber, formatShortDay, isDefaultStructure, placeOf, structureLabel, todayLocal, visitStatusInfo } from '@/lib/format'
+import { addDays, formatNumber, formatShortDay, isDefaultStructure, placeOf, structureLabel, visitStatusInfo } from '@/lib/format'
 import { frequencyLabel, nextVisits, upcomingWeekdays, WEEK_ORDER, weekdayName, weekdayOf, weekdayShort } from '@/lib/routeFrequency'
 import { distanceMeters, pathMeters, suggestOrder } from '@/lib/routeOrder'
 import { borders, colors, fonts, motion, radius, sizes, space, tabular, type as typeScale } from '@/lib/theme'
-import type { Client, Coord, RouteClient, RouteDay, RouteDayRules, RouteDistances, RouteWeek, ScheduledVisit, TodayRouteUpdate } from '@/lib/types'
+import type { Client, Coord, RouteClient, RouteDayRules, RouteDistances, RouteWeek, ScheduledVisit } from '@/lib/types'
 import { useQuery } from '@/lib/useQuery'
-import { corpoDoDia, doDia, frequencyProblem, listNames, nasProximas, todo, trocarDia } from './roteiro/campos'
+import { doDia, frequencyProblem, listNames, nasProximas, todo, trocarDia } from './roteiro/campos'
 import { FolhaCliente, tituloFolha, type ModoFolha } from './roteiro/FolhaCliente'
-import { IncluirClientes, type Agendamento, type ResultadoAgenda } from './roteiro/IncluirClientes'
+import { IncluirClientes } from './roteiro/IncluirClientes'
+import type { RoteiroFixo } from './roteiro/useRoteiroFixo'
 
 const fmtKm = (meters: number) => `${formatNumber(meters / 1000, 1)} km`
 const modoDistancia: Record<RouteDistances['source'], string> = { ruas: 'pelas ruas', linha_reta: 'em linha reta', misto: 'parte pelas ruas, parte em linha reta' }
@@ -118,6 +119,7 @@ export function SeletorDia({
  */
 export function RoteiroSemana({
   promotorId,
+  roteiro,
   nome,
   weekday,
   onDia,
@@ -125,32 +127,25 @@ export function RoteiroSemana({
   totalHoje,
 }: {
   promotorId: string
+  /** O roteiro fixo e as gravações, os mesmos do dia de hoje (useRoteiroFixo no Dia do promotor) */
+  roteiro: RoteiroFixo
   nome?: string
   weekday: number
-  onDia: (d: number) => void
+  /** Troca o dia mostrado; `manterAviso`: a mudança que acabou de gravar leva a ele (o aviso dela fica) */
+  onDia: (d: number, manterAviso?: boolean) => void
   /** No roteiro fixo do dia da semana de hoje: volta ao dia de hoje (andamento, liberações e as mudanças só de hoje) */
   onVerHoje?: () => void
   totalHoje?: number | null
 }) {
   const router = useRouter()
   const insets = useSafeAreaInsets()
-  const hoje = todayLocal()
-  const query = useQuery(() => api<RouteWeek>(`/admin/routes/${promotorId}`), [promotorId])
+  const { query, atual, hoje, quando, gravando, aviso, setAviso, enfileirar, salvar, mudarNaHora, pular, desfazerPulo, ajustarLocal, agendar } = roteiro
   // Distâncias entre os clientes do dia (pelas ruas, quando o servidor tem rotas): só buscam de novo se mudar o conjunto
   const conjunto = [...new Set(query.data?.weekdays.find((w) => w.weekday === weekday)?.clients.map((c) => c.id) ?? [])].sort()
   const distancias = useQuery(
     () => (conjunto.length > 1 ? api<RouteDistances>('/admin/route-distances', { method: 'POST', body: { clientIds: conjunto } }) : Promise.resolve(null)),
     [conjunto.join()],
   )
-
-  // Gravações em fila; enquanto houver alguma no ar, a tela mostra o que já mudou (atual) e só recarrega no fim
-  const fila = useRef<Promise<unknown>>(Promise.resolve())
-  const noAr = useRef(0)
-  const atual = useRef<RouteWeek | null>(null)
-  if (noAr.current === 0) atual.current = query.data
-  /** Botões gravando agora (a chave de cada um) */
-  const [gravando, setGravando] = useState<string[]>([])
-  const [aviso, setAviso] = useState<string | null>(null)
 
   /** Cliente com a folha aberta e o que ela mostra */
   const [folha, setFolha] = useState<{ cliente: RouteClient; modo: ModoFolha } | null>(null)
@@ -210,8 +205,6 @@ export function RoteiroSemana({
   const outrasDatas = [...new Set(data.scheduled.filter((s) => weekdayOf(s.date) !== weekday).map((s) => s.date))]
   const foraDaArea = clientes.filter((c) => c.outsideArea)
   const ocupado = (chave: string) => gravando.includes(chave)
-  /** "hoje", "amanhã" ou "em qui 24/12" */
-  const quando = (date: string) => (date === hoje ? 'hoje' : date === amanha ? 'amanhã' : `em ${formatShortDay(date, hoje)}`)
   /** Datas puladas que aparecem neste dia: as que caem nele ou, no "de X em X dias", todas */
   const pulosDe = (c: RouteClient) => data.skips.filter((s) => s.clientId === c.id && (c.frequency.type === 'DIAS' || weekdayOf(s.date) === weekday))
   /** Só clientes das cidades de quem inclui e deste promotor */
@@ -228,121 +221,10 @@ export function RoteiroSemana({
   const modo = modoDistancia[distancias.data?.source ?? 'linha_reta']
   const km = pathMeters(clientes, dist)
 
-  /** Uma gravação de cada vez, na ordem; quando a última termina (com erro ou não), recarrega o que está gravado. */
-  function enfileirar<T>(fazer: () => Promise<T>): Promise<T> {
-    noAr.current += 1
-    const vez = fila.current.then(fazer)
-    fila.current = vez.catch(() => undefined)
-    return vez.finally(() => {
-      noAr.current -= 1
-      if (noAr.current === 0) void query.reload()
-    })
-  }
-
-  /** Grava os dias da semana informados como estão em `dados`. */
-  const gravarDias = (dados: RouteWeek, dias: number[]) =>
-    enfileirar(() =>
-      api<{ today: TodayRouteUpdate | null }>(`/admin/routes/${promotorId}`, {
-        method: 'PUT',
-        body: { days: dados.weekdays.filter((w) => dias.includes(w.weekday)).map(corpoDoDia) },
-      }),
-    ).then((r) => r.today)
-
-  /** O que dizer depois de gravar: o que mudou no app do promotor hoje ou a partir de quando vale. */
-  function avisoDoSalvo(t: TodayRouteUpdate | null, dias: number[], oQue = 'Salvo') {
-    const nomes = (l: { name: string }[]) => listNames(l.map((x) => x.name))
-    const ficam =
-      t && !t.closed && t.kept.length > 0 && dias.includes(diaDeHoje)
-        ? ` Continuam hoje como estão (já atendidos, em atendimento ou visita pontual): ${nomes(t.kept)}.`
-        : ''
-    const hojeMudou = t && !t.closed
-      ? [
-          t.added.length ? `incluídos ${nomes(t.added)}` : null,
-          t.removed.length ? `retirados ${nomes(t.removed)}` : null,
-          t.changed.length ? `nova estrutura de atendimento em ${nomes(t.changed)}` : null,
-          t.reordered ? 'os clientes por atender seguem a nova ordem' : null,
-          t.dayRules ? 'cerca, ordem e almoço do dia atualizados' : null,
-          t.rules.length ? `cerca ou ordem mudada em ${nomes(t.rules)}` : null,
-        ].filter(Boolean)
-      : []
-    if (hojeMudou.length > 0) return `${oQue}. Hoje, no app do promotor: ${hojeMudou.join('; ')}.${ficam}`
-    if (dias.length !== 1) return `${oQue}.${ficam}`
-    const encerrado = t?.closed && dias[0] === diaDeHoje ? ' O promotor já encerrou o roteiro de hoje.' : ''
-    const desde = upcomingWeekdays(dias[0]!, amanha, 1)[0]!
-    return `${oQue}: vale a partir de ${formatShortDay(desde, hoje).toLowerCase()}.${encerrado}${ficam}`
-  }
-
-  /** Mudança feita numa folha: grava e mostra na lista; com erro, lança para a folha mostrar o motivo. */
-  async function salvar(dias: number[], muda: (d: RouteWeek) => RouteWeek, oQue?: string) {
-    const base = atual.current
-    if (!base) throw new Error('O roteiro ainda está carregando. Tente de novo.')
-    const dados = muda(base)
-    const t = await gravarDias(dados, dias)
-    atual.current = dados
-    query.setData(dados)
-    setAviso(avisoDoSalvo(t, dias, oQue))
-    showToast('Roteiro salvo', oQue)
-  }
-
-  /** Botões (cerca, ordem, almoço): o botão já aparece mudado enquanto grava; com erro, a recarga devolve o gravado. */
-  function mudarNaHora(chave: string, muda: (w: RouteDay) => RouteDay) {
-    const base = atual.current
-    if (!base) return
-    const dados = trocarDia(base, weekday, muda)
-    atual.current = dados
-    query.setData(dados)
-    setGravando((g) => [...g, chave])
-    gravarDias(dados, [weekday])
-      .then((t) => setAviso(avisoDoSalvo(t, [weekday])))
-      .catch((e) => Alert.alert('Não foi possível salvar', errorMessage(e)))
-      .finally(() => setGravando((g) => g.filter((x) => x !== chave)))
-  }
-
-  const mudarRegraDoDia = (mudanca: Partial<RouteDayRules>) => mudarNaHora(`dia-${Object.keys(mudanca)[0]}`, (w) => ({ ...w, rules: { ...w.rules, ...mudanca } }))
+  const mudarRegraDoDia = (mudanca: Partial<RouteDayRules>) =>
+    mudarNaHora(`${weekday}-dia-${Object.keys(mudanca)[0]}`, weekday, (w) => ({ ...w, rules: { ...w.rules, ...mudanca } }))
   const mudarRegraDoCliente = (c: RouteClient, mudanca: { geofence?: boolean; routeOrder?: boolean }) =>
-    mudarNaHora(`${c.id}-${Object.keys(mudanca)[0]}`, (w) => ({ ...w, clients: w.clients.map((x) => (x.id === c.id ? { ...x, ...mudanca } : x)) }))
-
-  /** Tira o cliente só numa data; nas outras semanas ele continua. */
-  async function pular(c: RouteClient, date: string) {
-    const res = await enfileirar(() => api<{ today: TodayRouteUpdate | null }>(`/admin/routes/${promotorId}/skips`, { method: 'POST', body: { clientId: c.id, date } }))
-    const texto =
-      date === hoje && res.today && !res.today.closed
-        ? `${c.name} saiu do roteiro de hoje. Nas outras semanas continua.`
-        : `${c.name} fica fora do roteiro ${quando(date)}. Nas outras semanas continua.`
-    setAviso(texto)
-    showToast('Roteiro salvo', texto)
-  }
-
-  function desfazerPulo(c: RouteClient, s: RouteWeek['skips'][number]) {
-    enfileirar(() => api(`/admin/routes/${promotorId}/skips/${s.id}`, { method: 'DELETE' }))
-      .then(() => setAviso(`${c.name} volta ao roteiro ${quando(s.date)}.`))
-      .catch((e) => Alert.alert('Não foi possível desfazer', errorMessage(e)))
-  }
-
-  /** Grava só a localização do cliente (a mesma alteração do cadastro em Clientes), separada do roteiro. */
-  async function ajustarLocal(c: RouteClient, ponto: { latitude: number; longitude: number }) {
-    await enfileirar(() => api(`/admin/clients/${c.id}`, { method: 'PATCH', body: { latitude: ponto.latitude, longitude: ponto.longitude } }))
-    const texto = `Localização de ${c.name} atualizada: a cerca do check-in já vale no ponto novo.`
-    setAviso(texto)
-    showToast('Localização salva', c.name)
-  }
-
-  /** Visita só numa data para cada cliente, um de cada vez: na data de hoje, cada um entra no fim da lista do promotor. */
-  async function agendar(lista: Client[], input: Agendamento): Promise<ResultadoAgenda> {
-    return enfileirar(async () => {
-      const feitos: Client[] = []
-      const falhas: ResultadoAgenda['falhas'] = []
-      for (const client of lista) {
-        try {
-          await api(`/supervisor/promotores/${promotorId}/scheduled-visits`, { method: 'POST', body: { clientId: client.id, ...input } })
-          feitos.push(client)
-        } catch (e) {
-          falhas.push({ client, message: errorMessage(e) })
-        }
-      }
-      return { feitos, falhas }
-    })
-  }
+    mudarNaHora(`${weekday}-${c.id}-${Object.keys(mudanca)[0]}`, weekday, (w) => ({ ...w, clients: w.clients.map((x) => (x.id === c.id ? { ...x, ...mudanca } : x)) }))
 
   function removerPontual(s: ScheduledVisit) {
     Alert.alert('Remover visita pontual?', `${s.client.name} sai do roteiro do promotor ${quando(s.date)}.`, [
@@ -398,7 +280,7 @@ export function RoteiroSemana({
   }
 
   const acoes: Parameters<typeof ListaAcoes>[0]['acoes'] = [
-    { titulo: 'Incluir clientes', detalhe: 'Nos dias da semana ou só numa data', icone: 'add', onPress: () => setIncluindo(true) },
+    { titulo: 'Incluir cliente', detalhe: 'Só em um dia ou recorrente', icone: 'add', onPress: () => setIncluindo(true) },
   ]
   if (clientes.length >= 2) acoes.push({ titulo: 'Alterar ordem', detalhe: clientes.length >= 3 ? 'Com a sugestão de menor deslocamento' : null, icone: 'shuffle-outline', onPress: abrirOrdem })
 
@@ -446,7 +328,7 @@ export function RoteiroSemana({
               >
                 <Interruptor
                   ligado={wd.rules.geofence}
-                  desabilitado={ocupado('dia-geofence')}
+                  desabilitado={ocupado(`${weekday}-dia-geofence`)}
                   onChange={(v) => mudarRegraDoDia({ geofence: v })}
                   rotulo={`Cerca eletrônica ${todo(weekday)}`}
                 />
@@ -464,7 +346,7 @@ export function RoteiroSemana({
               >
                 <Interruptor
                   ligado={ordemNoDia}
-                  desabilitado={!ordemEmRegras || ocupado('dia-routeOrder')}
+                  desabilitado={!ordemEmRegras || ocupado(`${weekday}-dia-routeOrder`)}
                   onChange={(v) => mudarRegraDoDia({ routeOrder: v })}
                   rotulo={`Ordem de atendimento ${todo(weekday)}`}
                 />
@@ -482,7 +364,7 @@ export function RoteiroSemana({
               >
                 <Interruptor
                   ligado={wd.rules.autoLunch && ctx.autoLunchHour > 0}
-                  desabilitado={ctx.autoLunchHour <= 0 || ocupado('dia-autoLunch')}
+                  desabilitado={ctx.autoLunchHour <= 0 || ocupado(`${weekday}-dia-autoLunch`)}
                   onChange={(v) => mudarRegraDoDia({ autoLunch: v })}
                   rotulo={`Almoço automático ${todo(weekday)}`}
                 />
@@ -502,7 +384,7 @@ export function RoteiroSemana({
               icone="calendar-outline"
               tomIcone="verde"
               title={`Nenhum cliente ${todo(weekday)}`}
-              text="Use Incluir clientes, abaixo, para montar o roteiro deste dia ou agendar uma visita só numa data."
+              text="Use Incluir cliente, abaixo, para montar o roteiro deste dia (recorrente) ou agendar uma visita só em um dia."
             />
           ) : (
             <ListaAgrupada>
@@ -520,12 +402,12 @@ export function RoteiroSemana({
                   onDesfazerPulo={(s) => desfazerPulo(c, s)}
                   cerca={{
                     ligado: c.geofence && wd.rules.geofence && !c.geofenceExempt,
-                    desabilitado: !wd.rules.geofence || !!c.geofenceExempt || ocupado(`${c.id}-geofence`),
+                    desabilitado: !wd.rules.geofence || !!c.geofenceExempt || ocupado(`${weekday}-${c.id}-geofence`),
                     onChange: (v) => mudarRegraDoCliente(c, { geofence: v }),
                   }}
                   ordem={{
                     ligado: c.routeOrder && ordemNoDia,
-                    desabilitado: !ordemNoDia || ocupado(`${c.id}-routeOrder`),
+                    desabilitado: !ordemNoDia || ocupado(`${weekday}-${c.id}-routeOrder`),
                     onChange: (v) => mudarRegraDoCliente(c, { routeOrder: v }),
                   }}
                 />
@@ -634,7 +516,7 @@ export function RoteiroSemana({
         ) : null}
       </Sheet>
 
-      <Sheet visible={incluindo} title={`Incluir clientes · ${todo(weekday)}`} onClose={() => setIncluindo(false)}>
+      <Sheet visible={incluindo} title="Incluir cliente" onClose={() => setIncluindo(false)}>
         {incluindo ? (
           <IncluirClientes
             weekday={weekday}
@@ -647,7 +529,8 @@ export function RoteiroSemana({
               setAviso(t)
               showToast('Visita pontual', t)
             }}
-            onIrParaDia={(d) => onDia(d)}
+            onIrParaDia={(d) => onDia(d, true)}
+            modoInicial="semana"
             onFechar={() => setIncluindo(false)}
           />
         ) : null}

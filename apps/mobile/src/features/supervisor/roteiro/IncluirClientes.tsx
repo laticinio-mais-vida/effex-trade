@@ -8,16 +8,15 @@ import { addDays, DEFAULT_MODULES, formatShortDay } from '@/lib/format'
 import { fallsOn, WEEK_ORDER, weekdayOf, weekdayShort } from '@/lib/routeFrequency'
 import { borders, colors, radius, sizes, space, type as typeScale } from '@/lib/theme'
 import type { Client, RouteWeek, VisitModule } from '@/lib/types'
+import { QUEUED_NOTICE } from '@/lib/offline/decisions'
 import { areaNome, DateChip, DiasComFrequencia, EstruturaCampos, frequencyProblem, listNames, onlyActivities, todo, trocarDia, WEEKLY, type DiasFrequencia } from './campos'
-
-/** Visita só numa data (POST /supervisor/promotores/:id/scheduled-visits), para cada cliente marcado. */
-export type Agendamento = { date: string; note?: string; modules: VisitModule[]; activity?: { title: string; requiresPhoto: boolean } }
-export type ResultadoAgenda = { feitos: Client[]; falhas: { client: Client; message: string }[] }
+import type { Agendamento, ResultadoAgenda } from './useRoteiroFixo'
 
 /**
- * Incluir clientes no roteiro, como "Adicionar clientes" no painel: marca um ou vários na busca e escolhe onde entram,
- * nos dias da semana do roteiro fixo (cada dia com a frequência; o dia aberto já vem marcado como semanal), no fim da
- * ordem de cada dia, ou só numa data, como visita pontual (fora do roteiro fixo, no fim da lista do promotor).
+ * "Incluir cliente", o mesmo em todos os dias do Dia do promotor (como "Adicionar clientes" no painel). No topo, a
+ * escolha: só em um dia (visita pontual, fora do roteiro fixo, no fim da lista do promotor; a data já vem no dia
+ * mostrado) ou recorrente (entra no roteiro fixo, no fim da ordem de cada dia da semana marcado, com a frequência de cada
+ * um; o dia mostrado já vem marcado como semanal). Dá para marcar um ou vários clientes na busca.
  */
 export function IncluirClientes({
   weekday,
@@ -29,6 +28,8 @@ export function IncluirClientes({
   onAviso,
   onIrParaDia,
   onFechar,
+  semHoje,
+  modoInicial = 'semana',
 }: {
   weekday: number
   hoje: string
@@ -39,13 +40,17 @@ export function IncluirClientes({
   onAviso: (texto: string) => void
   onIrParaDia: (d: number) => void
   onFechar: () => void
+  /** O promotor já encerrou o roteiro de hoje: a visita só numa data começa amanhã */
+  semHoje?: boolean
+  /** Como a folha abre: só em um dia (o dia de hoje) ou recorrente (os outros dias, que são o roteiro fixo) */
+  modoInicial?: 'data' | 'semana'
 }) {
   const [selecionados, setSelecionados] = useState<Client[]>([])
   const [buscando, setBuscando] = useState(true)
-  const [modo, setModo] = useState<'semana' | 'data'>('semana')
+  const [modo, setModo] = useState<'semana' | 'data'>(modoInicial)
   const [dias, setDias] = useState<DiasFrequencia>({ [weekday]: WEEKLY })
   const [modulos, setModulos] = useState<VisitModule[]>(DEFAULT_MODULES)
-  const datas = Array.from({ length: (dados.scheduleDaysAhead ?? 30) + 1 }, (_, i) => addDays(hoje, i))
+  const datas = Array.from({ length: (dados.scheduleDaysAhead ?? 30) + 1 }, (_, i) => addDays(hoje, i)).filter((d) => !semHoje || d !== hoje)
   const [data, setData] = useState(() => datas.find((d) => weekdayOf(d) === weekday) ?? datas[0] ?? '')
   const [recado, setRecado] = useState('')
   const [atividade, setAtividade] = useState('')
@@ -134,11 +139,18 @@ export function IncluirClientes({
         modules: modulos,
         activity: comAtividade && titulo ? { title: titulo, requiresPhoto: foto } : undefined,
       })
-      if (res.feitos.length > 0) {
+      if (res.feitos.length > 0 || res.guardados.length > 0) {
         onAviso(
-          data === hoje
-            ? `${nomes(res.feitos)} ${res.feitos.length === 1 ? 'entrou' : 'entraram'} hoje no fim da lista do promotor (visita pontual).`
-            : `Visita pontual agendada para ${formatShortDay(data, hoje).toLowerCase()}: ${nomes(res.feitos)}.`,
+          [
+            res.feitos.length === 0
+              ? null
+              : data === hoje
+                ? `${nomes(res.feitos)} ${res.feitos.length === 1 ? 'entrou' : 'entraram'} hoje no fim da lista do promotor (visita pontual).`
+                : `Visita pontual agendada para ${formatShortDay(data, hoje).toLowerCase()}: ${nomes(res.feitos)}.`,
+            res.guardados.length > 0 ? `${QUEUED_NOTICE} Visita pontual de ${nomes(res.guardados)}.` : null,
+          ]
+            .filter(Boolean)
+            .join(' '),
         )
         // Mostra o dia da semana da data, onde a visita pontual aparece
         if (weekdayOf(data) !== weekday) onIrParaDia(weekdayOf(data))
@@ -176,9 +188,32 @@ export function IncluirClientes({
       </View>
     ) : null
 
+  // A escolha fica no topo da folha, antes e depois de marcar os clientes
+  const escolha = (
+    <>
+      <Segmented<'data' | 'semana'>
+        options={[
+          { value: 'data', label: 'Só em um dia' },
+          { value: 'semana', label: 'Recorrente' },
+        ]}
+        value={modo}
+        onChange={(m) => {
+          setModo(m)
+          setErro(null)
+        }}
+      />
+      <Muted>
+        {modo === 'data'
+          ? `Entra só no dia escolhido (${data ? formatShortDay(data, hoje).toLowerCase() : 'escolha abaixo'}), como visita pontual, fora do roteiro fixo.`
+          : 'Entra no roteiro fixo e se repete nos dias da semana marcados, na frequência escolhida.'}
+      </Muted>
+    </>
+  )
+
   if (buscando) {
     return (
       <>
+        {escolha}
         {areas.length > 0 ? (
           <Muted>Só aparecem clientes das cidades do promotor ({listNames(areas.map(areaNome))}) com localização cadastrada. Marque um ou vários.</Muted>
         ) : (
@@ -206,17 +241,7 @@ export function IncluirClientes({
         <LinkAcao titulo="Marcar mais" onPress={() => setBuscando(true)} />
       </View>
       {chips}
-      <Segmented<'semana' | 'data'>
-        options={[
-          { value: 'semana', label: 'Nos dias da semana' },
-          { value: 'data', label: 'Só em uma data' },
-        ]}
-        value={modo}
-        onChange={(m) => {
-          setModo(m)
-          setErro(null)
-        }}
-      />
+      {escolha}
       {modo === 'semana' ? (
         <>
           <Muted>Em quais dias? {n === 1 ? 'O cliente entra' : 'Os clientes entram'} no fim da ordem de cada dia, com a frequência escolhida.</Muted>

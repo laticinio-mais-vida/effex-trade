@@ -60,6 +60,7 @@ export function FolhaCliente({
   ajustarLocal,
   onAviso,
   onFechar,
+  semHoje,
 }: {
   cliente: RouteClient
   modo: ModoFolha
@@ -75,6 +76,8 @@ export function FolhaCliente({
   ajustarLocal: (ponto: { latitude: number; longitude: number }) => Promise<void>
   onAviso: (texto: string) => void
   onFechar: () => void
+  /** Hoje não dá para tirar só hoje (já atendido, em atendimento ou o promotor encerrou o dia): "Só em um dia" começa amanhã */
+  semHoje?: boolean
 }) {
   const [frequencia, setFrequencia] = useState<Frequency>(cliente.frequency)
   const [modulos, setModulos] = useState<VisitModule[]>(cliente.modules)
@@ -90,8 +93,8 @@ export function FolhaCliente({
   const [dias, setDias] = useState<DiasFrequencia>(iniciais)
   const puladas = new Set(dados.skips.filter((s) => s.clientId === cliente.id).map((s) => s.date))
   // Próximas datas dele neste dia (hoje, se cair hoje), sem as já puladas
-  const datas = nextVisits(weekday, cliente.frequency, hoje, 8 + puladas.size)
-    .filter((d) => !puladas.has(d))
+  const datas = nextVisits(weekday, cliente.frequency, hoje, 9 + puladas.size)
+    .filter((d) => !puladas.has(d) && !(semHoje && d === hoje))
     .slice(0, 8)
   const [escolha, setEscolha] = useState<'data' | 'dia' | 'todos'>(datas.length > 0 ? 'data' : 'dia')
   const [data, setData] = useState(datas[0] ?? '')
