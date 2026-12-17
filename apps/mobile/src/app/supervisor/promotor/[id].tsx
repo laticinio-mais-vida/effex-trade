@@ -29,8 +29,8 @@ import {
 import { ClientSearch } from '@/features/ClientSearch'
 import { ReorderList } from '@/features/ReorderList'
 import { LinhaVisita, type BotaoDoCliente } from '@/features/supervisor/LinhaVisita'
-import { RoteiroSemana, SeletorDia, type DiaEscolhido } from '@/features/supervisor/RoteiroSemana'
-import { DateChip } from '@/features/supervisor/roteiro/campos'
+import { RoteiroSemana, SeletorDia } from '@/features/supervisor/RoteiroSemana'
+import { DateChip, todo } from '@/features/supervisor/roteiro/campos'
 import { MiniMapa } from '@/features/supervisor/RouteMap'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
@@ -134,7 +134,9 @@ function SaiSeco({ children }: { children: ReactNode }) {
 /**
  * Dia de um promotor da equipe, com liberação direta (sem pedido do promotor) e inclusão de visita pontual ou com
  * recorrência (o cliente entra no roteiro fixo). No alto do corpo, a escolha do dia, como as abas de Roteiros no painel:
- * Hoje (esta tela) ou um dia da semana, que abre o roteiro fixo daquele dia para ver e editar (RoteiroSemana).
+ * segunda a domingo, com o dia de hoje destacado. Hoje abre esta tela, que também muda o roteiro só de hoje (o ✕ tira o
+ * cliente ainda por atender, incluir cliente hoje, alterar a ordem de hoje) e leva ao roteiro fixo do dia da semana de
+ * hoje; os outros dias abrem o roteiro fixo daquele dia para ver e editar (RoteiroSemana).
  *
  * Desenho do Codex: topo marinho com o nome, a data e o andamento do dia (o número grande, a barra e a legenda, como o
  * Meu dia do promotor); o atalho do trajeto com a miniatura do mapa; os clientes numa lista só (tocar abre as
@@ -180,25 +182,39 @@ export default function PromotorDia() {
   /** Botões de hoje (cerca, ordem, almoço automático) gravando agora, e quantos ainda esperam a resposta */
   const [gravando, setGravando] = useState<string[]>([])
   const botoesNoAr = useRef(0)
-  /** Hoje (as visitas do dia) ou um dia da semana do roteiro fixo, como as abas de Roteiros no painel */
-  const [dia, setDia] = useState<DiaEscolhido>('hoje')
+  /** Dia da semana escolhido na fileira (null: o de hoje) e, no de hoje, se mostra o roteiro fixo no lugar do dia de hoje */
+  const [diaEscolhido, setDiaEscolhido] = useState<number | null>(null)
+  const [fixoDeHoje, setFixoDeHoje] = useState(false)
 
   const titulo = query.data?.day.promotor.name ?? nome ?? 'Dia do promotor'
   const voltar = router.canGoBack() ? () => router.back() : undefined
-  /** Voltando para Hoje, busca o dia de novo: o roteiro fixo mudado pode ter mudado os clientes de hoje */
-  function escolherDia(d: DiaEscolhido) {
-    setDia(d)
-    if (d === 'hoje') void query.reload()
+  const hojeData = query.data?.day.date ?? todayLocal()
+  const diaDeHoje = weekdayOf(hojeData)
+  const dia = diaEscolhido ?? diaDeHoje
+  /** Voltando ao dia de hoje, busca o dia de novo: o roteiro fixo mudado pode ter mudado os clientes de hoje */
+  function escolherDia(d: number) {
+    setDiaEscolhido(d === diaDeHoje ? null : d)
+    setFixoDeHoje(false)
+    if (d === diaDeHoje) void query.reload()
   }
-  if (dia !== 'hoje') {
-    return <RoteiroSemana promotorId={id} nome={query.data?.day.promotor.name ?? nome} weekday={dia} onDia={escolherDia} totalHoje={query.data?.day.visits.length} />
+  if (dia !== diaDeHoje || fixoDeHoje) {
+    return (
+      <RoteiroSemana
+        promotorId={id}
+        nome={query.data?.day.promotor.name ?? nome}
+        weekday={dia}
+        onDia={escolherDia}
+        onVerHoje={dia === diaDeHoje ? () => escolherDia(diaDeHoje) : undefined}
+        totalHoje={query.data?.day.visits.length}
+      />
+    )
   }
   // Enquanto carrega (ou se falhar), o topo marinho já está lá, com o voltar e a escolha do dia
   const casca = (conteudo: ReactNode) => (
     <View style={estilos.casca}>
       <TopoMarca titulo={titulo} onVoltar={voltar} />
       <View style={estilos.corpo}>
-        <SeletorDia valor="hoje" onChange={escolherDia} hoje={todayLocal()} />
+        <SeletorDia valor={diaDeHoje} onChange={escolherDia} hoje={hojeData} />
         {conteudo}
       </View>
     </View>
@@ -485,7 +501,7 @@ export default function PromotorDia() {
         lines.push('O promotor já encerrou o roteiro de hoje: começa na próxima visita.')
       }
       if (next) lines.push(`Próxima visita: ${formatShortDay(next, day.date).toLowerCase()}.`)
-      lines.push('Para mudar ou tirar o cliente do roteiro fixo, escolha o dia da semana no topo da tela.')
+      lines.push('Para mudar ou tirar o cliente do roteiro fixo, escolha o dia da semana no topo da tela (o de hoje, em “Roteiro fixo”, no fim da tela).')
       Alert.alert('Cliente incluído no roteiro', lines.join(' '))
     } catch (e) {
       setError(errorMessage(e))
@@ -514,6 +530,39 @@ export default function PromotorDia() {
     ])
   }
 
+  /** Cliente que dá para tirar só de hoje: ainda por atender, com o roteiro aberto, do roteiro fixo ou visita pontual. */
+  const podeTirar = (v: Visit) => dayOpen && v.status === 'PENDENTE' && (v.origin === 'ROTEIRO' || (v.origin === 'PONTUAL' && !!v.scheduled))
+
+  /**
+   * Tira o cliente só do roteiro de hoje (a data pulada do roteiro fixo, como "Só em um dia" no painel); nas outras
+   * semanas ele continua. A visita pontual de hoje é removida.
+   */
+  function tirarHoje(v: Visit) {
+    if (v.origin === 'PONTUAL' && v.scheduled) {
+      cancelScheduled({ id: v.scheduled.id, clientName: v.client.name, date: v.date })
+      return
+    }
+    Alert.alert(
+      'Tirar do roteiro de hoje?',
+      `${v.client.name} sai do roteiro de hoje do promotor e continua nas outras semanas. Para desfazer, use o roteiro fixo de ${todo(diaDeHoje)}.`,
+      [
+        { text: 'Voltar', style: 'cancel' },
+        {
+          text: 'Tirar só hoje',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await api(`/admin/routes/${day.promotor.id}/skips`, { method: 'POST', body: { clientId: v.client.id, date: day.date } })
+              await query.reload()
+            } catch (e) {
+              Alert.alert('Não foi possível tirar', errorMessage(e))
+            }
+          },
+        },
+      ],
+    )
+  }
+
   const original = pending.map((v) => v.id)
   const orderChanged = order.some((vid, i) => vid !== original[i])
 
@@ -521,7 +570,7 @@ export default function PromotorDia() {
   const acoes: Parameters<typeof ListaAcoes>[0]['acoes'] = []
   if (pending.length >= 2) {
     acoes.push({
-      titulo: 'Alterar ordem',
+      titulo: 'Alterar a ordem de hoje',
       icone: 'shuffle-outline',
       onPress: () => {
         setOrder(original)
@@ -531,7 +580,12 @@ export default function PromotorDia() {
       },
     })
   }
-  acoes.push({ titulo: 'Incluir visita pontual', icone: 'add', onPress: () => openScheduling('pontual') })
+  acoes.push({
+    titulo: dayOpen ? 'Incluir cliente hoje' : 'Incluir visita pontual',
+    detalhe: dayOpen ? 'Só hoje, no fim da lista (ou agende para outro dia)' : 'O promotor já encerrou hoje: agende para outro dia',
+    icone: 'add',
+    onPress: () => openScheduling('pontual'),
+  })
   acoes.push({ titulo: 'Incluir visita com recorrência', detalhe: 'O cliente entra no roteiro fixo', icone: 'repeat-outline', onPress: () => openScheduling('recorrente') })
   if (dayOpen && day.workDay && !dayGeofenceWaived && day.visits.length > 0) {
     acoes.push({
@@ -555,6 +609,12 @@ export default function PromotorDia() {
       },
     })
   }
+  acoes.push({
+    titulo: `Roteiro fixo de ${todo(diaDeHoje)}`,
+    detalhe: 'Os clientes, os dias, a frequência e a ordem de todas as semanas',
+    icone: 'calendar-outline',
+    onPress: () => setFixoDeHoje(true),
+  })
 
   return (
     <Screen padded={false} refreshing={query.refreshing} onRefresh={query.refresh}>
@@ -581,7 +641,7 @@ export default function PromotorDia() {
 
       <View style={estilos.corpo}>
         <SeletorDia
-          valor="hoje"
+          valor={diaDeHoje}
           onChange={escolherDia}
           hoje={day.date}
           totalHoje={total}
@@ -634,7 +694,7 @@ export default function PromotorDia() {
                 onChange={(v) => void mudarDia({ autoLunch: v })}
               />
             </View>
-            <Text style={typeScale.secundario}>Valem só hoje. Para todas as semanas, escolha o dia da semana no topo.</Text>
+            <Text style={typeScale.secundario}>Valem só hoje. Para todas as semanas, use o roteiro fixo de {todo(diaDeHoje)}, no fim da tela.</Text>
           </View>
         ) : null}
 
@@ -664,11 +724,14 @@ export default function PromotorDia() {
                     onPress={() => openVisit(v)}
                     cerca={botaoCerca(v)}
                     ordem={botaoOrdem(v)}
+                    onTirar={podeTirar(v) ? () => tirarHoje(v) : undefined}
                   />
                 ))}
               </ListaAgrupada>
             </Animated.View>
-            <Text style={typeScale.secundario}>Toque num cliente para conceder uma liberação.</Text>
+            <Text style={typeScale.secundario}>
+              Toque num cliente para conceder uma liberação{day.visits.some(podeTirar) ? '; o ✕ tira o cliente só do roteiro de hoje' : ''}.
+            </Text>
           </>
         )}
 

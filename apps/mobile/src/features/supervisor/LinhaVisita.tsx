@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { StyleSheet, Text, View } from 'react-native'
-import { Interruptor, LinhaAgrupada } from '@/components/ui'
+import { Interruptor, LinhaAgrupada, Pressavel } from '@/components/ui'
 import { formatMinutes, formatTime, originLabels, placeOf, visitMinutes } from '@/lib/format'
 import { colors, fonts, sizes, space, type } from '@/lib/theme'
 import type { Visit } from '@/lib/types'
@@ -15,6 +15,7 @@ export type BotaoDoCliente = { ligado: boolean; desabilitado?: boolean; onChange
  * justificativa); à direita, o tempo no cliente das visitas feitas. O cliente em atendimento fica com o fundo azul
  * claro; fora da cerca, esperando a liberação, com o fundo vermelho claro. Do cliente ainda por atender (ou em
  * atendimento), embaixo, os botões de cerca e ordem de hoje, fora da área de toque do card (que abre as liberações).
+ * `onTirar`: o ✕ à direita, que tira o cliente só do roteiro de hoje (o cliente ainda por atender, com o dia aberto).
  */
 export function LinhaVisita({
   visit,
@@ -23,6 +24,7 @@ export function LinhaVisita({
   onPress,
   cerca,
   ordem,
+  onTirar,
 }: {
   visit: Visit
   dayOpen: boolean
@@ -30,6 +32,7 @@ export function LinhaVisita({
   onPress: () => void
   cerca?: BotaoDoCliente
   ordem?: BotaoDoCliente
+  onTirar?: () => void
 }) {
   const inProgress = visit.status === 'EM_ATENDIMENTO'
   const pendingRequests = visit.requests?.filter((r) => r.status === 'PENDENTE').length ?? 0
@@ -55,7 +58,7 @@ export function LinhaVisita({
                 : { texto: [origem ? `Visita ${origem.toLowerCase()}` : null, lugar].filter(Boolean).join(' · ') || 'A fazer' }
 
   const corMarcada = awaitingGeofence ? colors.naoFeitoSuave : colors.emAtendimentoSuave
-  const card = (
+  const linhaCard = (
     <LinhaAgrupada
       inicio={<Marca visit={visit} dayOpen={dayOpen} />}
       titulo={visit.client.name}
@@ -67,6 +70,16 @@ export function LinhaVisita({
       onPress={onPress}
       rotulo={`${visit.position}. ${visit.client.name}, ${linha.texto}. Toque para conceder uma liberação`}
     />
+  )
+  const card = onTirar ? (
+    <View style={[estilos.comTirar, { backgroundColor: inProgress ? corMarcada : colors.superficie }]}>
+      <View style={estilos.encolhe}>{linhaCard}</View>
+      <Pressavel onPress={onTirar} accessibilityRole="button" accessibilityLabel={`Tirar ${visit.client.name} do roteiro de hoje`} style={estilos.tirar}>
+        <Ionicons name="close" size={sizes.iconeComTexto + 2} color={colors.naoFeito} />
+      </Pressavel>
+    </View>
+  ) : (
+    linhaCard
   )
   if (!cerca && !ordem) return card
   return (
@@ -133,4 +146,7 @@ const estilos = StyleSheet.create({
     marginTop: -space.xs,
   },
   botao: { flexDirection: 'row', alignItems: 'center', gap: space.xs + space.xs / 2 },
+  comTirar: { flexDirection: 'row', alignItems: 'center' },
+  encolhe: { flex: 1 },
+  tirar: { width: sizes.toque, height: sizes.toque, alignItems: 'center', justifyContent: 'center', marginRight: space.xs },
 })

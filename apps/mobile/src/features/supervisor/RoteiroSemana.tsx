@@ -37,16 +37,13 @@ import { corpoDoDia, doDia, frequencyProblem, listNames, nasProximas, todo, troc
 import { FolhaCliente, tituloFolha, type ModoFolha } from './roteiro/FolhaCliente'
 import { IncluirClientes, type Agendamento, type ResultadoAgenda } from './roteiro/IncluirClientes'
 
-/** Dia escolhido no Dia do promotor: o de hoje (as visitas, com o andamento) ou um dia da semana do roteiro fixo (0 = domingo). */
-export type DiaEscolhido = 'hoje' | number
-
 const fmtKm = (meters: number) => `${formatNumber(meters / 1000, 1)} km`
 const modoDistancia: Record<RouteDistances['source'], string> = { ruas: 'pelas ruas', linha_reta: 'em linha reta', misto: 'parte pelas ruas, parte em linha reta' }
 
 /**
- * Escolha do dia no Dia do promotor, como as abas de Roteiros no painel: "Hoje" (as visitas do dia, com o andamento e
- * as liberações) e os dias da semana do roteiro fixo, cada um com quantos clientes tem. O dia da semana de hoje leva
- * um ponto embaixo.
+ * Escolha do dia no Dia do promotor, como as abas de Roteiros no painel: segunda a domingo, cada dia com quantos
+ * clientes tem. O dia de hoje fica destacado (fundo verde claro e o selo "hoje") e abre o dia de hoje, com o andamento,
+ * as liberações e as mudanças só de hoje; os outros abrem o roteiro fixo daquele dia da semana.
  */
 export function SeletorDia({
   valor,
@@ -55,49 +52,51 @@ export function SeletorDia({
   totalHoje,
   porDia,
 }: {
-  valor: DiaEscolhido
-  onChange: (d: DiaEscolhido) => void
-  /** Data de hoje (AAAA-MM-DD), para marcar o dia da semana de hoje */
+  /** Dia da semana mostrado (0 = domingo) */
+  valor: number
+  onChange: (d: number) => void
+  /** Data de hoje (AAAA-MM-DD), para destacar o dia da semana de hoje */
   hoje: string
-  /** Clientes no dia de hoje */
+  /** Clientes no dia de hoje (no lugar do número do roteiro fixo, no dia de hoje) */
   totalHoje?: number | null
   /** Clientes do roteiro fixo em cada dia da semana (sem ele, os dias aparecem sem o número) */
   porDia?: Partial<Record<number, number>> | null
 }) {
   const diaDeHoje = weekdayOf(hoje)
   const plural = (n: number) => (n === 1 ? '1 cliente' : `${n} clientes`)
-  const opcoes: { valor: DiaEscolhido; rotulo: string; numero: number | null; leitor: string }[] = [
-    { valor: 'hoje', rotulo: 'Hoje', numero: totalHoje ?? null, leitor: `Hoje${totalHoje != null ? `, ${plural(totalHoje)}` : ''}` },
-    ...WEEK_ORDER.map((d) => {
-      const numero = porDia ? (porDia[d] ?? 0) : null
-      return {
-        valor: d,
-        rotulo: weekdayShort[d]!,
-        numero,
-        leitor: `Roteiro fixo de ${weekdayName[d]}${d === diaDeHoje ? ' (hoje)' : ''}${numero != null ? `, ${plural(numero)}` : ''}`,
-      }
-    }),
-  ]
   return (
     <View style={estilos.seletor} accessibilityRole="tablist">
-      {opcoes.map((o, i) => {
-        const on = o.valor === valor
+      {WEEK_ORDER.map((d) => {
+        const on = d === valor
+        const ehHoje = d === diaDeHoje
+        const numero = ehHoje && totalHoje != null ? totalHoje : porDia ? (porDia[d] ?? 0) : null
         return (
           <Pressable
-            key={String(o.valor)}
+            key={d}
             accessibilityRole="tab"
             accessibilityState={{ selected: on }}
-            accessibilityLabel={o.leitor}
-            onPress={() => onChange(o.valor)}
-            style={[estilos.seletorItem, i === 0 && estilos.seletorHoje, on && estilos.seletorAtivo]}
+            accessibilityLabel={`${ehHoje ? `Hoje, ${weekdayName[d]}` : `Roteiro fixo de ${weekdayName[d]}`}${numero != null ? `, ${plural(numero)}` : ''}`}
+            onPress={() => onChange(d)}
+            style={[estilos.seletorItem, ehHoje && estilos.seletorHoje, on && estilos.seletorAtivo]}
           >
-            <Text style={[estilos.seletorRotulo, on && estilos.seletorRotuloAtivo]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-              {o.rotulo}
+            <Text
+              style={[estilos.seletorRotulo, ehHoje && estilos.seletorRotuloHoje, on && estilos.seletorRotuloAtivo]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.7}
+            >
+              {weekdayShort[d]}
             </Text>
             <Text style={[estilos.seletorNumero, tabular]} numberOfLines={1}>
-              {o.numero ?? ' '}
+              {numero ?? ' '}
             </Text>
-            {o.valor === diaDeHoje ? <View style={estilos.seletorPonto} /> : null}
+            {ehHoje ? (
+              <View style={estilos.seloHoje}>
+                <Text allowFontScaling={false} style={estilos.seloHojeTexto}>
+                  hoje
+                </Text>
+              </View>
+            ) : null}
           </Pressable>
         )
       })}
@@ -122,12 +121,15 @@ export function RoteiroSemana({
   nome,
   weekday,
   onDia,
+  onVerHoje,
   totalHoje,
 }: {
   promotorId: string
   nome?: string
   weekday: number
-  onDia: (d: DiaEscolhido) => void
+  onDia: (d: number) => void
+  /** No roteiro fixo do dia da semana de hoje: volta ao dia de hoje (andamento, liberações e as mudanças só de hoje) */
+  onVerHoje?: () => void
   totalHoje?: number | null
 }) {
   const router = useRouter()
@@ -165,7 +167,7 @@ export function RoteiroSemana({
   const voltar = router.canGoBack() ? () => router.back() : undefined
   const porDia = query.data ? Object.fromEntries(query.data.weekdays.map((w) => [w.weekday, w.clients.length])) : null
   // O aviso do que foi salvo é do dia mostrado: trocando de dia, sai
-  const trocarDeDia = (d: DiaEscolhido) => {
+  const trocarDeDia = (d: number) => {
     setAviso(null)
     onDia(d)
   }
@@ -177,6 +179,12 @@ export function RoteiroSemana({
       </TopoMarca>
       <View style={estilos.corpo}>
         {seletor}
+        {onVerHoje ? (
+          <ListaAcoes
+            branca
+            acoes={[{ titulo: 'Ver o dia de hoje', detalhe: 'Andamento, liberações e as mudanças só de hoje', icone: 'today-outline', onPress: onVerHoje }]}
+          />
+        ) : null}
         {conteudo}
       </View>
     </Screen>
@@ -783,7 +791,8 @@ const estilos = StyleSheet.create({
   seletor: { flexDirection: 'row', backgroundColor: colors.neutroSuave, borderRadius: radius.md, padding: space.xs / 2, gap: space.xs / 2 },
   seletorItem: {
     flex: 1,
-    minHeight: sizes.toque + space.xs,
+    minHeight: sizes.toque + space.md,
+    paddingVertical: space.xs,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: radius.md - space.xs / 2,
@@ -791,13 +800,15 @@ const estilos = StyleSheet.create({
     borderColor: 'transparent',
     paddingHorizontal: 1,
   },
-  // "Hoje" um pouco mais largo e afastado dos dias da semana: é o dia com as visitas, não o roteiro fixo
-  seletorHoje: { flex: 1.35, marginRight: space.xs },
+  // O dia de hoje: fundo verde claro e o selo "hoje"; escolhido, fica com a borda marinho como os outros
+  seletorHoje: { backgroundColor: colors.feitoSuave },
   seletorAtivo: { backgroundColor: colors.superficie, borderColor: colors.marinho },
   seletorRotulo: { ...typeScale.selo, color: colors.textoSecundario },
+  seletorRotuloHoje: { color: colors.feito },
   seletorRotuloAtivo: { color: colors.marinho },
   seletorNumero: { ...typeScale.secundario, fontSize: 12, lineHeight: 16 },
-  seletorPonto: { position: 'absolute', bottom: 3, width: 4, height: 4, borderRadius: 2, backgroundColor: colors.marinho },
+  seloHoje: { marginTop: 2, paddingHorizontal: space.xs, borderRadius: radius.sm, backgroundColor: colors.feito },
+  seloHojeTexto: { fontFamily: fonts.bold, fontSize: 10, lineHeight: 14, color: colors.branco },
   regras: {
     gap: space.md,
     padding: space.md + space.xs,
