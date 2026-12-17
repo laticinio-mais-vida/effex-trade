@@ -458,6 +458,40 @@ export interface SupervisorDay {
   route?: { clientId: string; weekday: number; frequency: Frequency; modules: VisitModule[] }[]
 }
 
+// ---------- Roteiro fixo (GET /admin/routes/:id, o mesmo do painel; aceita o supervisor nos promotores dele) ----------
+/** Cliente num dia da semana do roteiro fixo, com a frequência, a estrutura e os botões de cerca e ordem (ligado = vale). */
+export type RouteClient = Client & { frequency: Frequency; modules: VisitModule[]; geofence: boolean; routeOrder: boolean; outsideArea?: boolean }
+/** Botões do dia da semana: cerca eletrônica, ordem do roteiro e almoço automático (ligado = a regra vale). */
+export type RouteDayRules = { geofence: boolean; routeOrder: boolean; autoLunch: boolean }
+export type RouteDay = { weekday: number; rules: RouteDayRules; clients: RouteClient[] }
+export interface RouteWeek {
+  promotor: { id: string; name: string }
+  /** Os 7 dias, de domingo (0) a sábado (6) */
+  weekdays: RouteDay[]
+  /** O que as Regras do promotor dizem sobre os botões: raio da cerca, dias com ordem, hora do almoço automático (0 = sem) */
+  rulesContext: { geofenceRadiusMeters: number; orderWeekdays: number[]; autoLunchHour: number }
+  /** Datas de hoje em diante em que o cliente foi tirado do roteiro só naquele dia */
+  skips: { id: string; clientId: string; date: string }[]
+  /** Visitas pontuais de hoje em diante */
+  scheduled: ScheduledVisit[]
+  scheduleDaysAhead: number
+}
+type DayClientRef = { id: string; name: string }
+/** O que salvar o roteiro fixo mudou no dia de hoje do promotor (null: o dia de hoje ainda não foi gerado). */
+export interface TodayRouteUpdate {
+  date: string
+  /** O promotor já encerrou o roteiro de hoje: a mudança vale a partir do próximo dia */
+  closed: boolean
+  added: DayClientRef[]
+  removed: DayClientRef[]
+  changed: DayClientRef[]
+  /** Saíram do roteiro, mas continuam no dia como estão (já atendidos, justificados, em atendimento ou visita pontual) */
+  kept: DayClientRef[]
+  reordered: boolean
+  rules: DayClientRef[]
+  dayRules: boolean
+}
+
 /** Visita pontual: cliente incluído pelo supervisor num único dia do promotor, fora do roteiro fixo. */
 export interface ScheduledVisit {
   id: string

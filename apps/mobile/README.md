@@ -82,7 +82,7 @@ O app é distribuído como APK (sem Play Store, só Android), gerado neste compu
 | `/supervisor/fotos` | Auditoria de fotos da equipe (vê a decisão do vendedor) |
 | `/supervisor/vendedores` | Conferir auditorias dos vendedores (correta / incorreta + orientação) |
 | `/supervisor/equipe` | Promotores (andamento do dia; em vermelho quem tem alerta de almoço) e vendedores |
-| `/supervisor/promotor/[id]` | Dia do promotor + liberação direta e alteração de ordem |
+| `/supervisor/promotor/[id]` | Dia do promotor + liberação direta e alteração de ordem; no topo, Hoje ou um dia da semana (roteiro fixo daquele dia para ver e editar, `features/supervisor/RoteiroSemana.tsx`) |
 
 ## Estrutura
 

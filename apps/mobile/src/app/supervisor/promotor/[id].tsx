@@ -29,6 +29,7 @@ import {
 import { ClientSearch } from '@/features/ClientSearch'
 import { ReorderList } from '@/features/ReorderList'
 import { LinhaVisita, type BotaoDoCliente } from '@/features/supervisor/LinhaVisita'
+import { DateChip, RoteiroSemana, SeletorDia, type DiaEscolhido } from '@/features/supervisor/RoteiroSemana'
 import { MiniMapa } from '@/features/supervisor/RouteMap'
 import { api, errorMessage } from '@/lib/api'
 import { emitBadgesChanged } from '@/lib/events'
@@ -45,6 +46,7 @@ import {
   moduleLabels,
   placeOf,
   structureLabel,
+  todayLocal,
 } from '@/lib/format'
 import { cascata, entradaFade, entradaNumero, saidaFade, saidaNumero, transicaoPasso, useCascataLista, useMovimento } from '@/lib/motion'
 import {
@@ -130,7 +132,8 @@ function SaiSeco({ children }: { children: ReactNode }) {
 
 /**
  * Dia de um promotor da equipe, com liberação direta (sem pedido do promotor) e inclusão de visita pontual ou com
- * recorrência (o cliente entra no roteiro fixo).
+ * recorrência (o cliente entra no roteiro fixo). No alto do corpo, a escolha do dia, como as abas de Roteiros no painel:
+ * Hoje (esta tela) ou um dia da semana, que abre o roteiro fixo daquele dia para ver e editar (RoteiroSemana).
  *
  * Desenho do Codex: topo marinho com o nome, a data e o andamento do dia (o número grande, a barra e a legenda, como o
  * Meu dia do promotor); o atalho do trajeto com a miniatura do mapa; os clientes numa lista só (tocar abre as
@@ -176,14 +179,27 @@ export default function PromotorDia() {
   /** Botões de hoje (cerca, ordem, almoço automático) gravando agora, e quantos ainda esperam a resposta */
   const [gravando, setGravando] = useState<string[]>([])
   const botoesNoAr = useRef(0)
+  /** Hoje (as visitas do dia) ou um dia da semana do roteiro fixo, como as abas de Roteiros no painel */
+  const [dia, setDia] = useState<DiaEscolhido>('hoje')
 
   const titulo = query.data?.day.promotor.name ?? nome ?? 'Dia do promotor'
   const voltar = router.canGoBack() ? () => router.back() : undefined
-  // Enquanto carrega (ou se falhar), o topo marinho já está lá, com o voltar
+  /** Voltando para Hoje, busca o dia de novo: o roteiro fixo mudado pode ter mudado os clientes de hoje */
+  function escolherDia(d: DiaEscolhido) {
+    setDia(d)
+    if (d === 'hoje') void query.reload()
+  }
+  if (dia !== 'hoje') {
+    return <RoteiroSemana promotorId={id} nome={query.data?.day.promotor.name ?? nome} weekday={dia} onDia={escolherDia} totalHoje={query.data?.day.visits.length} />
+  }
+  // Enquanto carrega (ou se falhar), o topo marinho já está lá, com o voltar e a escolha do dia
   const casca = (conteudo: ReactNode) => (
     <View style={estilos.casca}>
       <TopoMarca titulo={titulo} onVoltar={voltar} />
-      <View style={estilos.corpo}>{conteudo}</View>
+      <View style={estilos.corpo}>
+        <SeletorDia valor="hoje" onChange={escolherDia} hoje={todayLocal()} />
+        {conteudo}
+      </View>
     </View>
   )
   if (query.loading && !query.data) return casca(<Carregando texto={`Buscando o roteiro de ${titulo.split(' ')[0]}…`} linhas={5} />)
@@ -468,7 +484,7 @@ export default function PromotorDia() {
         lines.push('O promotor já encerrou o roteiro de hoje: começa na próxima visita.')
       }
       if (next) lines.push(`Próxima visita: ${formatShortDay(next, day.date).toLowerCase()}.`)
-      lines.push('Para mudar ou tirar o cliente do roteiro fixo, use o painel.')
+      lines.push('Para mudar ou tirar o cliente do roteiro fixo, escolha o dia da semana no topo da tela.')
       Alert.alert('Cliente incluído no roteiro', lines.join(' '))
     } catch (e) {
       setError(errorMessage(e))
@@ -563,6 +579,13 @@ export default function PromotorDia() {
       </TopoMarca>
 
       <View style={estilos.corpo}>
+        <SeletorDia
+          valor="hoje"
+          onChange={escolherDia}
+          hoje={day.date}
+          totalHoje={total}
+          porDia={day.route ? Object.fromEntries(WEEK_ORDER.map((d) => [d, day.route!.filter((r) => r.weekday === d).length])) : null}
+        />
         {day.workDay?.routeOrderWaived ? <Banner tone="success" text="Ordem do roteiro liberada no dia inteiro." /> : null}
         {dayGeofenceWaived ? <Banner tone="success" text="Cerca eletrônica liberada no dia inteiro." /> : null}
         {awaitingGeofence > 0 ? (
@@ -610,7 +633,7 @@ export default function PromotorDia() {
                 onChange={(v) => void mudarDia({ autoLunch: v })}
               />
             </View>
-            <Text style={typeScale.secundario}>Valem só hoje. Para todas as semanas, use Roteiros no painel.</Text>
+            <Text style={typeScale.secundario}>Valem só hoje. Para todas as semanas, escolha o dia da semana no topo.</Text>
           </View>
         ) : null}
 
@@ -777,7 +800,7 @@ export default function PromotorDia() {
           <>
             <Muted>
               O cliente entra no roteiro fixo do promotor, no fim da ordem de cada dia marcado, e se repete na frequência escolhida até ser tirado do
-              roteiro no painel.
+              roteiro (no dia da semana, no topo desta tela).
             </Muted>
             <Text style={styles.label}>Dias da semana</Text>
             <View style={estilos.dias}>
@@ -1014,22 +1037,6 @@ function ItemLegenda({ cor, texto }: { cor: string; texto: string }) {
   )
 }
 
-/** Dia da visita pontual (ou dia da semana e primeira visita da recorrência): o escolhido com a borda marinho. */
-function DateChip({ label, active, disabled, onPress }: { label: string; active: boolean; disabled?: boolean; onPress: () => void }) {
-  return (
-    <Pressavel
-      accessibilityRole="button"
-      accessibilityState={{ selected: active, disabled }}
-      disabled={disabled}
-      ativo={!disabled}
-      onPress={onPress}
-      style={[estilos.chip, active && estilos.chipAtivo, disabled && estilos.chipDesligado]}
-    >
-      <Text style={[typeScale.rotulo, { color: active ? colors.marinho : colors.textoSecundario }]}>{label}</Text>
-    </Pressavel>
-  )
-}
-
 /** Visita pontual de outro dia, no card padrão: o dia e quem incluiu em cima, o cliente, os detalhes e "Remover". */
 function UpcomingCard({ item, today, onRemove }: { item: ScheduledVisit; today: string; onRemove: () => void }) {
   const temDetalhes = !isDefaultStructure(item.modules) || !!item.activity || !!item.note
@@ -1075,17 +1082,6 @@ const estilos = StyleSheet.create({
     borderColor: colors.divisoria,
   },
   atalhoTextos: { flex: 1, gap: space.xs / 2 },
-  chip: {
-    minHeight: sizes.toque,
-    justifyContent: 'center',
-    paddingHorizontal: space.md,
-    borderRadius: radius.md,
-    borderWidth: borders.campo,
-    borderColor: colors.bordaCampo,
-    backgroundColor: colors.superficie,
-  },
-  chipAtivo: { borderColor: colors.marinho },
-  chipDesligado: { opacity: 0.4 },
   dias: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
   botoesDia: {
     gap: space.sm,
