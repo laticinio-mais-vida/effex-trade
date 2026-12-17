@@ -21,11 +21,14 @@ export function ClientSearch({
   fetcher,
   onSelect,
   selectedId,
+  selectedIds,
   note,
 }: {
   fetcher: (search: string) => Promise<Client[]>
   onSelect: (client: Client) => void
   selectedId?: string | null
+  /** Vários marcados (incluir vários clientes de uma vez): tocar de novo desmarca, quem chama decide */
+  selectedIds?: string[]
   note?: (client: Client) => string | null
 }) {
   const [search, setSearch] = useState('')
@@ -74,7 +77,7 @@ export function ClientSearch({
         <Animated.View style={[estilos.resultados, transicaoBusca, { opacity: loading ? CARREGANDO : 1 }]}>
           {results.map((c) => {
             const extra = note?.(c)
-            const escolhido = selectedId === c.id
+            const escolhido = selectedId === c.id || !!selectedIds?.includes(c.id)
             return (
               <Pressavel
                 key={c.id}

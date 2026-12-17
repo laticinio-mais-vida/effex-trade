@@ -41,8 +41,8 @@ export const HOME_BACK = 'casa-volta'
 /** Pino de cliente: o id da visita, a ordem no roteiro e onde fica */
 export type PinoMapa = { id: string; position: number; coord: Coord }
 
-/** O que a faixa de baixo do mapa diz: a legenda do traço, ou por que não há traço */
-export type LegendaMapa = 'gps' | 'semGps' | 'carregando' | 'indisponivel'
+/** O que a faixa de baixo do mapa diz: a legenda do traço, ou por que não há traço; 'roteiro': só os clientes do roteiro fixo, sem GPS */
+export type LegendaMapa = 'gps' | 'semGps' | 'carregando' | 'indisponivel' | 'roteiro'
 
 type Pt = { x: number; y: number }
 /** Um pedaço do caminho do GPS, já projetado (de 0 a 1 no mundo) */
@@ -339,6 +339,16 @@ function FaixaLegenda({ legenda, casa }: { legenda: LegendaMapa; casa: boolean }
         : legenda === 'indisponivel'
           ? { icone: 'cloud-offline-outline' as const, texto: 'GPS indisponível' }
           : null
+  if (legenda === 'roteiro') {
+    return (
+      <View style={estilos.legenda}>
+        <View style={estilos.legendaItem}>
+          <View style={estilos.amostraPino} />
+          <Text style={type.secundario}>Clientes, com o número da ordem do roteiro</Text>
+        </View>
+      </View>
+    )
+  }
   return (
     <View style={estilos.legenda}>
       {motivo ? (

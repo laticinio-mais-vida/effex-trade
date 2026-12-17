@@ -460,12 +460,24 @@ export interface SupervisorDay {
 
 // ---------- Roteiro fixo (GET /admin/routes/:id, o mesmo do painel; aceita o supervisor nos promotores dele) ----------
 /** Cliente num dia da semana do roteiro fixo, com a frequência, a estrutura e os botões de cerca e ordem (ligado = vale). */
-export type RouteClient = Client & { frequency: Frequency; modules: VisitModule[]; geofence: boolean; routeOrder: boolean; outsideArea?: boolean }
+export type RouteClient = Client & {
+  frequency: Frequency
+  modules: VisitModule[]
+  geofence: boolean
+  routeOrder: boolean
+  outsideArea?: boolean
+  /** Inativo no cadastro (ou no ERP, com erpId): continua podendo estar no roteiro */
+  active?: boolean
+  erpId?: number | null
+  /** ERP: a sincronização atualiza a localização; PAINEL: corrigida à mão, a sincronização não muda mais */
+  locationSource?: 'ERP' | 'PAINEL' | null
+}
 /** Botões do dia da semana: cerca eletrônica, ordem do roteiro e almoço automático (ligado = a regra vale). */
 export type RouteDayRules = { geofence: boolean; routeOrder: boolean; autoLunch: boolean }
 export type RouteDay = { weekday: number; rules: RouteDayRules; clients: RouteClient[] }
 export interface RouteWeek {
-  promotor: { id: string; name: string }
+  /** areas: cidades do promotor (city null = a UF inteira); só clientes delas entram no roteiro */
+  promotor: { id: string; name: string; areas?: { state: string; city: string | null }[] }
   /** Os 7 dias, de domingo (0) a sábado (6) */
   weekdays: RouteDay[]
   /** O que as Regras do promotor dizem sobre os botões: raio da cerca, dias com ordem, hora do almoço automático (0 = sem) */
@@ -476,6 +488,24 @@ export interface RouteWeek {
   scheduled: ScheduledVisit[]
   scheduleDaysAhead: number
 }
+/** Atividade extra cadastrada (GET /admin/tasks): clientId/promotorId null = vale para todos. */
+export interface ClientTask {
+  id: string
+  title: string
+  description: string | null
+  clientId: string | null
+  promotorId: string | null
+  recurrence: TaskRecurrence
+  requiresPhoto: boolean
+  required: boolean
+  active: boolean
+  startDate: string
+  endDate: string | null
+  /** Atividade escrita numa visita pontual: só daquela visita */
+  scheduledVisitId: string | null
+}
+/** Distâncias entre clientes (POST /admin/route-distances), em metros, na ordem de clientIds. */
+export type RouteDistances = { clientIds: string[]; meters: number[][]; source: 'ruas' | 'linha_reta' | 'misto' }
 type DayClientRef = { id: string; name: string }
 /** O que salvar o roteiro fixo mudou no dia de hoje do promotor (null: o dia de hoje ainda não foi gerado). */
 export interface TodayRouteUpdate {
