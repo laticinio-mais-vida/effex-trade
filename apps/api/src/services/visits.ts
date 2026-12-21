@@ -370,7 +370,6 @@ export async function getDayForPromotor(promotorId: string, date: string) {
       blockMockedLocation: settings.blockMockedLocation,
       maxLocationAccuracyMeters: settings.maxLocationAccuracyMeters,
       allowExtraVisits: settings.allowExtraVisits,
-      maxExtraVisitsPerDay: settings.maxExtraVisitsPerDay,
       minVisitMinutes: settings.minVisitMinutes,
       justificationMinLength: settings.justificationMinLength,
       trackingIntervalMinutes: settings.trackingIntervalMinutes,
@@ -657,9 +656,6 @@ export async function addExtraVisit(promotorId: string, clientId: string, id?: s
     const visit = await prisma.visit.findUniqueOrThrow({ where: { id: justified.id }, include: visitInclude })
     return { ...serializeFull(visit, settings, await visitTaskContext(promotorId, visit)), reopened: closed }
   }
-  const extras = await prisma.visit.count({ where: { workDayId: workDay.id, origin: 'EXTRA', status: { not: 'CANCELADA' } } })
-  if (strict() && extras >= settings.maxExtraVisitsPerDay) throw ruleViolation(`Limite de ${settings.maxExtraVisitsPerDay} clientes extras por dia atingido.`, 'LIMITE_EXTRAS')
-
   const last = await prisma.visit.aggregate({ where: { workDayId: workDay.id }, _max: { position: true } })
   const visit = await prisma.$transaction(async (tx) => {
     const created = await tx.visit.create({

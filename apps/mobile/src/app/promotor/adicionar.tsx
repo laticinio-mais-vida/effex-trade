@@ -80,10 +80,7 @@ export default function AdicionarCliente() {
     <Screen>
       {/* Roteiro encerrado: o aviso curto; o que acontece com cada cliente vem na confirmação, ao escolher */}
       {closed ? <Banner tone="warning" text="Seu roteiro de hoje está encerrado. Escolher um cliente reabre o roteiro." /> : null}
-      <Muted>
-        Clientes extras entram no fim da lista e podem ser atendidos a qualquer momento
-        {day ? ` (limite de ${day.rules.maxExtraVisitsPerDay} por dia)` : ''}.
-      </Muted>
+      <Muted>Clientes extras entram no fim da lista e podem ser atendidos a qualquer momento.</Muted>
       <ClientSearch
         fetcher={(search) => papi<Client[]>(`/promotor/clients${search ? `?search=${encodeURIComponent(search)}` : ''}`)}
         onSelect={select}

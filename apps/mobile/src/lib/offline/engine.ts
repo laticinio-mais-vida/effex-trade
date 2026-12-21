@@ -800,8 +800,6 @@ export function apply(current: LocalState, action: Action, at: Date, opts: Apply
     if (check && opts.offline && day.visits.some((v) => v.client.id === clientId && v.status === 'JUSTIFICADA')) {
       throw needsInternet(`${client.name} foi justificado hoje. Para incluir de novo um cliente justificado é preciso internet.`)
     }
-    const extras = day.visits.filter((v) => v.origin === 'EXTRA').length
-    if (check && extras >= rules.maxExtraVisitsPerDay) throw ruleViolation(`Limite de ${rules.maxExtraVisitsPerDay} clientes extras por dia atingido.`, 'LIMITE_EXTRAS')
     const visit = newExtraVisit(day, visitId, client)
     day.visits.push(visit)
     return { ...visit, reopened: false }

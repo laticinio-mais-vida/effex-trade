@@ -206,7 +206,6 @@ export interface DayRules {
   blockMockedLocation: boolean
   maxLocationAccuracyMeters: number
   allowExtraVisits: boolean
-  maxExtraVisitsPerDay: number
   minVisitMinutes: number
   justificationMinLength: number
   /** Intervalo de envio da posição (min) dentro da loja e com o promotor parado. */

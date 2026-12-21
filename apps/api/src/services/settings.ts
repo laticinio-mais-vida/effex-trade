@@ -28,7 +28,6 @@ export const settingsSchema = z.object({
   minVisitMinutes: z.number().int().min(0).max(600),
   requireGeofenceOnCheckout: z.boolean(),
   allowExtraVisits: z.boolean(),
-  maxExtraVisitsPerDay: z.number().int().min(0).max(100),
   justificationMinLength: z.number().int().min(0).max(500),
   trackingIntervalMinutes: z.number().int().min(1).max(60),
   trackingMovingSeconds: z.number().int().min(10).max(300),
@@ -56,7 +55,6 @@ export const defaultSettings: Settings = {
   minVisitMinutes: 0,
   requireGeofenceOnCheckout: true,
   allowExtraVisits: true,
-  maxExtraVisitsPerDay: 10,
   justificationMinLength: 10,
   trackingIntervalMinutes: 3,
   trackingMovingSeconds: 30,
@@ -140,7 +138,6 @@ export const settingsMeta: Record<SettingKey, Meta> = {
     label: 'Permitir incluir clientes extras',
     help: 'O promotor pode acrescentar ao dia clientes que não estão no roteiro. Para voltar a um cliente já atendido, ele reabre o atendimento.',
   },
-  maxExtraVisitsPerDay: { scope: 'promotor', group: 'Roteiro', label: 'Máximo de clientes extras por dia', help: 'Limite de visitas extras que o promotor pode incluir num mesmo dia.' },
   lunchBreakEnabled: {
     scope: 'promotor',
     group: 'Roteiro',
