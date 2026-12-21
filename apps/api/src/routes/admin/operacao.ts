@@ -11,7 +11,9 @@ import { requestInclude, serializeRequest } from '../../services/permissions'
 import { pendingContestsCount } from '../../services/contests'
 import { pendingJustificationsCount } from '../../services/justification-reviews'
 import { kmDay } from '../../services/km-day'
+import { closeKmMonth, kmMonth, reopenKmMonth } from '../../services/km-month'
 import { auditBodySchema, photoToEvaluate, saveAudit } from '../../services/photo-audits'
+import { zMonthParam } from '../../services/premiacao'
 import { visitReport } from '../../services/reports'
 import { rangeFromQuery, timeReportRange, timeScopeFor } from '../../services/time-report'
 import { acknowledgeFlag } from '../../services/time-flags'
@@ -268,6 +270,27 @@ export async function adminOperacaoRoutes(app: FastifyInstance) {
     await scopedPromotorIds(req.user, q.promotorId)
     // Onde fica a casa do promotor (dado pessoal) só para o administrador; o supervisor vê o km da ida e volta
     return kmDay(q.promotorId, q.date, { showHome: req.user.role === 'ADMIN' })
+  })
+
+  // O mês: o previsto (pago antes) e o acerto dos dias já feitos (services/km-month.ts). Com promotorId, vêm os dias dele.
+  // O supervisor vê a equipe; fechar e reabrir, só o administrador
+  app.get('/km/month', async (req) => {
+    const q = parse(z.object({ month: zMonthParam, promotorId: zId.optional() }), req.query)
+    return kmMonth(q.month, { promotorIds: await scopedPromotorIds(req.user, q.promotorId), details: !!q.promotorId })
+  })
+
+  app.post('/km/month/close', async (req) => {
+    assertAdmin(req.user)
+    const { month } = parse(z.object({ month: zMonthParam }), req.body)
+    await closeKmMonth(month, req.user.sub)
+    return kmMonth(month, { promotorIds: await scopedPromotorIds(req.user) })
+  })
+
+  app.post('/km/month/reopen', async (req) => {
+    assertAdmin(req.user)
+    const { month } = parse(z.object({ month: zMonthParam }), req.body)
+    await reopenKmMonth(month, req.user.sub)
+    return kmMonth(month, { promotorIds: await scopedPromotorIds(req.user) })
   })
 
   // ---------------- Avaliação de fotos ----------------

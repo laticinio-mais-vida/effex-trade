@@ -1,13 +1,15 @@
 import { useQuery } from '@tanstack/react-query'
 import L from 'leaflet'
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, Tooltip, useMap } from 'react-leaflet'
+import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { cssVar } from '../css'
 import { addDays, downloadCsv, fmtDate, fmtKm, fmtLongDate, fmtNumber, fmtTime, today } from '../format'
 import type { GpsCoverage, KmDay, KmDayLeg, Ref, Report, ReportRow } from '../types'
-import { DateRange, Empty, ErrorBox, HelpLine, Loading, PageHead, PromotorSelect } from '../ui'
+import { DateRange, Empty, ErrorBox, HelpLine, Loading, PageHead, PromotorSelect, Tabs } from '../ui'
 import { homeIcon, pinIcon } from '../mapIcons'
+import { KmMonthView } from './KmMonth'
 import { GpsKm } from './Reports'
 
 type Coord = [number, number]
@@ -113,7 +115,27 @@ function totalsOf(days: DayKm[]): Totals {
   }
 }
 
+type KmTab = 'mes' | 'periodo'
+const KM_TABS: { value: KmTab; label: string }[] = [
+  { value: 'mes', label: 'Mês: previsto e acerto' },
+  { value: 'periodo', label: 'Período: trajetos e GPS' },
+]
+
+/** Quilometragem: o mês (o previsto pago antes e o acerto, em KmMonth.tsx) e o período (o km feito dia a dia e o trajeto no mapa). */
 export function KmPage() {
+  const [params, setParams] = useSearchParams()
+  const tab: KmTab = params.get('aba') === 'periodo' ? 'periodo' : 'mes'
+  const tabs = <Tabs value={tab} options={KM_TABS} onChange={(v) => setParams(v === 'mes' ? {} : { aba: v }, { replace: true })} />
+  if (tab === 'periodo') return <KmPeriodView tabs={tabs} />
+  return (
+    <KmMonthView
+      tabs={tabs}
+      renderDay={(day, onClose) => <DayDetail key={`${day.promotorId}|${day.date}`} promotorId={day.promotorId} date={day.date} onClose={onClose} />}
+    />
+  )
+}
+
+function KmPeriodView({ tabs }: { tabs: ReactNode }) {
   const [range, setRange] = useState({ from: addDays(today(), -6), to: today() })
   const [promotorId, setPromotorId] = useState('')
   const [open, setOpen] = useState<{ promotorId: string; date: string } | null>(null)
@@ -176,13 +198,14 @@ export function KmPage() {
     <div className="stack">
       <PageHead
         title="Quilometragem"
-        description="Km de cada promotor: o caminho mais curto entre os clientes mais a ida e a volta de casa, o percorrido pelo GPS para comparar e o trajeto de cada dia no mapa."
+        description="Km feito por cada promotor no período: o caminho mais curto entre os clientes mais a ida e a volta de casa, o percorrido pelo GPS para comparar e o trajeto de cada dia no mapa."
         actions={
           <button className="btn" onClick={exportCsv} disabled={days.length === 0}>
             Exportar planilha
           </button>
         }
       />
+      {tabs}
       <div className="toolbar km-toolbar">
         <DateRange from={range.from} to={range.to} onChange={setRange} />
         <PromotorSelect value={promotorId} onChange={setPromotorId} />

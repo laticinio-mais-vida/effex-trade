@@ -9,7 +9,7 @@ import { shelfPng } from '../prisma/seed-image'
 import { checkLunchAlerts } from '../src/services/alerts'
 import { computeDayGpsKm, computePendingGpsKm } from '../src/services/gps-km'
 import { pausedMinutesWithin, travelLegs } from '../src/services/reports'
-import { ensureWorkDay } from '../src/services/workdays'
+import { ensureWorkDay, planRouteDay } from '../src/services/workdays'
 import { prisma } from '../src/db'
 import { env } from '../src/env'
 import { apply as applyInApp, RuleError, ruptureInfo, type Action as AppAction, type LocalState } from '../../mobile/src/lib/offline/engine'
@@ -2157,6 +2157,142 @@ console.log('Ida e volta de casa no km')
   report = await reportOf()
   const after = report.days.find((d: any) => d.promotor.id === pid && d.date === earlier.date)
   check('km de casa já calculado não muda com o cadastro', after?.homeKm === day?.homeKm, { antes: day?.homeKm, depois: after?.homeKm })
+}
+
+console.log('Quilometragem do mês (previsto pago antes e acerto)')
+{
+  const pid = (await call(admin, 'GET', '/admin/users?search=promotor1')).data[0].id
+  const round1 = (n: number) => Math.round(n * 10) / 10
+  const same = (a: number, b: number) => Math.abs(a - b) < 0.001
+  const monthAfter = (month: string) => {
+    const [y, m] = month.split('-').map(Number) as [number, number]
+    return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`
+  }
+  const monthOf = (token: string, month: string, promotorId?: string) => call(token, 'GET', `/admin/km/month?month=${month}${promotorId ? `&promotorId=${promotorId}` : ''}`)
+  const rowOf = (data: any) => data.rows?.find((x: any) => x.promotor.id === pid)
+  const kmBetween = (a: { latitude: number | null; longitude: number | null }, b: { latitude: number | null; longitude: number | null }) =>
+    round1(distanceMeters(a.latitude!, a.longitude!, b.latitude!, b.longitude!) / 1000)
+
+  // Um dia já feito e com o km fechado; o mês dele faz o papel do mês pago antes, e o seguinte, o do próximo pagamento
+  const done = (await call(admin, 'GET', `/admin/reports/visits?from=${addDays(today, -3)}&to=${addDays(today, -1)}&promotorId=${pid}`)).data.days.find(
+    (d: any) => d.workStart && d.totalKm != null,
+  )
+  const paid: string = done.date.slice(0, 7)
+  const next = monthAfter(paid)
+
+  r = await monthOf(admin, next)
+  const open = rowOf(r.data)
+  check(
+    'mês em aberto: previsto pelo roteiro fixo, sem acerto enquanto o mês anterior não tem previsão fechada',
+    r.status === 200 && r.data.status === 'ABERTO' && open?.planned.days > 0 && open.planned.km > 0 && open.adjustment.days === 0 && open.payKm === open.planned.km && r.data.previous.closed === false && open.details === null,
+    { status: r.status, linha: open, anterior: r.data.previous },
+  )
+
+  // Um dia do previsto conferido na mão: os clientes do roteiro na ordem cadastrada, em linha reta (o teste roda sem servidor de rotas)
+  r = await monthOf(admin, next, pid)
+  const pontuais = new Set((await prisma.scheduledVisit.findMany({ where: { promotorId: pid }, select: { date: true } })).map((s) => s.date.toISOString().slice(0, 10)))
+  const d0 = rowOf(r.data)?.details?.days.find((d: any) => d.plannedClients.length > 1 && !pontuais.has(d.date))
+  const plan = await planRouteDay(prisma, pid, d0.date)
+  const located = await prisma.client.findMany({ where: { id: { in: plan.map((p) => p.clientId) } } })
+  const inOrder = plan.map((p) => located.find((c) => c.id === p.clientId)!)
+  const expected = round1(inOrder.slice(1).reduce((total, c, i) => total + kmBetween(inOrder[i]!, c), 0))
+  check(
+    'previsto do dia: clientes do roteiro na ordem cadastrada, pelo caminho mais curto de um ao seguinte',
+    same(d0.plannedKm, expected) && d0.plannedClients.join('|') === inOrder.map((c) => c.name).join('|') && d0.state === 'por_vir' && d0.executedKm === null && rowOf(r.data).home === false,
+    { dia: d0, esperado: expected },
+  )
+
+  const home = { latitude: -12.95, longitude: -38.45 }
+  await call(admin, 'PATCH', `/admin/users/${pid}`, { address: { street: 'Rua Teste', number: '1', city: 'Salvador', state: 'BA', ...home } })
+  r = await monthOf(admin, next, pid)
+  const withHome = rowOf(r.data)
+  const d0Home = withHome?.details.days.find((d: any) => d.date === d0.date)
+  const homeKm = round1(kmBetween(home, inOrder[0]!) + kmBetween(inOrder.at(-1)!, home))
+  check('com a casa marcada, o previsto soma a ida e a volta de casa', withHome?.home === true && same(d0Home?.plannedKm, round1(expected + homeKm)), { dia: d0Home, esperado: round1(expected + homeKm) })
+
+  check('supervisor vê o mês da equipe', rowOf((await monthOf(supervisor, next)).data)?.planned.km === withHome.planned.km)
+  check('supervisor não fecha o mês', (await call(supervisor, 'POST', '/admin/km/month/close', { month: next })).status === 403)
+  check('supervisor de outra equipe não vê promotor nenhum', (await monthOf(supervisor2, next)).data.rows?.length === 0)
+  check('promotor não abre a quilometragem do mês', (await monthOf(promotor, next)).status === 403)
+  check('mês em formato inválido recusado', (await monthOf(admin, '2026-13')).status === 400)
+
+  // Fechar grava o previsto: mudar o cadastro depois (aqui, a casa) muda o mês em aberto e não o fechado
+  r = await call(admin, 'POST', '/admin/km/month/close', { month: paid })
+  const closedRow = rowOf(r.data)
+  check('fechar o mês grava o previsto', r.status === 200 && r.data.status === 'FECHADO' && closedRow?.planned.km > 0 && closedRow.home === true && !!r.data.closing?.closedBy?.name && r.data.through === addDays(today, -1), {
+    status: r.status,
+    linha: closedRow,
+    fechamento: r.data.closing,
+  })
+  r = await call(admin, 'POST', '/admin/km/month/close', { month: paid })
+  check('mês já fechado não fecha de novo', r.status === 409 && r.data.code === 'MES_FECHADO', r.data)
+  await call(admin, 'PATCH', `/admin/users/${pid}`, { address: null })
+  const frozen = rowOf((await monthOf(admin, paid)).data)
+  const live = rowOf((await monthOf(admin, next)).data)
+  check(
+    'o previsto do mês fechado não muda; o do mês em aberto acompanha o cadastro',
+    frozen?.planned.km === closedRow.planned.km && frozen.home === true && live?.home === false && live.planned.km < withHome.planned.km,
+    { fechado: frozen?.planned, aberto: live?.planned, antes: withHome.planned },
+  )
+
+  // O acerto do próximo pagamento: os dias do mês fechado que já passaram, com o executado da tela de quilometragem
+  r = await monthOf(admin, next, pid)
+  const adj = rowOf(r.data)
+  const adjDays: any[] = adj?.details.adjustment ?? []
+  const adjDay = adjDays.find((d) => d.date === done.date)
+  const paidDetail = rowOf((await monthOf(admin, paid, pid)).data)
+  const plannedThen = paidDetail?.details.days.find((d: any) => d.date === done.date)
+  check(
+    'acerto: o executado do dia é o km do dia da quilometragem, comparado com o previsto gravado',
+    !!adjDay && adjDay.executedKm === done.totalKm && adjDay.plannedKm === plannedThen?.plannedKm && same(adjDay.diffKm, round1(done.totalKm - (adjDay.plannedKm ?? 0))) && adjDay.settledIn === null && adjDay.state === 'feito',
+    { acerto: adjDay, previsto: plannedThen, executado: done.totalKm },
+  )
+  check(
+    'acerto: só dias que já passaram, e os clientes do dia fecham com o previsto e o executado',
+    adjDays.length > 0 &&
+      adjDays.every((d) => d.date < today && d.date.slice(0, 7) === paid) &&
+      adjDays.filter((d) => d.state === 'feito').every((d) => d.plannedClients.length - d.missed.length === d.executedClients.length - d.added.length),
+    adjDays.map((d) => ({ dia: d.date, estado: d.state, previstos: d.plannedClients.length, faltaram: d.missed.length, feitos: d.executedClients.length, aMais: d.added.length })),
+  )
+  const idle = adjDays.find((d) => d.state === 'nao_trabalhou' && d.plannedKm > 0)
+  check('acerto: dia previsto e sem atendimento desconta o previsto inteiro', !idle || (idle.executedKm === 0 && same(idle.diffKm, -idle.plannedKm) && idle.missed.length === idle.plannedClients.length), idle)
+  check(
+    'a pagar = previsto do mês + acerto',
+    r.data.previous.closed === true && adj.adjustment.days === adjDays.filter((d) => d.executedKm != null).length && same(adj.adjustment.diffKm, round1(adj.adjustment.executedKm - adj.adjustment.plannedKm)) && same(adj.payKm, round1(adj.planned.km + adj.adjustment.diffKm)),
+    { previsto: adj?.planned, acerto: adj?.adjustment, pagar: adj?.payKm },
+  )
+  const check0 = paidDetail?.check
+  check('mês fechado: conferência dos dias que já passaram (previsto x executado até ontem)', !!check0 && check0.days > 0 && same(check0.diffKm, round1(check0.executedKm - check0.plannedKm)) && check0.settledDays === 0, check0)
+
+  // Fechar o mês seguinte grava o acerto; cada dia entra num pagamento só
+  r = await call(admin, 'POST', '/admin/km/month/close', { month: next })
+  const paidRow = rowOf(r.data)
+  check(
+    'fechar o mês seguinte grava o acerto dos dias já feitos',
+    r.status === 200 && r.data.status === 'FECHADO' && paidRow?.adjustment.days === adj.adjustment.days && paidRow.adjustment.diffKm === adj.adjustment.diffKm && paidRow.payKm === adj.payKm && paidRow.adjustment.pendingDays === 0,
+    { status: r.status, gravado: paidRow?.adjustment, antes: adj.adjustment },
+  )
+  const settledDay = rowOf((await monthOf(admin, paid, pid)).data)?.details.days.find((d: any) => d.date === done.date)
+  check('o dia acertado mostra em que pagamento entrou', settledDay?.settledIn === next && settledDay.executedKm === done.totalKm && settledDay.state === 'feito', settledDay)
+  const later = rowOf((await monthOf(admin, monthAfter(next), pid)).data)
+  check('dia já acertado não entra no acerto de outro mês', !(later?.details.adjustment ?? []).some((d: any) => adjDays.some((a) => a.executedKm != null && a.date === d.date)), later?.details.adjustment)
+  const closedDetail = rowOf((await monthOf(admin, next, pid)).data)
+  check(
+    'mês fechado: os dias do acerto vêm dos números gravados',
+    closedDetail?.details.adjustment.length === adj.adjustment.days && closedDetail.details.adjustment.every((d: any) => d.settledIn === next) && closedDetail.payKm === adj.payKm,
+    closedDetail?.adjustment,
+  )
+
+  // Reabrir: primeiro o pagamento que usou a previsão no acerto, depois o mês da previsão
+  r = await call(admin, 'POST', '/admin/km/month/reopen', { month: paid })
+  check('mês com a previsão já usada num acerto não reabre', r.status === 409 && r.data.code === 'PREVISAO_USADA' && r.data.details?.months?.join() === next, r.data)
+  check('supervisor não reabre o mês', (await call(supervisor, 'POST', '/admin/km/month/reopen', { month: next })).status === 403)
+  r = await call(admin, 'POST', '/admin/km/month/reopen', { month: next })
+  check('reabrir o mês devolve os dias dele ao acerto', r.status === 200 && r.data.status === 'ABERTO' && !!r.data.reopened && rowOf(r.data)?.adjustment.days === adj.adjustment.days, { status: r.status, linha: rowOf(r.data)?.adjustment })
+  r = await call(admin, 'POST', '/admin/km/month/reopen', { month: paid })
+  const noBase = rowOf((await monthOf(admin, next)).data)
+  check('reaberto o mês da previsão, não há mais o que acertar', r.status === 200 && r.data.status === 'ABERTO' && noBase?.adjustment.days === 0, { status: r.status, linha: noBase?.adjustment })
+  check('mês em aberto não tem o que reabrir', (await call(admin, 'POST', '/admin/km/month/reopen', { month: paid })).status === 404)
 }
 
 console.log('Modo offline (ação feita sem internet e enviada depois)')

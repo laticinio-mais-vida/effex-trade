@@ -24,6 +24,8 @@ async function clear() {
   await prisma.erpSeller.deleteMany()
   await prisma.justificationDiscard.deleteMany()
   await prisma.premiacaoClosing.deleteMany()
+  // Leva junto o previsto e o acerto gravados (KmPlannedDay, KmSettledDay)
+  await prisma.kmClosing.deleteMany()
   await prisma.photoContest.deleteMany()
   await prisma.auditReview.deleteMany()
   await prisma.photoAudit.deleteMany()

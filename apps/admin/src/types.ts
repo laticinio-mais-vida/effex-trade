@@ -376,6 +376,67 @@ export type KmDay = {
   pings: { latitude: number; longitude: number; accuracy: number | null; mocked: boolean; at: string }[]
 }
 
+/** Previsto x executado de um dia de um promotor, na quilometragem do mês. */
+export type KmCompareDay = {
+  date: string
+  /** Km previsto do dia; vazio: o dia não estava na previsão */
+  plannedKm: number | null
+  /** Clientes previstos, na ordem do roteiro */
+  plannedClients: string[]
+  /** por_vir: hoje ou depois; a_calcular: trabalhou e o km do dia ainda não fechou; nao_trabalhou: dia passado sem atendimento */
+  state: 'por_vir' | 'a_calcular' | 'nao_trabalhou' | 'feito'
+  executedKm: number | null
+  /** Clientes na ordem em que foram atendidos */
+  executedClients: string[]
+  /** Executado menos previsto */
+  diffKm: number | null
+  /** Os clientes previstos que foram atendidos saíram em outra ordem */
+  reordered: boolean
+  /** Previstos e não atendidos */
+  missed: string[]
+  /** Atendidos fora da previsão */
+  added: string[]
+  /** Voltou a um cliente que já tinha atendido no dia */
+  returned: boolean
+  /** A ida e a volta de casa entraram só no executado ou só no previsto (casa marcada ou apagada depois da previsão) */
+  homeOnly: 'executado' | 'previsto' | null
+  /** Mês (AAAA-MM) do pagamento em que a diferença entrou; vazio: ainda não entrou em acerto */
+  settledIn: string | null
+}
+
+export type KmMonthRow = {
+  promotor: { id: string; name: string; active: boolean }
+  /** A previsão conta a ida e a volta de casa (casa marcada no cadastro) */
+  home: boolean
+  planned: { days: number; visits: number; km: number }
+  /** Acerto de dias anteriores que entra neste pagamento; pendingDays: com o km a calcular, ficam para o seguinte */
+  adjustment: { days: number; plannedKm: number; executedKm: number; diffKm: number; pendingDays: number }
+  /** Previsto mais o acerto */
+  payKm: number
+  /** Os dias deste mês que já passaram: previsto x executado até ontem */
+  check: { days: number; plannedKm: number; executedKm: number; diffKm: number; pendingDays: number; settledDays: number } | null
+  /** Só quando o pedido é de um promotor: os dias do acerto e os dias do mês */
+  details: { adjustment: KmCompareDay[]; days: KmCompareDay[] } | null
+}
+
+/** Quilometragem do mês: o previsto (pago antes) e o acerto dos dias já feitos. */
+export type KmMonth = {
+  month: string
+  status: 'ABERTO' | 'FECHADO'
+  closing: { closedAt: string; closedBy: Ref } | null
+  reopened: { reopenedAt: string; reopenedBy: Ref | null } | null
+  /** Último dia que entra no acerto: a véspera do fechamento (do mês em aberto, ontem) */
+  through: string
+  /** O mês já tem dias passados para conferir */
+  started: boolean
+  /** De onde saíram as distâncias do previsto calculado agora (vazio no mês fechado) */
+  distanceSource: DistanceMode | null
+  /** O mês anterior tem a previsão fechada? Sem ela, os dias dele não entram em acerto */
+  previous: { month: string; closed: boolean }
+  rows: KmMonthRow[]
+  totals: { plannedKm: number; adjustmentKm: number; adjustmentDays: number; pendingDays: number; payKm: number }
+}
+
 export type AuditStatus = 'APROVADA' | 'REPROVADA'
 export type ReviewVerdict = 'CORRETA' | 'INCORRETA'
 

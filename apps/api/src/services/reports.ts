@@ -188,12 +188,10 @@ export async function visitReport(filter: { from: string; to: string; promotorId
     const gpsKm = sumOrNull(dayRows.map((r) => r.gpsKm))
     const gpsEstimatedKm = sumOrNull(dayRows.map((r) => r.gpsEstimatedKm))
     if (wd.gpsKmMode && gpsKm != null) gpsModes.push(wd.gpsKmMode as DistanceMode)
-    // A ida e a volta de casa saem no mesmo cálculo do km percorrido
-    const homeLeg = (meters: number | null) => (wd.gpsKmAt && meters != null ? round(meters / 1000) : null)
-    const homeToFirstKm = homeLeg(wd.homeToFirstMeters)
-    const lastToHomeKm = homeLeg(wd.lastToHomeMeters)
-    const homeKm = sumOrNull([homeToFirstKm, lastToHomeKm])
-    const travelKm = sumOrNull(dayRows.map((r) => r.travelKm))
+    const { travelKm, homeToFirstKm, lastToHomeKm, homeKm, totalKm } = dayKm(
+      { calculated: !!wd.gpsKmAt, homeToFirstMeters: wd.homeToFirstMeters, lastToHomeMeters: wd.lastToHomeMeters },
+      dayRows.map((r) => r.travelKm),
+    )
     days.push({
       date: fromDbDate(first.date),
       promotor: first.promotor,
@@ -222,7 +220,7 @@ export async function visitReport(filter: { from: string; to: string; promotorId
       homeToFirstKm,
       lastToHomeKm,
       homeKm,
-      totalKm: wd.gpsKmAt ? sumOrNull([travelKm, homeKm]) : null,
+      totalKm,
     })
   }
 
@@ -271,13 +269,35 @@ async function computeTravel(dayVisits: ReportVisit[]) {
     if (ends) legs.push({ visitId: v.id, from: ends[0], to: ends[1] })
   }
 
+  const { km, sources } = await routeKmByVisit(legs)
+  for (const [visitId, total] of km) result.get(visitId)!.travelKm = total
+  return { travel: result, sources }
+}
+
+/**
+ * Km pela rota até cada visita: a soma dos trechos que chegam nela (um cliente reaberto no dia tem mais de um), com uma
+ * casa decimal. O relatório e o acerto da quilometragem (services/km-month.ts) fazem esta mesma conta.
+ */
+export async function routeKmByVisit(legs: { visitId: string; from: LatLng; to: LatLng }[]) {
   const distances = await legDistances(legs.map((l) => [l.from, l.to]))
-  for (const [i, leg] of legs.entries()) {
-    const travel = result.get(leg.visitId)!
-    travel.travelKm = (travel.travelKm ?? 0) + distances[i]!.meters / 1000
-  }
-  for (const travel of result.values()) if (travel.travelKm != null) travel.travelKm = round(travel.travelKm)
-  return { travel: result, sources: distances.map((d): DistanceSource => d.source) }
+  const km = new Map<string, number>()
+  for (const [i, leg] of legs.entries()) km.set(leg.visitId, (km.get(leg.visitId) ?? 0) + distances[i]!.meters / 1000)
+  for (const [visitId, total] of km) km.set(visitId, round(total))
+  return { km, sources: distances.map((d): DistanceSource => d.source) }
+}
+
+/**
+ * Km de um dia: o km pela rota de cada visita (visitKm) mais a ida e a volta de casa, em metros. Numa jornada, a ida e
+ * a volta saem no mesmo cálculo do km percorrido: enquanto ele não foi feito (calculated), elas e o total ficam vazios.
+ * A previsão do mês (services/km-month.ts) soma por aqui, para o dia feito como previsto dar o mesmo número.
+ */
+export function dayKm(day: { calculated: boolean; homeToFirstMeters: number | null; lastToHomeMeters: number | null }, visitKm: (number | null)[]) {
+  const homeLeg = (meters: number | null) => (day.calculated && meters != null ? round(meters / 1000) : null)
+  const homeToFirstKm = homeLeg(day.homeToFirstMeters)
+  const lastToHomeKm = homeLeg(day.lastToHomeMeters)
+  const homeKm = sumOrNull([homeToFirstKm, lastToHomeKm])
+  const travelKm = sumOrNull(visitKm)
+  return { travelKm, homeToFirstKm, lastToHomeKm, homeKm, totalKm: day.calculated ? sumOrNull([travelKm, homeKm]) : null }
 }
 
 function sumOrNull(values: (number | null)[]) {

@@ -1,4 +1,4 @@
-import { isUniqueViolation, prisma, Prisma, type VisitModule, type VisitOrigin, type VisitStatus } from '../db'
+import { isUniqueViolation, prisma, Prisma, type RouteItem, type VisitModule, type VisitOrigin, type VisitStatus } from '../db'
 import { toDbDate, todayIn } from '../lib/dates'
 import { fallsOn, routeRule } from './route-frequency'
 import { dayRuleFor, visitRuleColumns, workDayRuleColumns, type DayRules } from './route-rules'
@@ -30,9 +30,21 @@ export async function planRouteDay(db: Tx | typeof prisma, promotorId: string, d
     orderBy: { position: 'asc' },
   })
   const skips = await db.routeSkip.findMany({ where: { promotorId, date: day }, select: { clientId: true } })
-  const skipped = new Set(skips.map((s) => s.clientId))
+  return dropIdleActivityOnly(promotorId, date, plannedFromItems(items, new Set(skips.map((s) => s.clientId)), date))
+}
+
+/** O que planRouteDay usa de cada item do roteiro fixo. */
+export type RoutePlanItem = Pick<RouteItem, 'clientId' | 'weekday' | 'position' | 'frequency' | 'interval' | 'startDate' | 'modules' | 'geofence' | 'routeOrder'>
+
+/**
+ * A parte de planRouteDay que não consulta o banco: dos itens do roteiro fixo de um promotor (de qualquer dia da
+ * semana), os que caem na data, na ordem de atendimento, sem os clientes tirados só dela (skipped). A previsão de km do
+ * mês (services/km-month.ts) carrega os itens uma vez e monta todos os dias por aqui.
+ */
+export function plannedFromItems(items: RoutePlanItem[], skipped: Set<string>, date: string): PlannedVisit[] {
+  const weekday = toDbDate(date).getUTCDay()
   const due = items
-    .filter((item) => !skipped.has(item.clientId) && fallsOn(routeRule(item), date))
+    .filter((item) => (item.weekday === weekday || item.frequency === 'DIAS') && !skipped.has(item.clientId) && fallsOn(routeRule(item), date))
     .sort((a, b) => Number(a.weekday !== weekday) - Number(b.weekday !== weekday) || a.weekday - b.weekday || a.position - b.position)
   const planned = new Map<string, PlannedVisit>()
   for (const item of due) {
@@ -44,12 +56,15 @@ export async function planRouteDay(db: Tx | typeof prisma, promotorId: string, d
         : { clientId: item.clientId, modules: item.modules, geofence: item.geofence, routeOrder: item.routeOrder },
     )
   }
-  const activityOnly = [...planned.values()].filter((p) => onlyActivities(p.modules)).map((p) => p.clientId)
-  if (activityOnly.length > 0) {
-    const ctx = await loadTaskContext(promotorId, date, activityOnly)
-    for (const clientId of activityOnly) if (!hasDueTask(ctx, clientId, date)) planned.delete(clientId)
-  }
   return [...planned.values()]
+}
+
+/** Tira do plano o cliente só de atividade extra que não tem atividade para fazer na data. */
+export async function dropIdleActivityOnly(promotorId: string, date: string, planned: PlannedVisit[]): Promise<PlannedVisit[]> {
+  const activityOnly = planned.filter((p) => onlyActivities(p.modules)).map((p) => p.clientId)
+  if (activityOnly.length === 0) return planned
+  const ctx = await loadTaskContext(promotorId, date, activityOnly)
+  return planned.filter((p) => !activityOnly.includes(p.clientId) || hasDueTask(ctx, p.clientId, date))
 }
 
 /**

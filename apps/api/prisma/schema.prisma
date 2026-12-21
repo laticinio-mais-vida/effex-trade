@@ -147,6 +147,10 @@ model User {
   visitsJustifiedFor    Visit[]               @relation("JustifiedBy")
   premiacaoClosed       PremiacaoClosing[]    @relation("PremiacaoCloser")
   premiacaoReopened     PremiacaoClosing[]    @relation("PremiacaoReopener")
+  kmClosed              KmClosing[]           @relation("KmCloser")
+  kmReopened            KmClosing[]           @relation("KmReopener")
+  kmPlannedDays         KmPlannedDay[]        @relation("KmPlannedPromotor")
+  kmSettledDays         KmSettledDay[]        @relation("KmSettledPromotor")
   clientsGeofenceExempt Client[]        @relation("ClientGeofenceExempt")
   timeFlags             TimeFlag[]          @relation("TimeFlagPromotor")
   timeFlagsAcked        TimeFlag[]          @relation("TimeFlagAck")
@@ -991,4 +995,65 @@ model PremiacaoClosing {
   reopenedAt   DateTime?
 
   @@index([month])
+}
+
+/// Fechamento da quilometragem de um mês (services/km-month.ts). O km é pago antes: no fim de um mês o responsável
+/// confere o previsto do mês seguinte e fecha. O fechamento grava o previsto de cada dia (KmPlannedDay) e o acerto dos
+/// dias já trabalhados de meses fechados antes (KmSettledDay): a diferença do executado para o previsto entra neste
+/// pagamento. Fechado = existe linha do mês sem reopenedAt (reabrir guarda quem e quando).
+model KmClosing {
+  id           String    @id @default(cuid())
+  /// AAAA-MM
+  month        String
+  closedById   String
+  closedBy     User      @relation("KmCloser", fields: [closedById], references: [id])
+  closedAt     DateTime  @default(now())
+  /// Último dia que podia entrar no acerto: a véspera do fechamento
+  through      DateTime  @db.Date
+  reopenedById String?
+  reopenedBy   User?     @relation("KmReopener", fields: [reopenedById], references: [id])
+  reopenedAt   DateTime?
+
+  planned KmPlannedDay[]
+  settled KmSettledDay[]
+
+  @@index([month])
+}
+
+/// Um dia de um promotor no previsto gravado pelo fechamento: os clientes do roteiro fixo que caem na data, na ordem
+/// cadastrada, pelo caminho mais curto de um ao seguinte, mais a ida e a volta de casa. Só os dias com cliente.
+model KmPlannedDay {
+  id         String    @id @default(cuid())
+  closingId  String
+  closing    KmClosing @relation(fields: [closingId], references: [id], onDelete: Cascade)
+  promotorId String
+  promotor   User      @relation("KmPlannedPromotor", fields: [promotorId], references: [id], onDelete: Cascade)
+  date       DateTime  @db.Date
+  /// Km previsto do dia, com uma casa decimal
+  km         Float
+  /// Parte do km que é a ida e a volta de casa. Vazio: promotor sem a casa marcada quando o mês foi fechado
+  homeKm     Float?
+  /// Clientes previstos, na ordem do roteiro: [{ id, name }]
+  clients    Json
+
+  @@unique([closingId, promotorId, date])
+  @@index([promotorId, date])
+}
+
+/// Acerto de um dia de um promotor: o previsto gravado e o executado (o caminho mais curto entre os clientes na ordem em
+/// que foram atendidos, mais a ida e a volta de casa) quando o dia entrou num pagamento. Cada dia entra uma vez só;
+/// reabrir o fechamento apaga os acertos dele, e os dias voltam a esperar o próximo.
+model KmSettledDay {
+  id         String    @id @default(cuid())
+  /// Fechamento em que a diferença entrou
+  closingId  String
+  closing    KmClosing @relation(fields: [closingId], references: [id], onDelete: Cascade)
+  promotorId String
+  promotor   User      @relation("KmSettledPromotor", fields: [promotorId], references: [id], onDelete: Cascade)
+  date       DateTime  @db.Date
+  plannedKm  Float
+  executedKm Float
+
+  @@unique([promotorId, date])
+  @@index([closingId])
 }

@@ -1229,6 +1229,13 @@ textarea.input {
 .km-detail {
   scroll-margin-top: var(--esp-4);
 }
+/* Clientes previstos do dia numa linha só (a lista inteira aparece ao passar o mouse) */
+.km-clientes {
+  max-width: 440px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .km-day-sum {
   display: flex;
   flex-wrap: wrap;
