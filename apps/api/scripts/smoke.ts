@@ -1283,6 +1283,31 @@ check('filtros do vendedor só com os clientes da carteira dele', r.data.clients
 const fotoDoCarlos = (await call(vendedor, 'GET', '/audit/photos?status=todas')).data.items[0]
 r = await call(vendedorP3, 'POST', `/audit/photos/${fotoDoCarlos.id}`, { status: 'APROVADA' })
 check('vendedor não audita foto de cliente de outra carteira', r.status === 404, r.data)
+// Sem período escolhido, a fila do vendedor é toda foto pendente da carteira; supervisor e admin seguem nos últimos 7 dias
+const fotoAntiga = (await call(vendedor, 'GET', '/audit/photos?status=pendentes')).data.items[0]
+check('vendedor com foto pendente para o teste do período', !!fotoAntiga)
+if (fotoAntiga) {
+  const dataOriginal = (await prisma.visit.findUniqueOrThrow({ where: { id: fotoAntiga.visit.id }, select: { date: true } })).date
+  const haUmMes = addDays(todayIn(), -30)
+  await prisma.visit.update({ where: { id: fotoAntiga.visit.id }, data: { date: toDbDate(haUmMes) } })
+  const temFoto = (res: any) => (res.data.items as any[]).some((p) => p.id === fotoAntiga.id)
+  r = await call(vendedor, 'GET', `/audit/photos?status=pendentes&pageSize=200&clientId=${fotoAntiga.client.id}`)
+  check('vendedor vê a foto pendente de um mês atrás sem escolher período', r.status === 200 && temFoto(r), r.data.total)
+  r = await call(vendedor, 'GET', '/audit/photos?status=pendentes&pageSize=1')
+  const pendentes7 = (await call(vendedor, 'GET', `/audit/photos?status=pendentes&pageSize=1&from=${addDays(todayIn(), -7)}&to=${todayIn()}`)).data.total
+  check(
+    'aba do vendedor conta as pendentes de todo o período',
+    (await call(vendedor, 'GET', '/audit/summary')).data.pending === r.data.total && r.data.total > pendentes7,
+    { total: r.data.total, pendentes7 },
+  )
+  r = await call(vendedor, 'GET', `/audit/photos?status=pendentes&pageSize=200&clientId=${fotoAntiga.client.id}&from=${addDays(todayIn(), -7)}&to=${todayIn()}`)
+  check('vendedor que escolhe os últimos 7 dias não vê a foto de um mês atrás', r.status === 200 && !temFoto(r), r.data.total)
+  r = await call(vendedor, 'GET', `/audit/photos?status=pendentes&pageSize=200&from=${haUmMes}&to=${haUmMes}`)
+  check('vendedor filtra o dia da foto antiga', r.status === 200 && temFoto(r) && (r.data.items as any[]).every((p) => p.visit.date === haUmMes), r.data.total)
+  r = await call(admin, 'GET', `/audit/photos?status=todas&pageSize=200&clientId=${fotoAntiga.client.id}`)
+  check('admin sem período continua nos últimos 7 dias', r.status === 200 && !temFoto(r), r.data.total)
+  await prisma.visit.update({ where: { id: fotoAntiga.visit.id }, data: { date: dataOriginal } })
+}
 
 console.log('Cadastro e importação de clientes')
 r = await call(admin, 'POST', '/admin/clients', { name: 'Mercado Teste', legalName: 'Teste Ltda', city: 'Salvador', state: 'BA', latitude: -12.97 })

@@ -33,7 +33,7 @@ import type { Audit, AuditPhoto, Paged, PhotoType, Product } from '@/lib/types'
 
 type Status = 'pendentes' | 'auditadas' | 'todas'
 type Month = 'atual' | 'anterior'
-/** Sem mês marcado e sem período livre = padrão da API (últimos 7 dias). */
+/** Sem mês marcado e sem período livre = padrão da API: todo o período para o vendedor, últimos 7 dias para o supervisor. */
 type Period = { months: Month[]; custom: { from: string; to: string } | null }
 type Filters = { clientIds: string[]; promotorIds: string[]; types: PhotoType[]; period: Period }
 
@@ -103,6 +103,9 @@ function parseDate(text: string) {
  * colorido). É uma lista longa e infinita: sem entrada nem cascata, só o toque em cada card.
  */
 export function PhotoAuditScreen() {
+  const { user } = useAuth()
+  // A fila do vendedor é toda foto pendente da carteira; ele escolhe um período só se quiser
+  const periodoPadrao = user?.role === 'VENDEDOR' ? 'Todo o período' : 'Últimos 7 dias'
   const { width } = useWindowDimensions()
   const [largura, setLargura] = useState(width)
   const [status, setStatus] = useState<Status>('pendentes')
@@ -218,7 +221,7 @@ export function PhotoAuditScreen() {
         <FilterChip label={typeLabel} active={filters.types.length > 0} onPress={() => setPicker('type')} />
       </Row>
       <Text style={[type.secundario, tabular]}>
-        {total} foto(s) · {range ? `${formatDate(range.from)} a ${formatDate(range.to)}` : 'últimos 7 dias'}
+        {total} foto(s) · {range ? `${formatDate(range.from)} a ${formatDate(range.to)}` : periodoPadrao.toLowerCase()}
       </Text>
       {error ? <Banner tone="danger" text={error} /> : null}
     </View>
@@ -258,6 +261,7 @@ export function PhotoAuditScreen() {
       <PeriodSheet
         visible={picker === 'period'}
         period={filters.period}
+        padrao={periodoPadrao}
         onChange={(period) => setFilters((f) => ({ ...f, period }))}
         onClose={() => setPicker(null)}
       />
@@ -302,9 +306,21 @@ function Separador() {
 
 /**
  * Período das fotos (folha flutuante): mês atual e mês anterior podem ser marcados juntos (os dois meses);
- * o período livre substitui os meses e só vale ao tocar em "Aplicar período".
+ * o período livre substitui os meses e só vale ao tocar em "Aplicar período". `padrao` é o nome do período sem filtro.
  */
-function PeriodSheet({ visible, period, onChange, onClose }: { visible: boolean; period: Period; onChange: (p: Period) => void; onClose: () => void }) {
+function PeriodSheet({
+  visible,
+  period,
+  padrao,
+  onChange,
+  onClose,
+}: {
+  visible: boolean
+  period: Period
+  padrao: string
+  onChange: (p: Period) => void
+  onClose: () => void
+}) {
   const [custom, setCustom] = useState(false)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
@@ -341,7 +357,7 @@ function PeriodSheet({ visible, period, onChange, onClose }: { visible: boolean;
   return (
     <Sheet visible={visible} title="Filtrar por período" onClose={onClose} flutuante>
       <CheckOption
-        label="Últimos 7 dias"
+        label={padrao}
         detail="Padrão"
         checked={!custom && !period.custom && period.months.length === 0}
         onPress={() => {

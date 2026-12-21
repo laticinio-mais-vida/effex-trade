@@ -51,13 +51,17 @@ const listQuery = z.object({
   ...zPage,
 })
 
+/** Sem período escolhido, o vendedor vê todas as fotos da carteira (a fila inteira); supervisor e admin, os últimos 7 dias. */
+const allPeriodByDefault = (user: AuthUser) => user.role === 'VENDEDOR'
+
 async function auditWhere(user: AuthUser, q: z.infer<typeof listQuery>): Promise<Prisma.PhotoWhereInput> {
   const to = q.to ?? todayIn()
   const from = q.from ?? addDays(to, -7)
+  const allPeriod = !q.from && !q.to && allPeriodByDefault(user)
   return {
     AND: [
       await photoScope(user),
-      { visit: { date: { gte: toDbDate(from), lte: toDbDate(to) } } },
+      allPeriod ? {} : { visit: { date: { gte: toDbDate(from), lte: toDbDate(to) } } },
       q.clientId?.length ? { visit: { clientId: { in: q.clientId } } } : {},
       q.promotorId?.length ? { visit: { promotorId: { in: q.promotorId } } } : {},
       q.type?.length ? { type: { in: q.type } } : {},
@@ -98,15 +102,17 @@ export async function auditRoutes(app: FastifyInstance) {
   })
 
   /**
-   * Opções para os filtros do app (clientes e promotores com fotos no escopo do usuário): últimos 60 dias,
-   * ampliados até `from` quando o período escolhido começa antes disso.
+   * Opções para os filtros do app (clientes e promotores com fotos no escopo do usuário): para o vendedor, todo o
+   * período (como a lista dele); para os outros, os últimos 60 dias, ampliados até `from` quando o período escolhido
+   * começa antes disso.
    */
   app.get('/filters', async (req) => {
     const q = parse(z.object({ from: zDate.optional() }), req.query)
     const scope = await photoScope(req.user)
     const since = addDays(todayIn(), -60)
+    const dates = allPeriodByDefault(req.user) ? {} : { date: { gte: toDbDate(q.from && q.from < since ? q.from : since) } }
     const visits = await prisma.visit.findMany({
-      where: { photos: { some: scope }, date: { gte: toDbDate(q.from && q.from < since ? q.from : since) } },
+      where: { photos: { some: scope }, ...dates },
       select: { client: { select: { id: true, name: true, city: true } }, promotor: { select: { id: true, name: true } } },
       distinct: ['clientId', 'promotorId'],
     })
