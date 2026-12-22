@@ -9,8 +9,8 @@ export { returnAdvanced, returnStaleAdvanced } from './workdays'
 
 /**
  * Adiantar um dia do roteiro. O promotor pede (liberação ADIANTAR_DIA) para fazer hoje o roteiro de um dos próximos
- * ADVANCE_DAYS_AHEAD dias corridos; com a aprovação do supervisor, os clientes daquele dia entram no fim da lista de hoje
- * (origem ADIANTADA, uma lista só, na ordem do roteiro daquele dia) e cada um ganha um RouteAdvance.
+ * ADVANCE_DAYS_AHEAD dias corridos, um dia por pedido; com a aprovação do supervisor, os clientes daquele dia entram no
+ * fim da lista de hoje (origem ADIANTADA, uma lista só, na ordem do roteiro daquele dia) e cada um ganha um RouteAdvance.
  *
  * No dia de origem esses clientes não entram (planRouteDay): o dia mostra cada um como "adiantado, feito em X", e o
  * promotor pode abrir de novo um cliente ou o roteiro inteiro (reopenAdvanced). O adiantado que ficou sem atendimento
@@ -47,7 +47,7 @@ export async function advancedClientIds(db: Db, promotorId: string, date: string
  * O que adiantar a data `date` traria para hoje: os clientes do roteiro dela (já sem os adiantados antes), menos os que
  * já estão no dia de hoje (esses ficam no dia deles). Recusa a data fora da janela, o dia já gerado e o dia sem cliente.
  */
-export async function planAdvance(db: Db, promotorId: string, today: string, date: string, taken: ReadonlySet<string> = new Set()) {
+export async function planAdvance(db: Db, promotorId: string, today: string, date: string) {
   if (date <= today || date > addDays(today, ADVANCE_DAYS_AHEAD)) {
     throw conflict(`Só dá para adiantar um dos próximos ${ADVANCE_DAYS_AHEAD} dias.`, 'FORA_DA_JANELA')
   }
@@ -56,7 +56,7 @@ export async function planAdvance(db: Db, promotorId: string, today: string, dat
   const workDay = await db.workDay.findUnique({ where: { promotorId_date: { promotorId, date: toDbDate(today) } } })
   if (!workDay) throw conflict('O roteiro de hoje ainda não foi carregado. Abra o Meu dia e tente de novo.')
   const inToday = await clientsInDay(db, workDay.id)
-  const plan = (await planRouteDay(db as Tx, promotorId, date)).filter((p) => !inToday.has(p.clientId) && !taken.has(p.clientId))
+  const plan = (await planRouteDay(db as Tx, promotorId, date)).filter((p) => !inToday.has(p.clientId))
   if (plan.length === 0) {
     const advanced = await advancedClientIds(db, promotorId, date)
     throw advanced.length > 0
@@ -66,28 +66,6 @@ export async function planAdvance(db: Db, promotorId: string, today: string, dat
   const names = await db.client.findMany({ where: { id: { in: plan.map((p) => p.clientId) } }, select: { id: true, name: true } })
   const nameOf = new Map(names.map((c) => [c.id, c.name]))
   return { workDay, plan, clients: plan.map((p) => ({ id: p.clientId, name: nameOf.get(p.clientId) ?? 'Cliente' })) }
-}
-
-/**
- * Vários dias de uma vez, na ordem das datas. Um cliente que está em mais de um dos dias entra só no primeiro (os demais
- * dias não o contam). Recusa a lista vazia, repetida ou com algum dia que não dá para adiantar.
- */
-export async function planAdvanceMany(db: Db, promotorId: string, today: string, dates: string[]) {
-  const sorted = [...new Set(dates)].sort()
-  if (sorted.length === 0) throw conflict('Escolha ao menos um dia para adiantar.', 'SEM_DIAS')
-  const taken = new Set<string>()
-  const days: { date: string; label: string; clients: { id: string; name: string }[] }[] = []
-  for (const date of sorted) {
-    const { clients } = await planAdvance(db, promotorId, today, date, taken)
-    clients.forEach((c) => taken.add(c.id))
-    days.push({ date, label: dayLabel(date), clients })
-  }
-  return days
-}
-
-/** Efeito da aprovação para vários dias: um depois do outro, na ordem das datas (hoje cresce a cada dia). */
-export async function applyAdvanceMany(tx: Tx, promotorId: string, today: string, dates: string[], requestId?: string) {
-  for (const date of [...new Set(dates)].sort()) await applyAdvance(tx, promotorId, today, date, requestId)
 }
 
 /**
@@ -227,7 +205,7 @@ export async function advanceWindow(promotorId: string) {
     const clients = ids.length ? await prisma.client.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, city: true, state: true } }) : []
     const byId = new Map(clients.map((c) => [c.id, c]))
     const advanced = advances.filter((a) => fromDbDate(a.date) === date)
-    const request = pending.find((r) => ((r.payload as { dates?: string[] } | null)?.dates ?? []).includes(date))
+    const request = pending.find((r) => (r.payload as { date?: string } | null)?.date === date)
     days.push({
       date,
       label: dayLabel(date),

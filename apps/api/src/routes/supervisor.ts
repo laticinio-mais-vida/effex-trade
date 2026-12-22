@@ -358,16 +358,10 @@ export async function supervisorRoutes(app: FastifyInstance) {
   app.post('/requests/:id/decide', async (req) => {
     const { id } = parse(zIdParam, req.params)
     const body = parse(
-      z.object({
-        approve: z.boolean(),
-        note: z.string().trim().max(1000).optional(),
-        updateClientLocation: z.boolean().optional(),
-        /** Aprovação parcial do pedido de adiantar o roteiro: só estes dias */
-        dates: z.array(zDate).min(1).optional(),
-      }),
+      z.object({ approve: z.boolean(), note: z.string().trim().max(1000).optional(), updateClientLocation: z.boolean().optional() }),
       req.body,
     )
-    await decidePermissionRequest(req.user, id, body.approve, body.note, { updateClientLocation: body.updateClientLocation, dates: body.dates })
+    await decidePermissionRequest(req.user, id, body.approve, body.note, { updateClientLocation: body.updateClientLocation })
     return serializeRequest(await prisma.permissionRequest.findUniqueOrThrow({ where: { id }, include: requestInclude }))
   })
 

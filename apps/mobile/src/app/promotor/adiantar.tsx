@@ -38,41 +38,42 @@ function statusDe(day: AdvanceDay) {
 }
 
 /**
- * Adiantar o roteiro: o promotor escolhe um ou mais dos próximos 7 dias e explica o motivo; o pedido vai ao supervisor.
- * Aprovado (tudo ou só alguns dias), os clientes dos dias liberados entram no fim da lista de hoje. Dias já adiantados aparecem como feitos, e o dia com
- * pedido aguardando não pode ser pedido de novo. Mesmo visual do pedido de liberação: os cards de escolha, o motivo e o
- * envio na barra fixa de baixo.
+ * Adiantar o roteiro: o promotor escolhe um dos próximos 7 dias (um dia por pedido) e explica o motivo; o pedido vai ao
+ * supervisor. Aprovado, os clientes daquele dia entram no fim da lista de hoje. Dias já adiantados aparecem como feitos, e
+ * o dia com pedido aguardando não pode ser pedido de novo. Mesmo visual do pedido de liberação: os cards de escolha, o
+ * motivo e o envio na barra fixa de baixo.
  */
 export default function AdiantarDia() {
   const router = useRouter()
   const { reduzido } = useMovimento()
   const { reload } = useDay()
   const query = useQuery(() => papi<AdvanceWindow>('/promotor/advance-days'))
-  const [dates, setDates] = useState<string[]>([])
+  const [date, setDate] = useState<string | null>(null)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const lugar = reduzido ? undefined : transicaoPasso
 
   const days = query.data?.days ?? []
-  const escolhidos = days.filter((d) => dates.includes(d.date))
-  const ok = escolhidos.length > 0 && reason.trim().length >= 3
-  const alterna = (date: string) => setDates((atuais) => (atuais.includes(date) ? atuais.filter((d) => d !== date) : [...atuais, date]))
+  // Um dia só: tocar em outro troca a escolha; tocar no mesmo desmarca
+  const escolhido = days.find((d) => d.date === date) ?? null
+  const ok = !!escolhido && reason.trim().length >= 3
+  const escolhe = (d: string) => setDate((atual) => (atual === d ? null : d))
   const disponivel = (d: AdvanceDay) => d.clients.length > 0 && !d.pendingRequestId
 
   async function submit() {
-    if (escolhidos.length === 0) return
+    if (!escolhido) return
     setBusy(true)
     setError(null)
     try {
       const loc = await getQuickLocation()
       await papi('/promotor/requests', {
-        body: { type: 'ADIANTAR_DIA', payload: { dates: escolhidos.map((d) => d.date) }, reason: reason.trim(), latitude: loc?.latitude, longitude: loc?.longitude },
+        body: { type: 'ADIANTAR_DIA', payload: { date: escolhido.date }, reason: reason.trim(), latitude: loc?.latitude, longitude: loc?.longitude },
       })
       await reload()
       Alert.alert(
         'Pedido enviado',
-        `Quando o supervisor aprovar, os clientes ${escolhidos.length === 1 ? `de ${escolhidos[0].label}` : `dos dias ${escolhidos.map((d) => d.label).join(' e ')}`} entram no fim da sua lista de hoje. Ele pode liberar todos ou só alguns dos dias. Você será avisado aqui quando ele responder.`,
+        `Quando o supervisor aprovar, os clientes de ${escolhido.label} entram no fim da sua lista de hoje. Você será avisado aqui quando ele responder.`,
         [{ text: 'OK', onPress: () => router.back() }],
       )
     } catch (e) {
@@ -90,12 +91,12 @@ export default function AdiantarDia() {
       footer={
         <BarraFixa>
           <Button
-            title={escolhidos.length > 1 ? `Enviar pedido de ${escolhidos.length} dias` : 'Enviar pedido ao supervisor'}
+            title="Enviar pedido ao supervisor"
             icone="paper-plane-outline"
             onPress={submit}
             loading={busy}
             disabled={!ok}
-            missing={escolhidos.length === 0 ? 'Escolha os dias que quer adiantar' : 'Explique o motivo do pedido'}
+            missing={!escolhido ? 'Escolha o dia que quer adiantar' : 'Explique o motivo do pedido'}
           />
         </BarraFixa>
       }
@@ -103,11 +104,11 @@ export default function AdiantarDia() {
       <CartaoItem
         icone="play-forward-outline"
         titulo="Adiantar o roteiro"
-        descricao="Escolha um ou mais dias. Com a aprovação do supervisor, os clientes dos dias liberados entram no fim da sua lista de hoje. No dia deles, aparecem como feitos. Os que você não atender hoje voltam para o dia deles."
+        descricao="Escolha um dia. Com a aprovação do supervisor, os clientes dele entram no fim da sua lista de hoje. No dia deles, aparecem como feitos. Os que você não atender hoje voltam para o dia deles."
       />
 
       <Animated.View layout={lugar} style={estilos.bloco}>
-        <CabecalhoSecao titulo="Quais dias" contador={query.data ? `próximos ${query.data.daysAhead} dias` : undefined} />
+        <CabecalhoSecao titulo="Qual dia" contador={query.data ? `próximos ${query.data.daysAhead} dias` : undefined} />
         {query.loading && !query.data ? <Carregando texto="Buscando os próximos dias do roteiro..." linhas={4} /> : null}
         {query.error && !query.data ? <ErroCarregar title="Não foi possível carregar os dias" text={query.error} onRetry={query.refresh} compacto /> : null}
         {days.map((d) => {
@@ -123,8 +124,8 @@ export default function AdiantarDia() {
               valor={d.clients.length > 0 ? clientes(d.clients.length) : null}
               descricao={d.clients.length > 0 ? [nomes(d), jaHoje].filter(Boolean).join('\n') : null}
               status={status}
-              selecionado={livre ? dates.includes(d.date) : undefined}
-              onPress={livre ? () => alterna(d.date) : undefined}
+              selecionado={livre ? date === d.date : undefined}
+              onPress={livre ? () => escolhe(d.date) : undefined}
               rotulo={`${maiuscula(d.label)}, ${clientes(d.clients.length)}`}
             />
           )

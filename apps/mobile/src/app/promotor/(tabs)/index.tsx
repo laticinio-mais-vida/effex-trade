@@ -346,7 +346,11 @@ export default function MeuDia() {
           {canAct && dayOrderRequest ? <Banner tone="info" text={`Aguardando supervisor: ${permissionLabels.LIVRE_ORDEM_DIA}`} /> : null}
           {day.isToday
             ? advanceRequests.map((r) => (
-                <Banner key={r.id} tone="info" text={`Aguardando supervisor: adiantar o roteiro de ${((r.payload?.dates as string[] | undefined) ?? []).map((d) => formatDiaSemanaData(d)).join(' e ')}.`} />
+                <Banner
+                  key={r.id}
+                  tone="info"
+                  text={`Aguardando supervisor: adiantar o roteiro de ${typeof r.payload?.date === 'string' ? formatDiaSemanaData(r.payload.date) : 'outro dia'}.`}
+                />
               ))
             : null}
           {canAct && wd?.routeOrderWaived ? <Banner tone="success" text="O supervisor liberou a ordem do roteiro hoje: atenda os clientes na sequência que preferir." /> : null}

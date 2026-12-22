@@ -21,20 +21,12 @@ function PayloadText({ r }: { r: PermissionRequest }) {
       </span>
     )
   }
-  if (r.type === 'ADIANTAR_DIA' && Array.isArray(p.days)) {
-    const days = p.days as { date: string; label?: string; clients: { name: string }[] }[]
-    const liberados = Array.isArray(p.approvedDates) ? (p.approvedDates as string[]) : null
+  if (r.type === 'ADIANTAR_DIA' && typeof p.date === 'string') {
+    const clients = Array.isArray(p.clients) ? (p.clients as { name: string }[]) : []
     return (
       <span className="small">
-        Fazer hoje o roteiro {days.length === 1 ? 'de' : 'dos dias'}:{' '}
-        {days.map((d, i) => (
-          <span key={d.date}>
-            {i > 0 ? '; ' : ''}
-            <strong>{String(d.label ?? fmtDate(d.date))}</strong>
-            {d.clients.length > 0 ? ` (${d.clients.map((c) => c.name).join(', ')})` : ''}
-          </span>
-        ))}
-        {liberados && liberados.length < days.length ? ` — liberado só: ${days.filter((d) => liberados.includes(d.date)).map((d) => d.label ?? fmtDate(d.date)).join(', ')}` : ''}
+        Fazer hoje o roteiro de <strong>{typeof p.label === 'string' ? p.label : fmtDate(p.date)}</strong>
+        {clients.length > 0 ? ` (${clients.map((c) => c.name).join(', ')})` : ''}
       </span>
     )
   }

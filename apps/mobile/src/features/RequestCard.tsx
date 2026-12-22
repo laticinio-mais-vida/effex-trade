@@ -54,30 +54,17 @@ function detalhePedido(request: PermissionRequest): ReactNode {
   if (request.type === 'CHECKIN_FORA_CERCA' && typeof p.distance === 'number') {
     return <Text style={[type.textoForte, tabular]}>Promotor a {formatDistance(p.distance)} da localização cadastrada do cliente</Text>
   }
-  if (request.type === 'ADIANTAR_DIA' && Array.isArray(p.days)) {
-    const days = p.days as { date: string; label?: string; clients: { name: string }[] }[]
-    // Aprovação parcial: o resumo diz quais dias o supervisor liberou
-    const liberados = Array.isArray(p.approvedDates) ? (p.approvedDates as string[]) : null
+  if (request.type === 'ADIANTAR_DIA' && typeof p.date === 'string') {
+    const clients = Array.isArray(p.clients) ? (p.clients as { name: string }[]) : []
     return (
       <View style={estilos.ordem}>
         <Text style={type.texto}>
-          Fazer hoje o roteiro {days.length === 1 ? 'de' : 'dos dias'}{' '}
-          <Text style={type.textoForte}>{days.map((d) => d.label ?? formatDiaSemanaData(d.date)).join(', ')}</Text>
+          Fazer hoje o roteiro de <Text style={type.textoForte}>{typeof p.label === 'string' ? p.label : formatDiaSemanaData(p.date)}</Text>
         </Text>
-        {liberados && liberados.length < days.length ? (
-          <Text style={type.textoForte}>
-            Liberado: {days.filter((d) => liberados.includes(d.date)).map((d) => d.label ?? formatDiaSemanaData(d.date)).join(', ')}
+        {clients.map((c, i) => (
+          <Text key={`${c.name}-${i}`} style={[type.secundario, tabular]}>
+            {i + 1}. {c.name}
           </Text>
-        ) : null}
-        {days.map((d) => (
-          <View key={d.date}>
-            {days.length > 1 ? <Text style={type.sobretitulo}>{d.label ?? formatDiaSemanaData(d.date)}</Text> : null}
-            {d.clients.map((c, i) => (
-              <Text key={`${c.name}-${i}`} style={[type.secundario, tabular]}>
-                {i + 1}. {c.name}
-              </Text>
-            ))}
-          </View>
         ))}
       </View>
     )
