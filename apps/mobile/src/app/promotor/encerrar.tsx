@@ -6,6 +6,7 @@ import { Banner, BarraFixa, Button, CabecalhoSecao, CartaoItem, EmptyState, Fiel
 import { dayClosed, useDay } from '@/features/promotor/DayContext'
 import { ReasonOptions } from '@/features/promotor/ReasonOptions'
 import { ApiError, errorMessage } from '@/lib/api'
+import { formatDiaSemanaData } from '@/lib/format'
 import { getQuickLocation } from '@/lib/location'
 import { entradaFade, entradaTroca, saidaFade, saidaTroca, useMovimento } from '@/lib/motion'
 import { pendingOps } from '@/lib/offline/outbox'
@@ -35,7 +36,9 @@ export default function EncerrarRoteiro() {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
 
-  const pending = useMemo(() => day?.visits.filter((v) => v.status === 'PENDENTE') ?? [], [day])
+  // Adiantados sem atendimento não se justificam: voltam sozinhos para o dia deles no encerramento
+  const pending = useMemo(() => day?.visits.filter((v) => v.status === 'PENDENTE' && v.origin !== 'ADIANTADA') ?? [], [day])
+  const advancedBack = useMemo(() => day?.visits.filter((v) => v.status === 'PENDENTE' && v.origin === 'ADIANTADA') ?? [], [day])
   const inProgress = day?.visits.find((v) => v.status === 'EM_ATENDIMENTO')
 
   useEffect(() => {
@@ -137,6 +140,16 @@ export default function EncerrarRoteiro() {
           acao={
             <Button title="Ir para o atendimento" icone="arrow-forward" iconeDepois small onPress={() => router.replace(`/promotor/visita/${inProgress.id}`)} />
           }
+        />
+      ) : null}
+
+      {advancedBack.length > 0 ? (
+        <CartaoItem
+          icone="arrow-undo-outline"
+          titulo={advancedBack.length === 1 ? 'Cliente adiantado volta para o dia dele' : `${advancedBack.length} clientes adiantados voltam para o dia deles`}
+          descricao={`${advancedBack
+            .map((v) => (v.advancedFrom ? `${v.client.name} (${formatDiaSemanaData(v.advancedFrom)})` : v.client.name))
+            .join(', ')}. Sem atendimento hoje, eles saem da sua lista ao encerrar, sem justificativa.`}
         />
       ) : null}
 

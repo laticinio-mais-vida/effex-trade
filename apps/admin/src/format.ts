@@ -114,7 +114,7 @@ export const recurrenceLabel: Record<TaskRecurrence, string> = {
   MENSAL: 'Mensal',
 }
 
-export const originLabel: Record<VisitOrigin, string> = { ROTEIRO: 'Roteiro', EXTRA: 'Extra', SUBSTITUICAO: 'Substituição', PONTUAL: 'Pontual' }
+export const originLabel: Record<VisitOrigin, string> = { ROTEIRO: 'Roteiro', EXTRA: 'Extra', SUBSTITUICAO: 'Substituição', PONTUAL: 'Pontual', ADIANTADA: 'Adiantada' }
 
 export const photoTypeLabel: Record<PhotoType, string> = {
   FACHADA: 'Fachada',

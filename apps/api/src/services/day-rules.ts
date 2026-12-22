@@ -44,7 +44,7 @@ export async function setVisitRules(user: AuthUser, visitId: string, patch: Part
   if (closed(visit.workDay)) throw conflict('O roteiro de hoje já foi encerrado.', 'ROTEIRO_ENCERRADO')
   if (visit.status !== 'PENDENTE' && visit.status !== 'EM_ATENDIMENTO') throw conflict('O atendimento deste cliente já foi finalizado.', 'STATUS_INVALIDO')
   if (patch.routeOrder !== undefined) {
-    if (visit.origin !== 'ROTEIRO') throw badRequest('Clientes extras e visitas pontuais já ficam fora da ordem do roteiro.')
+    if (visit.origin !== 'ROTEIRO' && visit.origin !== 'ADIANTADA') throw badRequest('Clientes extras e visitas pontuais já ficam fora da ordem do roteiro.')
     if (visit.status !== 'PENDENTE') throw conflict('A ordem só muda para o cliente que ainda não foi aberto.', 'STATUS_INVALIDO')
   }
   const { count } = await prisma.visit.updateMany({

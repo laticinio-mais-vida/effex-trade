@@ -35,6 +35,7 @@ enum VisitOrigin {
   EXTRA
   SUBSTITUICAO
   PONTUAL // incluída pelo supervisor só naquele dia (visita pontual)
+  ADIANTADA // cliente de um dia seguinte do roteiro, adiantado para hoje com a liberação do supervisor (RouteAdvance)
 }
 
 /// Etapas do atendimento. A estrutura de cada visita é uma combinação delas (padrão: FOTOS + ATIVIDADES)
@@ -141,6 +142,7 @@ model User {
   scheduledCreated  ScheduledVisit[]    @relation("ScheduledCreator")
   routeSkips        RouteSkip[]         @relation("RouteSkipPromotor")
   routeSkipsCreated RouteSkip[]         @relation("RouteSkipCreator")
+  routeAdvances     RouteAdvance[]      @relation("RouteAdvancePromotor")
   contests          PhotoContest[]      @relation("ContestPromotor")
   contestsDecided   PhotoContest[]      @relation("ContestDecider")
   justificationsDecided JustificationReview[] @relation("JustificationDecider")
@@ -205,6 +207,7 @@ model Client {
   mix             ClientProduct[]
   scheduledVisits ScheduledVisit[]
   routeSkips      RouteSkip[]
+  routeAdvances   RouteAdvance[]
   erpSales        ErpSale[]
 
   @@index([state, cityKey])
@@ -302,6 +305,35 @@ model RouteDayRule {
   updatedAt    DateTime @updatedAt
 
   @@id([promotorId, weekday])
+}
+
+/// Cliente do roteiro adiantado: o promotor pediu, o supervisor aprovou, e o cliente que caía em `date` foi atendido
+/// antes, no dia `doneOn` (a visita de origem ADIANTADA). Enquanto valer, ele não entra no dia `date` (planRouteDay), que
+/// mostra o cliente como "adiantado, feito em doneOn". Abrir de novo no próprio dia (reopenedAt) devolve o cliente ao dia
+/// `date`, sem apagar o que foi feito antes. O adiantado que ficou sem atendimento volta para o dia dele: a linha é apagada
+/// junto com a visita (services/route-advances.ts). Nada disso muda o roteiro fixo nem a previsão de km.
+model RouteAdvance {
+  id         String    @id @default(cuid())
+  promotorId String
+  promotor   User      @relation("RouteAdvancePromotor", fields: [promotorId], references: [id], onDelete: Cascade)
+  clientId   String
+  client     Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// Dia do roteiro de onde o cliente saiu
+  date       DateTime  @db.Date
+  /// Dia em que ele foi (ou será) atendido
+  doneOn     DateTime  @db.Date
+  /// Visita do cliente no dia doneOn
+  visitId    String?   @unique
+  visit      Visit?    @relation(fields: [visitId], references: [id], onDelete: SetNull)
+  /// Pedido de liberação que adiantou o dia
+  requestId  String?
+  /// O promotor abriu de novo o cliente no dia date: ele voltou para aquele dia
+  reopenedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@unique([promotorId, clientId, date])
+  @@index([promotorId, date])
+  @@index([promotorId, doneOn])
 }
 
 /// Cliente do roteiro fixo tirado de uma única data do promotor; nas outras datas continua no roteiro.
@@ -500,6 +532,9 @@ model Visit {
   sessions        VisitSession[]
   scheduledVisit  ScheduledVisit?
   timeFlags       TimeFlag[]
+  /// Cliente adiantado (origem ADIANTADA): a data do roteiro de onde ele veio
+  advancedFrom    DateTime?      @db.Date
+  routeAdvance    RouteAdvance?
   justificationReview JustificationReview?
 
   @@index([date, promotorId])

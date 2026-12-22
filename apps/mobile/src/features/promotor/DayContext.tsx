@@ -194,4 +194,5 @@ export const permissionLabels: Record<string, string> = {
   LIVRE_ORDEM_CLIENTE: 'Atender cliente fora da ordem',
   LIVRE_ORDEM_DIA: 'Dia sem ordem do roteiro',
   SUBSTITUIR_CLIENTE: 'Substituir cliente do roteiro',
+  ADIANTAR_DIA: 'Adiantar um dia do roteiro',
 }

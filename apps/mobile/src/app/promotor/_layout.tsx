@@ -31,6 +31,7 @@ export default function PromotorLayout() {
         <Stack.Screen name="pedido" options={{ title: 'Pedir liberação' }} />
         <Stack.Screen name="ordem" options={{ title: 'Alterar ordem' }} />
         <Stack.Screen name="encerrar" options={{ title: 'Encerrar roteiro' }} />
+        <Stack.Screen name="adiantar" options={{ title: 'Adiantar um dia' }} />
       </Stack>
       <TimingPrompt />
       {/* Cliente de dia anterior sem justificativa: tela cheia por cima de tudo, até o promotor justificar */}

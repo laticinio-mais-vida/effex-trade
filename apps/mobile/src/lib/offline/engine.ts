@@ -715,6 +715,9 @@ export function apply(current: LocalState, action: Action, at: Date, opts: Apply
     const visit = findVisit(day, visitId)
     assertToday()
     if (check && visit.status !== 'PENDENTE' && visit.status !== 'EM_ATENDIMENTO') throw conflict('Esta visita já foi finalizada.', 'STATUS_INVALIDO')
+    if (check && visit.origin === 'ADIANTADA' && visit.status === 'PENDENTE') {
+      throw conflict('Este cliente foi adiantado de outro dia: se não for atendê-lo hoje, devolva-o para o dia dele, sem justificativa.', 'CLIENTE_ADIANTADO')
+    }
     const reason = day.reasons.find((r) => r.id === input.reasonId)
     if (!reason) throw badRequest('Motivo de justificativa inválido.')
     const text = input.text?.trim() ?? ''
@@ -823,7 +826,10 @@ export function apply(current: LocalState, action: Action, at: Date, opts: Apply
     if (check && day.visits.some((v) => v.status === 'EM_ATENDIMENTO')) {
       throw conflict('Finalize o atendimento em andamento antes de encerrar o roteiro.', 'ATENDIMENTO_EM_ANDAMENTO')
     }
-    const pending = day.visits.filter((v) => v.status === 'PENDENTE')
+    // Adiantados sem atendimento voltam para o dia deles (o servidor faz o mesmo): não entram nas justificativas
+    const advancedBack = new Set(day.visits.filter((v) => v.status === 'PENDENTE' && v.origin === 'ADIANTADA').map((v) => v.id))
+    justifications = justifications.filter((j) => !advancedBack.has(j.visitId))
+    const pending = day.visits.filter((v) => v.status === 'PENDENTE' && !advancedBack.has(v.id))
     const byVisit = new Map(justifications.map((j) => [j.visitId, j]))
     if (check && justifications.some((j) => !pending.some((v) => v.id === j.visitId))) {
       throw conflict('Uma das visitas justificadas não está mais pendente. Atualize o roteiro.', 'ROTEIRO_MUDOU')
@@ -852,6 +858,7 @@ export function apply(current: LocalState, action: Action, at: Date, opts: Apply
       visit.status = 'JUSTIFICADA'
       visit.justification = { reasonId: j.reasonId, reason: day.reasons.find((r) => r.id === j.reasonId)?.label ?? null, text: (j.text ?? '').trim(), at: now }
     }
+    day.visits = day.visits.filter((v) => !advancedBack.has(v.id))
     workDay.endedAt = lastActivity ?? now
     workDay.closedAt = now
     if (onLunch(day)) workDay.lunchEndedAt = now

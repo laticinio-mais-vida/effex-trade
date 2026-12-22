@@ -16,7 +16,8 @@ import { stampPhoto } from './photo-stamp'
 import { getSettings, routeOrderEnforced, type Settings } from './settings'
 import { removeUpload, saveUpload } from './storage'
 import { loadTaskContext, tasksOfVisit, type TaskContext } from './tasks'
-import { ensureWorkDay, resetGpsKm } from './workdays'
+import { advancedForDay } from './route-advances'
+import { ensureWorkDay, reopenDay, resetGpsKm, returnAdvanced } from './workdays'
 
 const visitInclude = {
   client: true,
@@ -326,6 +327,7 @@ export async function getDayForPromotor(promotorId: string, date: string) {
   const lastReopen = workDay ? await prisma.workDayReopen.findFirst({ where: { workDayId: workDay.id }, orderBy: { reopenedAt: 'desc' } }) : null
   const taskCtx = await loadTaskContext(promotorId, date, visits.map((v) => v.clientId))
   const reasons = await prisma.justificationReason.findMany({ where: { active: true }, orderBy: [{ position: 'asc' }, { label: 'asc' }] })
+  const advanced = await advancedForDay(promotorId, date)
 
   const orderEnforced = routeOrderAppliesOn(settings, date, workDay)
   const next = visits.find((v) => v.status === 'PENDENTE' && inRouteOrder(v))
@@ -379,6 +381,8 @@ export async function getDayForPromotor(promotorId: string, date: string) {
     nextVisitId: orderEnforced ? (next?.id ?? null) : null,
     inProgressVisitId: visits.find((v) => v.status === 'EM_ATENDIMENTO')?.id ?? null,
     visits: visits.map((v) => serializeFull(v, settings, taskCtx)),
+    /** Clientes deste dia que foram adiantados para um dia anterior (aparecem como feitos; dá para abrir de novo) */
+    advanced,
     reasons: reasons.map((r) => ({ id: r.id, label: r.label })),
   }
 }
@@ -433,7 +437,10 @@ export async function endDay(promotorId: string, input: { location: LocationInpu
     throw conflict('Finalize o atendimento em andamento antes de encerrar o roteiro.', 'ATENDIMENTO_EM_ANDAMENTO')
   }
 
-  const pending = visits.filter((v) => v.status === 'PENDENTE')
+  // Adiantados sem atendimento não são justificados: voltam para o dia deles no encerramento (services/route-advances.ts)
+  const pending = visits.filter((v) => v.status === 'PENDENTE' && v.origin !== 'ADIANTADA')
+  const advancedIds = new Set(visits.filter((v) => v.origin === 'ADIANTADA').map((v) => v.id))
+  input = { ...input, justifications: input.justifications.filter((j) => !advancedIds.has(j.visitId)) }
   // Encerramento feito offline: vale o que o promotor justificou com o roteiro que tinha no celular. Cliente que saiu do
   // roteiro nesse meio tempo fica de fora; o que entrou e ficou pendente cai na trava da justificativa do dia seguinte
   const justifications = strict() ? input.justifications : input.justifications.filter((j) => pending.some((v) => v.id === j.visitId))
@@ -465,6 +472,7 @@ export async function endDay(promotorId: string, input: { location: LocationInpu
   // Ponto de fim = última atividade em campo, calculada antes das justificativas feitas no encerramento
   const lastActivity = await lastActivityAt(prisma, workDay.id)
   return prisma.$transaction(async (tx) => {
+    await returnAdvanced(tx, { workDayId: workDay.id })
     for (const j of justifications) {
       await tx.visit.update({
         where: { id: j.visitId },
@@ -547,6 +555,8 @@ async function autoStartLunch(
 async function closeForgottenWorkDays(tx: Tx, promotorId: string, today: string) {
   const open = await tx.workDay.findMany({ where: { promotorId, date: { lt: toDbDate(today) }, startedAt: { not: null }, closedAt: null, endedAt: null } })
   for (const wd of open) {
+    // Adiantados que ficaram sem atendimento voltam para o dia deles
+    await returnAdvanced(tx, { workDayId: wd.id })
     const last = await lastActivityAt(tx, wd.id)
     await tx.workDay.update({
       where: { id: wd.id },
@@ -575,34 +585,6 @@ async function autoCloseVisit(tx: Tx, visit: Visit) {
   if (session) await tx.visitSession.update({ where: { id: session.id }, data: { checkoutAt, checkoutLat, checkoutLng, autoClosed: true } })
   await tx.visit.update({ where: { id: visit.id }, data: { status: 'CONCLUIDA', autoClosed: true, checkoutAt, checkoutLat, checkoutLng } })
   return checkoutAt
-}
-
-/**
- * Reabre o roteiro encerrado de hoje (o promotor volta às atividades): o ponto de fim e o encerramento são apagados e
- * ficam guardados na reabertura; o intervalo até aqui é pausa no relatório. O km percorrido (GPS) volta a ser calculado
- * no novo encerramento.
- */
-async function reopenDay(tx: Tx, workDay: { id: string; endedAt: Date | null; closedAt: Date | null }, visitId: string | null) {
-  const { count } = await tx.workDay.updateMany({
-    where: { id: workDay.id, OR: [{ closedAt: { not: null } }, { endedAt: { not: null } }] },
-    // O km (e a ida e volta de casa) é calculado de novo no novo encerramento
-    data: {
-      endedAt: null,
-      closedAt: null,
-      endLat: null,
-      endLng: null,
-      gpsKmAt: null,
-      gpsKmMode: null,
-      homeLat: null,
-      homeLng: null,
-      homeToFirstMeters: null,
-      lastToHomeMeters: null,
-    },
-  })
-  if (count === 0) return
-  await tx.workDayReopen.create({
-    data: { workDayId: workDay.id, endedAt: workDay.endedAt, closedAt: workDay.closedAt ?? workDay.endedAt ?? opNow(), visitId },
-  })
 }
 
 /**
@@ -978,6 +960,9 @@ export async function justify(promotorId: string, visitId: string, input: { reas
   const visit = await loadOwnVisit(promotorId, visitId)
   assertToday(visit.date)
   if (visit.status !== 'PENDENTE' && visit.status !== 'EM_ATENDIMENTO') throw conflict('Esta visita já foi finalizada.', 'STATUS_INVALIDO')
+  if (strict() && visit.origin === 'ADIANTADA' && visit.status === 'PENDENTE') {
+    throw conflict('Este cliente foi adiantado de outro dia: se não for atendê-lo hoje, devolva-o para o dia dele, sem justificativa.', 'CLIENTE_ADIANTADO')
+  }
 
   const reason = await prisma.justificationReason.findUnique({ where: { id: input.reasonId } })
   if (!reason || (strict() && !reason.active)) throw badRequest('Motivo de justificativa inválido.')

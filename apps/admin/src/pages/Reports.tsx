@@ -31,6 +31,7 @@ const permissionShort: Record<string, string> = {
   LIVRE_ORDEM_CLIENTE: 'Fora da ordem',
   LIVRE_ORDEM_DIA: 'Dia sem ordem',
   SUBSTITUIR_CLIENTE: 'Substituição',
+  ADIANTAR_DIA: 'Dia adiantado',
 }
 
 export function ReportsPage() {

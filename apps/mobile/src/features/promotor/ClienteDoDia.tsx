@@ -1,11 +1,11 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { StyleSheet, Text, View } from 'react-native'
 import Animated, { type CSSAnimationProperties, type CSSTransitionProperties } from 'react-native-reanimated'
-import { Badge, NumberCircle, Pressavel, Row, styles } from '@/components/ui'
-import { formatMinutes, formatTime, isDefaultStructure, originLabels, placeOf, structureLabel, visitMinutes, visitStatusFor } from '@/lib/format'
+import { Badge, LinkAcao, NumberCircle, Pressavel, Row, styles } from '@/components/ui'
+import { formatDiaSemanaData, formatMinutes, formatTime, isDefaultStructure, originLabels, placeOf, structureLabel, visitMinutes, visitStatusFor } from '@/lib/format'
 import { entradaCheckFeito, entradaFade, entradaTroca, saidaFade, saidaTroca, transicaoLugar, useMovimento } from '@/lib/motion'
 import { borders, colors, motion, radius, sizes, space, type } from '@/lib/theme'
-import type { Visit } from '@/lib/types'
+import type { AdvancedClient, Visit } from '@/lib/types'
 
 /** A faixa muda de cor junto com a troca do conteúdo. */
 const transicaoFaixa: CSSTransitionProperties = { transitionProperty: 'backgroundColor', transitionDuration: motion.troca.entra, transitionTimingFunction: 'ease' }
@@ -112,7 +112,8 @@ function Ativo({
   dayGeofenceWaived: boolean
 }) {
   const inProgress = visit.status === 'EM_ATENDIMENTO'
-  const origin = originLabels[visit.origin]
+  // O adiantado diz de que dia veio ("Adiantado de quarta, 23/12")
+  const origin = visit.origin === 'ADIANTADA' && visit.advancedFrom ? `Adiantado de ${formatDiaSemanaData(visit.advancedFrom)}` : originLabels[visit.origin]
   const pendingRequests = visit.requests?.filter((r) => r.status === 'PENDENTE').length ?? 0
   const reopened = (visit.sessions?.length ?? 0) > 1
   // Entrou fora da cerca e o check-out ainda espera a liberação do supervisor
@@ -153,6 +154,37 @@ function Ativo({
         </Text>
       ) : null}
     </View>
+  )
+}
+
+/**
+ * Cliente deste dia que foi adiantado e atendido antes: a linha compacta de "Feito" (✓ e nome), com o dia em que foi
+ * feito embaixo e, no dia de hoje, o "Abrir de novo" à direita (volta para a lista de hoje como cliente do roteiro).
+ */
+export function ClienteAdiantado({ item, onReopen, busy }: { item: AdvancedClient; onReopen?: () => void; busy?: boolean }) {
+  const { reduzido } = useMovimento()
+  const justificado = item.status === 'JUSTIFICADA'
+  const feitoEm = `${justificado ? 'Justificado' : 'Feito'} em ${formatDiaSemanaData(item.doneOn)}`
+  return (
+    <Animated.View layout={reduzido ? undefined : transicaoLugar} style={estilos.lugar}>
+      <View style={[styles.card, estilos.linha]} accessible={!onReopen} accessibilityLabel={`${item.client.name}, adiantado. ${feitoEm}`}>
+        <View style={[estilos.faixa, { backgroundColor: justificado ? colors.justificado : colors.feito }]} />
+        <View style={estilos.linhaUnica}>
+          <View style={[estilos.icone, { backgroundColor: justificado ? colors.justificadoSuave : colors.feitoSuave }]}>
+            <Ionicons name={justificado ? 'chatbubble-outline' : 'checkmark'} size={justificado ? 13 : 16} color={justificado ? colors.justificado : colors.feito} />
+          </View>
+          <View style={estilos.nome}>
+            <Text style={type.textoForte} numberOfLines={1}>
+              {item.client.name}
+            </Text>
+            <Text style={[styles.muted, styles.number]} numberOfLines={1}>
+              Adiantado · {feitoEm}
+            </Text>
+          </View>
+          {onReopen ? <LinkAcao titulo={busy ? 'Abrindo...' : 'Abrir de novo'} onPress={() => !busy && onReopen()} /> : null}
+        </View>
+      </View>
+    </Animated.View>
   )
 }
 

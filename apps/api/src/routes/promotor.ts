@@ -21,6 +21,7 @@ import { contestBodySchema, createContest, listRejectedForPromotor } from '../se
 import { assertNoLateJustifications, countLateJustifications, justifyLate, listLateJustifications } from '../services/late-justifications'
 import { offlineCatalog } from '../services/offline-catalog'
 import { promotorPremiacaoView } from '../services/premiacao'
+import { advanceWindow, reopenAdvanced, returnAdvancedVisit } from '../services/route-advances'
 import { clientScope } from '../services/scope'
 import { serializeClient } from '../services/serializers'
 import {
@@ -285,6 +286,19 @@ export async function promotorRoutes(app: FastifyInstance) {
     const { id } = parse(zIdParam, req.params)
     const body = parse(contestBodySchema, req.body)
     return createContest(req.user.sub, id, body.reason)
+  })
+
+  // ---------------- Adiantar um dia do roteiro (services/route-advances.ts) ----------------
+  /** Os próximos 7 dias: os clientes de cada um, os já adiantados e o pedido aguardando o supervisor. */
+  app.get('/advance-days', async (req) => advanceWindow(req.user.sub))
+
+  /** Devolve para o dia dele um cliente adiantado que não vai ser atendido hoje (sem justificativa). */
+  app.post('/visits/:id/return-advanced', async (req) => returnAdvancedVisit(req.user.sub, parse(zIdParam, req.params).id))
+
+  /** Abre de novo hoje clientes que tinham sido adiantados para outro dia: os informados, ou todos ({}). */
+  app.post('/advanced/reopen', async (req) => {
+    const body = parse(z.object({ ids: z.array(zId).min(1).max(200).optional() }), req.body ?? {})
+    return reopenAdvanced(req.user.sub, body.ids)
   })
 
   app.get('/permission-types', async () => listPermissionTypes())

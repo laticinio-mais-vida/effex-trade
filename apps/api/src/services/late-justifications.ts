@@ -30,7 +30,8 @@ async function lateWhere(promotorId: string): Promise<Prisma.VisitWhereInput | n
   const from = await lockFrom()
   const today = todayIn()
   if (!from || from >= today) return null
-  return { promotorId, status: 'PENDENTE', date: { gte: toDbDate(from), lt: toDbDate(today) } }
+  // O adiantado sem atendimento não é "não feito": volta para o dia dele (services/route-advances.ts)
+  return { promotorId, status: 'PENDENTE', origin: { not: 'ADIANTADA' }, date: { gte: toDbDate(from), lt: toDbDate(today) } }
 }
 
 export async function countLateJustifications(promotorId: string) {
@@ -132,7 +133,7 @@ export async function lateJustificationsOverview() {
   if (!from || from >= today) return { promotores: [] }
   const rows = await prisma.visit.groupBy({
     by: ['promotorId'],
-    where: { status: 'PENDENTE', date: { gte: toDbDate(from), lt: toDbDate(today) }, promotor: { role: 'PROMOTOR' } },
+    where: { status: 'PENDENTE', origin: { not: 'ADIANTADA' }, date: { gte: toDbDate(from), lt: toDbDate(today) }, promotor: { role: 'PROMOTOR' } },
     _count: true,
     _min: { date: true },
     _max: { date: true },

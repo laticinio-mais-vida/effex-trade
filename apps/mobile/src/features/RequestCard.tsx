@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { Linking, StyleSheet, Text, View } from 'react-native'
 import type { CSSAnimationProperties } from 'react-native-reanimated'
 import { CartaoItem, LinkAcao } from '@/components/ui'
-import { formatDistance, formatTime, requestStatusInfo, sinceLabel } from '@/lib/format'
+import { formatDiaSemanaData, formatDistance, formatTime, requestStatusInfo, sinceLabel } from '@/lib/format'
 import { space, tabular, type, type TomStatus } from '@/lib/theme'
 import type { PermissionRequest, RequestStatus } from '@/lib/types'
 
@@ -26,6 +26,7 @@ const icones: Record<string, keyof typeof Ionicons.glyphMap> = {
   LIVRE_ORDEM_CLIENTE: 'shuffle',
   LIVRE_ORDEM_DIA: 'shuffle',
   SUBSTITUIR_CLIENTE: 'repeat',
+  ADIANTAR_DIA: 'play-forward-outline',
 }
 
 /** Cor do status no rodapé: aguardando em âmbar, aprovada em verde (com ✓), negada em vermelho, cancelada em cinza. */
@@ -52,6 +53,34 @@ function detalhePedido(request: PermissionRequest): ReactNode {
   }
   if (request.type === 'CHECKIN_FORA_CERCA' && typeof p.distance === 'number') {
     return <Text style={[type.textoForte, tabular]}>Promotor a {formatDistance(p.distance)} da localização cadastrada do cliente</Text>
+  }
+  if (request.type === 'ADIANTAR_DIA' && Array.isArray(p.days)) {
+    const days = p.days as { date: string; label?: string; clients: { name: string }[] }[]
+    // Aprovação parcial: o resumo diz quais dias o supervisor liberou
+    const liberados = Array.isArray(p.approvedDates) ? (p.approvedDates as string[]) : null
+    return (
+      <View style={estilos.ordem}>
+        <Text style={type.texto}>
+          Fazer hoje o roteiro {days.length === 1 ? 'de' : 'dos dias'}{' '}
+          <Text style={type.textoForte}>{days.map((d) => d.label ?? formatDiaSemanaData(d.date)).join(', ')}</Text>
+        </Text>
+        {liberados && liberados.length < days.length ? (
+          <Text style={type.textoForte}>
+            Liberado: {days.filter((d) => liberados.includes(d.date)).map((d) => d.label ?? formatDiaSemanaData(d.date)).join(', ')}
+          </Text>
+        ) : null}
+        {days.map((d) => (
+          <View key={d.date}>
+            {days.length > 1 ? <Text style={type.sobretitulo}>{d.label ?? formatDiaSemanaData(d.date)}</Text> : null}
+            {d.clients.map((c, i) => (
+              <Text key={`${c.name}-${i}`} style={[type.secundario, tabular]}>
+                {i + 1}. {c.name}
+              </Text>
+            ))}
+          </View>
+        ))}
+      </View>
+    )
   }
   if (request.type === 'SUBSTITUIR_CLIENTE' && p.clientName) {
     return (

@@ -7,12 +7,12 @@ import Animated, { type CSSAnimationProperties } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Badge, Banner, Button, Card, EmptyState, ErrorView, LoadingView, Muted, Pressavel, ProgressBar, Screen, SectionTitle, showToast, styles, ToastHost } from '@/components/ui'
 import { CaixaFerramentas, type AcaoCaixa } from '@/features/promotor/CaixaFerramentas'
-import { ClienteDoDia } from '@/features/promotor/ClienteDoDia'
+import { ClienteAdiantado, ClienteDoDia } from '@/features/promotor/ClienteDoDia'
 import { dayClosed, lunchBackAt, onLunch, permissionLabels, useDay, useLunchLock } from '@/features/promotor/DayContext'
 import { checkoutPendente, limparCheckout } from '@/features/promotor/momentoCheckout'
 import { PremiacaoCards, type PremiacaoView } from '@/features/promotor/PremiacaoCards'
 import { api, ApiError, errorMessage } from '@/lib/api'
-import { formatLongDate, formatMinutes, formatTime, minutesSince, placeOf, visitMinutes } from '@/lib/format'
+import { formatDiaSemanaData, formatLongDate, formatMinutes, formatTime, minutesSince, placeOf, visitMinutes } from '@/lib/format'
 import { getQuickLocation } from '@/lib/location'
 import { cascata, entradaFade, entradaNumero, entradaTrocaSubindo, saidaFade, saidaNumero, saidaTroca, sentir, transicaoLugar, useMovimento } from '@/lib/motion'
 import { papi } from '@/lib/offline/promotor'
@@ -53,6 +53,8 @@ export default function MeuDia() {
   const { reduzido } = useMovimento()
   const { day, requests, loading, error, refreshing, refresh, reload, tracking } = useDay()
   const [startingLunch, setStartingLunch] = useState(false)
+  // Abrindo de novo um cliente adiantado (o id do adiantamento) ou o roteiro inteiro ('todos')
+  const [reopeningAdvanced, setReopeningAdvanced] = useState<string | null>(null)
   // Tempo mínimo de almoço: até esta hora a volta (abertura do próximo cliente) fica travada
   const lunchLock = useLunchLock(day)
   // Primeira abertura: liga a cascata até ela terminar; depois o que monta (um cliente novo, por exemplo) entra direto
@@ -104,10 +106,13 @@ export default function MeuDia() {
   if (!day) return null
 
   const visits = day.visits
+  // Clientes deste dia adiantados e feitos antes: contam como feitos no topo (só na tela; os cálculos ficam no dia em que foram feitos)
+  const advanced = day.advanced ?? []
   const done = visits.filter((v) => v.status === 'CONCLUIDA').length
   const justified = visits.filter((v) => v.status === 'JUSTIFICADA').length
   const pending = visits.filter((v) => v.status === 'PENDENTE')
-  const finished = done + justified
+  const finished = done + justified + advanced.length
+  const total = visits.length + advanced.length
   const inProgress = visits.find((v) => v.id === day.inProgressVisitId)
   const nextVisit = visits.find((v) => v.id === day.nextVisitId)
   const wd = day.workDay
@@ -121,6 +126,8 @@ export default function MeuDia() {
   const lunchMin = day.rules.lunchMinMinutes ?? 0
   const lunchMinText = lunchMin > 0 ? `O almoço é de no mínimo ${formatLimit(lunchMin)}.` : null
   const dayOrderRequest = requests.find((r) => r.type === 'LIVRE_ORDEM_DIA' && r.status === 'PENDENTE')
+  const advanceRequests = requests.filter((r) => r.type === 'ADIANTAR_DIA' && r.status === 'PENDENTE')
+  const advancedDoneOn = [...new Set(advanced.map((a) => a.doneOn))].sort().map(formatDiaSemanaData).join(' e ')
   const openVisit = (v: Visit, open?: boolean) => router.push(open ? `/promotor/visita/${v.id}?abrir=1` : `/promotor/visita/${v.id}`)
   const trackingWarning = started && canAct ? (tracking.reason ?? (tracking.mode === 'background' ? null : trackingProblem[tracking.mode])) : null
 
@@ -134,7 +141,7 @@ export default function MeuDia() {
         .filter(Boolean)
         .join(' · ')
     : null
-  const agora = agoraDe({ isToday: day.isToday, ended, inProgress, next: nextVisit, pendingCount: pending.length, lunch, started })
+  const agora = agoraDe({ isToday: day.isToday, ended, inProgress, next: nextVisit, pendingCount: pending.length, lunch, started, advancedOnly: visits.length === 0 && advanced.length > 0 })
   // Cascata: o topo em fade, o "Agora" e a barra logo depois, e as primeiras linhas uma a uma
   const entrada = (atraso: number, duracao: number, subida: number): CSSAnimationProperties | null =>
     comCascata ? cascata(atraso, duracao, subida, reduzido) : null
@@ -167,9 +174,46 @@ export default function MeuDia() {
         onPress: () => router.push({ pathname: '/promotor/pedido', params: { type: 'LIVRE_ORDEM_DIA' } }),
       })
     }
+    if (!lunch) {
+      acoes.push({
+        chave: 'adiantar',
+        titulo: 'Adiantar um dia',
+        texto: 'Peça para fazer hoje um dos próximos dias',
+        icone: 'play-forward-outline',
+        tom: 'marinho',
+        onPress: () => router.push('/promotor/adiantar'),
+      })
+    }
     if (visits.length > 0 && (pending.length > 0 || inProgress)) {
       acoes.push({ chave: 'encerrar', titulo: 'Encerrar roteiro', texto: 'Finalize com visitas pendentes', icone: 'flag-outline', tom: 'naoFeito', onPress: () => router.push('/promotor/encerrar') })
     }
+  }
+
+  /** Abre de novo hoje um cliente adiantado (ou, sem id, todos os deste dia): ele volta para a lista como cliente do roteiro. */
+  function reopenAdvanced(id?: string) {
+    const item = id ? advanced.find((a) => a.id === id) : undefined
+    const titulo = item ? `Abrir ${item.client.name} de novo?` : 'Abrir o roteiro de novo?'
+    const texto = item
+      ? `${item.client.name} volta para a sua lista de hoje. O atendimento feito em ${formatDiaSemanaData(item.doneOn)} continua valendo.`
+      : `Os ${advanced.length} clientes adiantados voltam para a sua lista de hoje. Os atendimentos feitos antes continuam valendo.`
+    Alert.alert(titulo, ended ? `${texto} O roteiro de hoje é reaberto.` : texto, [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Abrir de novo',
+        onPress: async () => {
+          setReopeningAdvanced(id ?? 'todos')
+          try {
+            await papi('/promotor/advanced/reopen', { body: id ? { ids: [id] } : {} })
+            await reload()
+          } catch (e) {
+            if (e instanceof ApiError && e.code === 'ROTEIRO_MUDOU') void reload()
+            Alert.alert('Não foi possível abrir de novo', errorMessage(e))
+          } finally {
+            setReopeningAdvanced(null)
+          }
+        },
+      },
+    ])
   }
 
   function startLunch() {
@@ -238,12 +282,13 @@ export default function MeuDia() {
             {finished}
           </Animated.Text>
           <Text style={estilos.topoTexto}>
-            de {visits.length} {visits.length === 1 ? 'cliente concluído' : 'clientes concluídos'}
+            de {total} {total === 1 ? 'cliente concluído' : 'clientes concluídos'}
           </Text>
         </View>
-        <ProgressBar sobreMarinho crescer={comCascata} done={done} justified={justified} inProgress={inProgress ? 1 : 0} total={visits.length} />
+        <ProgressBar sobreMarinho crescer={comCascata} done={done + advanced.length} justified={justified} inProgress={inProgress ? 1 : 0} total={total} />
         <View style={estilos.legenda}>
           <ItemLegenda cor={colors.sobreMarinho.feito} texto={`${done} ${done === 1 ? 'feito' : 'feitos'}`} />
+          {advanced.length > 0 ? <ItemLegenda cor={colors.sobreMarinho.feito} texto={`${advanced.length} ${advanced.length === 1 ? 'adiantado' : 'adiantados'}`} /> : null}
           {justified > 0 ? <ItemLegenda cor={colors.sobreMarinho.justificado} texto={`${justified} ${justified === 1 ? 'justificado' : 'justificados'}`} /> : null}
           {inProgress ? <ItemLegenda cor={colors.sobreMarinho.emAtendimento} texto="1 em atendimento" /> : null}
           <ItemLegenda cor={colors.sobreMarinho.aFazer} texto={`${pending.length} a fazer`} />
@@ -273,9 +318,12 @@ export default function MeuDia() {
                     inProgress={inProgress}
                     next={nextVisit}
                     lunchAlertText={lunchAlertText}
+                    advanced={{ only: visits.length === 0 && advanced.length > 0, doneOn: advancedDoneOn, count: advanced.length, reopening: reopeningAdvanced === 'todos' }}
                     onOpen={openVisit}
                     onFinish={() => router.push('/promotor/encerrar')}
                     onReopenDay={() => router.push('/promotor/adicionar')}
+                    onAdvanceDay={() => router.push('/promotor/adiantar')}
+                    onReopenAdvanced={() => reopenAdvanced()}
                   />
                 </Animated.View>
               </Card>
@@ -296,6 +344,11 @@ export default function MeuDia() {
             <Muted>Siga a ordem do roteiro. Clientes extras podem ser atendidos a qualquer momento.</Muted>
           ) : null}
           {canAct && dayOrderRequest ? <Banner tone="info" text={`Aguardando supervisor: ${permissionLabels.LIVRE_ORDEM_DIA}`} /> : null}
+          {day.isToday
+            ? advanceRequests.map((r) => (
+                <Banner key={r.id} tone="info" text={`Aguardando supervisor: adiantar o roteiro de ${((r.payload?.dates as string[] | undefined) ?? []).map((d) => formatDiaSemanaData(d)).join(' e ')}.`} />
+              ))
+            : null}
           {canAct && wd?.routeOrderWaived ? <Banner tone="success" text="O supervisor liberou a ordem do roteiro hoje: atenda os clientes na sequência que preferir." /> : null}
           {canAct && !wd?.routeOrderWaived && wd?.routeOrderOff ? <Banner tone="info" text="Hoje o roteiro não tem ordem: atenda os clientes na sequência que preferir." /> : null}
           {canAct && !wd?.geofenceWaived && wd?.geofenceOff ? <Banner tone="info" text="Hoje o roteiro não tem cerca eletrônica: check-in e check-out de qualquer lugar." /> : null}
@@ -320,7 +373,7 @@ export default function MeuDia() {
             <Banner tone="success" text="O supervisor liberou a cerca eletrônica hoje: check-in e check-out de qualquer lugar. No atendimento, você pode atualizar a localização de cada cliente." />
           ) : null}
 
-          {visits.length === 0 ? <EmptyState title="Nenhum cliente no roteiro de hoje" text={canAct && day.rules.allowExtraVisits ? 'Para incluir um cliente extra, toque no botão de outras ações, no canto da tela.' : undefined} /> : null}
+          {visits.length === 0 && advanced.length === 0 ? <EmptyState title="Nenhum cliente no roteiro de hoje" text={canAct && day.rules.allowExtraVisits ? 'Para incluir um cliente extra, toque no botão de outras ações, no canto da tela.' : undefined} /> : null}
           {visits.map((v, i) => (
             <ClienteDoDia
               key={v.id}
@@ -332,6 +385,25 @@ export default function MeuDia() {
               onPress={() => openVisit(v)}
             />
           ))}
+
+          {/* Adiantados e feitos num dia anterior: aparecem como feitos, e hoje dá para abrir de novo um a um */}
+          {advanced.length > 0 ? (
+            <>
+              <SectionTitle right={<Badge label={String(advanced.length)} tone="feito" />}>{visits.length > 0 ? 'Adiantados para outro dia' : 'Clientes do dia'}</SectionTitle>
+              <Muted>
+                {advanced.length === 1 ? 'Este cliente foi adiantado e atendido' : 'Estes clientes foram adiantados e atendidos'} em {advancedDoneOn}.
+                {day.isToday ? ' Se precisar, abra de novo.' : ''}
+              </Muted>
+              {advanced.map((a) => (
+                <ClienteAdiantado
+                  key={a.id}
+                  item={a}
+                  busy={reopeningAdvanced === a.id}
+                  onReopen={day.isToday && !lunch && !reopeningAdvanced ? () => reopenAdvanced(a.id) : undefined}
+                />
+              ))}
+            </>
+          ) : null}
 
           {/* Espaço para o botão do canto não cobrir o último cliente */}
           {acoes.length > 0 ? <View style={{ height: sizes.botaoCaixa }} /> : null}
@@ -362,6 +434,7 @@ function agoraDe({
   pendingCount,
   lunch,
   started,
+  advancedOnly,
 }: {
   isToday: boolean
   ended: boolean
@@ -370,9 +443,12 @@ function agoraDe({
   pendingCount: number
   lunch: boolean
   started: boolean
+  /** Sem clientes hoje porque todos foram adiantados e feitos antes */
+  advancedOnly: boolean
 }) {
   if (!isToday) return null
   if (ended) return 'encerrado'
+  if (advancedOnly) return 'adiantado'
   if (inProgress) return `atendimento:${inProgress.id}`
   if (next) return `proximo:${next.id}:${lunch ? 'almoco' : ''}:${started ? 'iniciado' : ''}`
   if (pendingCount === 0) return 'todos'
@@ -408,18 +484,25 @@ function AgoraConteudo({
   inProgress,
   next,
   lunchAlertText,
+  advanced,
   onOpen,
   onFinish,
   onReopenDay,
+  onAdvanceDay,
+  onReopenAdvanced,
 }: {
   day: AgoraDay
   rules: Parameters<typeof visitSteps>[1]
   inProgress?: Visit
   next?: Visit
   lunchAlertText: string | null
+  /** Clientes deste dia já adiantados e feitos antes: em que dia(s) e quantos */
+  advanced: { only: boolean; doneOn: string; count: number; reopening: boolean }
   onOpen: (v: Visit, open?: boolean) => void
   onFinish: () => void
   onReopenDay: () => void
+  onAdvanceDay: () => void
+  onReopenAdvanced: () => void
 }) {
   if (day.ended) {
     return (
@@ -432,6 +515,23 @@ function AgoraConteudo({
             <Button title="+ Incluir cliente e reabrir o roteiro" variant="secondary" onPress={onReopenDay} />
           </>
         ) : null}
+        <Muted>Terminou cedo? Peça ao supervisor para adiantar um dos próximos dias: aprovado, o roteiro de hoje é reaberto com os clientes daquele dia.</Muted>
+        <Button title="Adiantar um dia do roteiro" icone="play-forward-outline" variant="secondary" onPress={onAdvanceDay} />
+      </>
+    )
+  }
+
+  // Todos os clientes de hoje foram adiantados e feitos antes: o dia já está feito, e dá para abrir o roteiro de novo
+  if (advanced.only) {
+    return (
+      <>
+        <Badge label="Roteiro adiantado" tone="feito" ponto />
+        <Text style={type.nomeAgora}>Feito em {advanced.doneOn}</Text>
+        <Muted>
+          {advanced.count === 1 ? 'O cliente de hoje foi adiantado e atendido antes.' : `Os ${advanced.count} clientes de hoje foram adiantados e atendidos antes.`} Se precisar,
+          abra de novo um cliente na lista ou o roteiro inteiro.
+        </Muted>
+        <Button title="Abrir o roteiro de novo" icone="refresh" variant="secondary" loading={advanced.reopening} onPress={onReopenAdvanced} />
       </>
     )
   }

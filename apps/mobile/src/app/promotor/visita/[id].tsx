@@ -30,6 +30,7 @@ import { ApiError, errorMessage } from '@/lib/api'
 import { resolveUrl } from '@/lib/config'
 import {
   DEFAULT_MODULES,
+  formatDiaSemanaData,
   formatDistance,
   formatMinutes,
   formatSessions,
@@ -54,7 +55,7 @@ import type { CheckinResult, CheckoutResult, Photo, PhotoType, Visit, VisitStep,
 import { useQuery } from '@/lib/useQuery'
 import { remainingLine, stepTitles, visitSteps, type StepKey } from '@/lib/visitSteps'
 
-type Action = 'checkin' | 'reopen' | 'checkout' | 'justify' | 'remove' | 'stock' | 'location'
+type Action = 'checkin' | 'reopen' | 'checkout' | 'justify' | 'remove' | 'return' | 'stock' | 'location'
 
 /** Pergunta com Confirmar/Cancelar que devolve a resposta (o Alert do React Native só tem callback). */
 function confirm(title: string, message: string, okText: string) {
@@ -520,6 +521,29 @@ export default function VisitaScreen() {
             router.back()
           } catch (e) {
             handleError(e, 'Não foi possível remover')
+          } finally {
+            setBusy(null)
+          }
+        },
+      },
+    ])
+  }
+
+  /** Cliente adiantado que não vai ser atendido hoje: volta para o dia dele, sem justificativa. */
+  function returnAdvanced() {
+    const dia = visit!.advancedFrom ? formatDiaSemanaData(visit!.advancedFrom) : 'o dia dele'
+    Alert.alert(`Devolver para ${dia}?`, `${visit!.client.name} sai da sua lista de hoje e volta para o roteiro de ${dia}, sem justificativa.`, [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Devolver',
+        onPress: async () => {
+          setBusy('return')
+          try {
+            await papi(`/promotor/visits/${visit!.id}/return-advanced`, { method: 'POST', body: {} })
+            await reloadDay()
+            router.back()
+          } catch (e) {
+            handleError(e, 'Não foi possível devolver')
           } finally {
             setBusy(null)
           }
@@ -999,6 +1023,13 @@ export default function VisitaScreen() {
       {focado ? <StatusBar style="light" /> : null}
       {topo}
       <Animated.View style={[localStyles.corpo, inProgress ? null : entradaPasso(0)]}>
+        {visit.origin === 'ADIANTADA' && visit.advancedFrom && visit.status === 'PENDENTE' ? (
+          <Banner
+            tone="info"
+            text={`Cliente adiantado do roteiro de ${formatDiaSemanaData(visit.advancedFrom)}. Se não der para atender hoje, devolva para o dia dele: ele volta para lá sem justificativa (no encerramento do roteiro, isso acontece sozinho).`}
+          />
+        ) : null}
+
         {visit.scheduled && (visit.origin === 'PONTUAL' || visit.scheduled.note) ? (
           <Banner
             tone="info"
@@ -1202,9 +1233,21 @@ export default function VisitaScreen() {
           <Animated.View layout={lugar} style={{ marginTop: space.md }}>
             <ListaAcoes
               acoes={[
-                // No almoço a justificativa é a volta: espera o tempo mínimo, como a abertura
-                { titulo: 'Justificar não atendimento', onPress: () => setJustifyOpen(true), disabled: !!lunchLock },
-                ...(visit.status === 'PENDENTE' ? [{ titulo: 'Pedir troca deste cliente', onPress: () => goRequest('SUBSTITUIR_CLIENTE') }] : []),
+                // Adiantado ainda não aberto: não se justifica, volta para o dia dele
+                ...(visit.origin === 'ADIANTADA' && visit.status === 'PENDENTE'
+                  ? [
+                      {
+                        titulo: `Devolver para ${visit.advancedFrom ? formatDiaSemanaData(visit.advancedFrom) : 'o dia dele'}`,
+                        detalhe: 'Sai da lista de hoje, sem justificativa',
+                        onPress: returnAdvanced,
+                        disabled: busy === 'return',
+                      },
+                    ]
+                  : [
+                      // No almoço a justificativa é a volta: espera o tempo mínimo, como a abertura
+                      { titulo: 'Justificar não atendimento', onPress: () => setJustifyOpen(true), disabled: !!lunchLock },
+                    ]),
+                ...(visit.status === 'PENDENTE' && visit.origin !== 'ADIANTADA' ? [{ titulo: 'Pedir troca deste cliente', onPress: () => goRequest('SUBSTITUIR_CLIENTE') }] : []),
                 ...(visit.status === 'PENDENTE' && visit.origin === 'EXTRA'
                   ? [{ titulo: 'Remover cliente extra', onPress: removeExtra, perigo: true, disabled: busy === 'remove' }]
                   : []),

@@ -223,14 +223,51 @@ export function Screen({
   /** Ref da rolagem da tela, para quem precisa rolar sozinho (ex.: a lista de arrastar chegando perto da borda) */
   rolagemRef?: AnimatedRef<Animated.ScrollView>
 }) {
+  const rolagemInterna = useAnimatedRef<Animated.ScrollView>()
+  const rolagem = rolagemRef ?? rolagemInterna
+  const deslocamento = useScrollOffset(rolagem)
+  const area = useRef<ComponentRef<typeof View>>(null)
+  const [folga, setFolga] = useState(0)
+
+  // Android, tela inteira (edge-to-edge): a tela não encolhe com o teclado, e ele cobria o campo que se escreve.
+  // Quando o teclado abre, a lista ganha uma folga do tamanho do que ele cobre e rola até o campo em foco.
+  // Se o sistema já encolheu a tela, não há o que cobrir e só a rolagem até o campo acontece.
+  useEffect(() => {
+    if (Platform.OS !== 'android') return
+    let espera: ReturnType<typeof setTimeout> | undefined
+    const abre = Keyboard.addListener('keyboardDidShow', (e) => {
+      const tecladoY = e.endCoordinates.screenY
+      area.current?.measureInWindow((_x, y, _w, altura) => {
+        const cobre = Math.max(0, Math.round(y + altura - tecladoY))
+        setFolga(cobre)
+        const campo = TextInput.State.currentlyFocusedInput?.()
+        if (!campo) return
+        // Espera a folga entrar na lista (próximo quadro) para a rolagem poder chegar ao campo
+        espera = setTimeout(() => {
+          campo.measureInWindow((_cx, campoY, _cw, campoAltura) => {
+            const visivelAte = Math.min(y + altura, tecladoY) - space.md
+            const sobra = campoY + campoAltura - visivelAte
+            if (sobra > 0) rolagem.current?.scrollTo({ y: deslocamento.get() + sobra, animated: true })
+          })
+        }, 80)
+      })
+    })
+    const fecha = Keyboard.addListener('keyboardDidHide', () => setFolga(0))
+    return () => {
+      if (espera) clearTimeout(espera)
+      abre.remove()
+      fecha.remove()
+    }
+  }, [rolagem, deslocamento])
+
   return (
-    <View style={{ flex: 1, backgroundColor: colors.fundo }}>
+    <View ref={area} style={{ flex: 1, backgroundColor: colors.fundo }}>
       <Animated.ScrollView
-        ref={rolagemRef}
+        ref={rolagem}
         scrollEventThrottle={16}
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[padded && { padding: space.lg, gap: space.sm }, { paddingBottom: space.xxl + space.sm }]}
+        contentContainerStyle={[padded && { padding: space.lg, gap: space.sm }, { paddingBottom: space.xxl + space.sm + folga }]}
         refreshControl={onRefresh ? <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} colors={[colors.marinho]} /> : undefined}
       >
         {/* A faixa do modo offline fica fora do skipEntering: quando a internet cai depois de a tela abrir, ela entra animando */}

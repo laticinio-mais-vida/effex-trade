@@ -28,6 +28,7 @@ import {
   TopoMarca,
 } from '@/components/ui'
 import { ClientSearch } from '@/features/ClientSearch'
+import { ClienteAdiantado } from '@/features/promotor/ClienteDoDia'
 import { ReorderList } from '@/features/ReorderList'
 import { LinhaVisita, type BotaoDoCliente } from '@/features/supervisor/LinhaVisita'
 import { RoteiroSemana, SeletorDia } from '@/features/supervisor/RoteiroSemana'
@@ -563,8 +564,8 @@ export default function PromotorDia() {
           <EmptyState
             icone="calendar-outline"
             tomIcone="verde"
-            title="Sem visitas programadas"
-            text="Este promotor não tem clientes no roteiro deste dia."
+            title={day.advanced?.length ? 'Roteiro adiantado' : 'Sem visitas programadas'}
+            text={day.advanced?.length ? 'Os clientes deste dia foram adiantados e atendidos antes (lista abaixo).' : 'Este promotor não tem clientes no roteiro deste dia.'}
             acao={<Button title="Incluir cliente" icone="add" small disabled={!dadosRoteiro} onPress={() => setIncluindo(true)} />}
           />
         ) : (
@@ -596,6 +597,16 @@ export default function PromotorDia() {
             </Text>
           </>
         )}
+
+        {/* Clientes deste dia que o promotor adiantou e já atendeu antes (com a liberação "Adiantar um dia do roteiro") */}
+        {(day.advanced?.length ?? 0) > 0 ? (
+          <Lugar style={estilos.adiantados}>
+            <CabecalhoSecao titulo="Adiantados para outro dia" contador={String(day.advanced!.length)} tom="feito" />
+            {day.advanced!.map((a) => (
+              <ClienteAdiantado key={a.id} item={a} />
+            ))}
+          </Lugar>
+        ) : null}
 
         <Lugar style={estilos.acoes}>
           <ListaAcoes acoes={acoes} />
@@ -846,6 +857,7 @@ const estilos = StyleSheet.create({
   legendaPonto: { width: space.sm, height: space.sm, borderRadius: space.xs },
   corpo: { paddingHorizontal: space.lg, paddingTop: space.lg, gap: space.md },
   acoes: { marginTop: space.sm },
+  adiantados: { gap: space.sm },
   atalho: {
     flexDirection: 'row',
     alignItems: 'center',

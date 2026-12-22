@@ -4,8 +4,9 @@ import type { AuthUser } from '../auth'
 import { fromDbDate, toDbDate, todayIn } from '../lib/dates'
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors'
 import { distanceMeters, formatDistance } from '../lib/geo'
-import { parse } from '../lib/validate'
+import { parse, zDate } from '../lib/validate'
 import { assertClientInArea, clientPoint } from './clients'
+import { ADVANCE_DAYS_AHEAD, applyAdvanceMany, planAdvanceMany } from './route-advances'
 import { pushToTeamOf } from './push'
 import { getSettings, routeOrderEnforced } from './settings'
 
@@ -19,8 +20,8 @@ import { getSettings, routeOrderEnforced } from './settings'
  */
 type Tx = Prisma.TransactionClient
 type VisitWithClient = Visit & { client: Client }
-/** userId: quem concede (aprovação ou liberação direta) */
-type Ctx = { tx: Tx; promotorId: string; visit: VisitWithClient | null; payload: any; date: string; userId: string }
+/** userId: quem concede (aprovação ou liberação direta); requestId: o pedido (só no apply) */
+type Ctx = { tx: Tx; promotorId: string; visit: VisitWithClient | null; payload: any; date: string; userId: string; requestId?: string; /** Aprovação parcial: só estas datas (ADIANTAR_DIA) */ only?: string[] }
 
 type PermissionType = {
   type: string
@@ -28,6 +29,8 @@ type PermissionType = {
   description: string
   needsVisit: boolean
   payloadSchema?: z.ZodType
+  /** O que torna dois pedidos pendentes "o mesmo pedido", além do tipo e da visita (ex.: a data adiantada) */
+  samePayload?: (payload: any) => Prisma.PermissionRequestWhereInput
   validate: (ctx: Ctx) => Promise<Record<string, unknown> | undefined>
   apply: (ctx: Ctx) => Promise<void>
 }
@@ -90,6 +93,26 @@ export async function requestGeofenceRelease(tx: Tx, visit: Visit, loc: { latitu
 }
 
 export const permissionTypes: PermissionType[] = [
+  {
+    type: 'ADIANTAR_DIA',
+    label: 'Adiantar um dia do roteiro',
+    description:
+      'Traz para hoje os clientes de um ou mais dos próximos 7 dias do roteiro. Eles entram no fim da lista de hoje; no dia deles, aparecem como feitos.',
+    needsVisit: false,
+    payloadSchema: z.object({ dates: z.array(zDate).min(1).max(ADVANCE_DAYS_AHEAD) }),
+    // Dois pedidos aguardando não podem pedir o mesmo dia
+    samePayload: (payload) => ({ OR: (payload.dates as string[]).map((d) => ({ payload: { path: ['dates'], array_contains: d } })) }),
+    async validate({ tx, promotorId, date, payload, only }) {
+      const requested: string[] = payload.dates
+      if (only && only.some((d) => !requested.includes(d))) throw badRequest('Só dá para aprovar dias que estão no pedido.')
+      const dates = only ?? requested
+      const days = await planAdvanceMany(tx, promotorId, date, dates)
+      return { dates: days.map((d) => d.date), days }
+    },
+    async apply({ tx, promotorId, date, payload, requestId }) {
+      await applyAdvanceMany(tx, promotorId, date, payload.dates, requestId)
+    },
+  },
   {
     // O nome do tipo ficou o mesmo dos pedidos antigos (quando a cerca travava o check-in)
     type: 'CHECKIN_FORA_CERCA',
@@ -213,6 +236,7 @@ export const permissionTypes: PermissionType[] = [
     payloadSchema: z.object({ clientId: z.string().min(1, 'informe o cliente substituto') }),
     async validate({ tx, promotorId, visit, payload }) {
       if (visit!.status !== 'PENDENTE') throw conflict('A visita não está mais pendente.')
+      if (visit!.origin === 'ADIANTADA') throw conflict('Cliente adiantado de outro dia não é trocado: se não for atendê-lo hoje, devolva-o para o dia dele.')
       if (payload.clientId === visit!.clientId) throw badRequest('Escolha um cliente diferente do atual.')
       const client = await tx.client.findUnique({ where: { id: payload.clientId } })
       if (!client || !client.active) throw notFound('Cliente substituto')
@@ -284,7 +308,13 @@ export async function createPermissionRequest(user: AuthUser, input: CreateInput
   return prisma.$transaction(async (tx) => {
     if (!grant) {
       const duplicate = await tx.permissionRequest.findFirst({
-        where: { promotorId: input.promotorId, type: def.type, visitId: input.visitId ?? null, status: 'PENDENTE' },
+        where: {
+          promotorId: input.promotorId,
+          type: def.type,
+          visitId: input.visitId ?? null,
+          status: 'PENDENTE',
+          ...(def.samePayload && payload ? def.samePayload(payload) : {}),
+        },
       })
       if (duplicate) throw conflict('Já existe um pedido igual aguardando o supervisor.', 'PEDIDO_DUPLICADO')
     }
@@ -305,9 +335,10 @@ export async function createPermissionRequest(user: AuthUser, input: CreateInput
         ...(grant ? { status: 'APROVADA' as const, decidedById: user.sub, decidedAt: now, decisionNote: grant.note } : {}),
       },
     })
-    if (grant) await def.apply({ ...ctx, payload: stored ?? payload })
+    if (grant) await def.apply({ ...ctx, payload: stored ?? payload, requestId: request.id })
     return request
   }).then((request) => {
+    if (!grant && def.type === 'ADIANTAR_DIA') void notifyAdvanceRequest(input.promotorId, request.payload as { days?: { label: string; clients: unknown[] }[] } | null)
     // Pedido de cerca feito pelo promotor: avisa o supervisor, igual ao pedido automático do check-in
     if (!grant && def.type === 'CHECKIN_FORA_CERCA' && visit) {
       const distance = geofenceDistancePayload(def.type, visit, input)?.distance
@@ -322,6 +353,21 @@ function geofenceDistancePayload(type: string, visit: VisitWithClient | null, lo
   if (type !== 'CHECKIN_FORA_CERCA' || !visit || loc.latitude == null || loc.longitude == null) return undefined
   if (visit.client.latitude == null || visit.client.longitude == null) return undefined
   return { distance: Math.round(distanceMeters(loc.latitude, loc.longitude, visit.client.latitude, visit.client.longitude)) }
+}
+
+async function notifyAdvanceRequest(promotorId: string, payload: { days?: { label: string; clients: unknown[] }[] } | null) {
+  try {
+    const promotor = await prisma.user.findUnique({ where: { id: promotorId }, select: { name: true } })
+    const label = payload?.days?.map((d) => d.label).join(' e ')
+    const count = payload?.days?.reduce((sum, d) => sum + d.clients.length, 0) ?? 0
+    await pushToTeamOf(promotorId, {
+      title: 'Pedido para adiantar o roteiro',
+      body: `${promotor?.name ?? 'Um promotor'} pediu para fazer hoje o roteiro de ${label ?? 'outro dia'}${count ? ` (${count} ${count === 1 ? 'cliente' : 'clientes'})` : ''}.`,
+      screen: 'index',
+    })
+  } catch (e) {
+    console.error('push: falha ao avisar o pedido de adiantar o roteiro', e instanceof Error ? e.message : e)
+  }
 }
 
 async function notifyManualGeofenceRequest(promotorId: string, clientName: string, distance?: number) {
@@ -342,7 +388,7 @@ async function notifyManualGeofenceRequest(promotorId: string, clientName: strin
  * Decide um pedido. Na liberação da cerca de um cliente, `updateClientLocation` faz a posição em que o promotor
  * estava no pedido (a do check-in, no pedido automático) virar a localização do cliente.
  */
-export async function decidePermissionRequest(user: AuthUser, requestId: string, approve: boolean, note?: string, opts: { updateClientLocation?: boolean } = {}) {
+export async function decidePermissionRequest(user: AuthUser, requestId: string, approve: boolean, note?: string, opts: { updateClientLocation?: boolean; dates?: string[] } = {}) {
   const request = await prisma.permissionRequest.findUnique({ where: { id: requestId } })
   if (!request) throw notFound('Pedido de liberação')
   await assertCanManage(user, request.promotorId)
@@ -355,6 +401,12 @@ export async function decidePermissionRequest(user: AuthUser, requestId: string,
     }
   }
 
+  if (opts.dates) {
+    if (!approve) throw badRequest('A aprovação parcial só vale ao aprovar o pedido.')
+    if (request.type !== 'ADIANTAR_DIA') throw badRequest('Só o pedido de adiantar o roteiro tem aprovação parcial.')
+    if (opts.dates.length === 0) throw badRequest('Escolha ao menos um dia para liberar.')
+  }
+
   const decided = { decidedById: user.sub, decidedAt: new Date(), decisionNote: note }
   if (!approve) {
     return prisma.permissionRequest.update({ where: { id: requestId }, data: { status: 'NEGADA', ...decided } })
@@ -364,10 +416,14 @@ export async function decidePermissionRequest(user: AuthUser, requestId: string,
   return prisma.$transaction(async (tx) => {
     const visit = request.visitId ? await tx.visit.findUnique({ where: { id: request.visitId }, include: { client: true } }) : null
     if (def.needsVisit && !visit) throw conflict('A visita deste pedido não existe mais.')
-    const ctx: Ctx = { tx, promotorId: request.promotorId, visit, payload: request.payload, date: fromDbDate(request.date), userId: user.sub }
+    const ctx: Ctx = { tx, promotorId: request.promotorId, visit, payload: request.payload, date: fromDbDate(request.date), userId: user.sub, only: opts.dates }
     if (ctx.date !== todayIn()) throw conflict('Este pedido é de outro dia e expirou.', 'FORA_DO_DIA')
     const stored = await def.validate(ctx)
-    await def.apply({ ...ctx, payload: stored ?? request.payload })
+    await def.apply({ ...ctx, payload: stored ?? request.payload, requestId: request.id })
+    // Adiantar o roteiro: guarda quais dias foram liberados (todos, ou só os que o supervisor escolheu)
+    if (request.type === 'ADIANTAR_DIA' && stored) {
+      await tx.permissionRequest.update({ where: { id: requestId }, data: { payload: { ...(request.payload as object), approvedDates: stored.dates as string[] } } })
+    }
     if (opts.updateClientLocation && visit) {
       const lat = request.latitude!
       const lng = request.longitude!

@@ -2,7 +2,7 @@
 
 export type Role = 'ADMIN' | 'SUPERVISOR' | 'VENDEDOR' | 'PROMOTOR'
 export type VisitStatus = 'PENDENTE' | 'EM_ATENDIMENTO' | 'CONCLUIDA' | 'JUSTIFICADA' | 'CANCELADA'
-export type VisitOrigin = 'ROTEIRO' | 'EXTRA' | 'SUBSTITUICAO' | 'PONTUAL'
+export type VisitOrigin = 'ROTEIRO' | 'EXTRA' | 'SUBSTITUICAO' | 'PONTUAL' | 'ADIANTADA'
 /** Etapas do atendimento: padrão (fotos antes, depois e ruptura), atividades extras e contagem de estoque. */
 export type VisitModule = 'FOTOS' | 'ATIVIDADES' | 'ESTOQUE'
 export type TaskRecurrence = 'TODA_VISITA' | 'PONTUAL' | 'SEMANAL' | 'QUINZENAL' | 'MENSAL'
@@ -164,6 +164,37 @@ export interface Visit {
   tasks?: VisitTask[]
   /** Incluída pelo supervisor como visita pontual, com o recado dele. */
   scheduled?: { id: string; note: string | null; createdBy: string }
+  /** Cliente adiantado de outro dia do roteiro (origem ADIANTADA): a data de onde ele veio. */
+  advancedFrom?: string | null
+}
+
+/** Cliente deste dia que foi adiantado e atendido num dia anterior (aparece como feito; dá para abrir de novo). */
+export interface AdvancedClient {
+  id: string
+  client: { id: string; name: string; city: string | null; state?: string | null }
+  /** Dia em que foi atendido */
+  doneOn: string
+  /** Como ficou o atendimento lá */
+  status: VisitStatus | null
+}
+
+/** Um dos próximos dias que o promotor pode adiantar. */
+export interface AdvanceDay {
+  date: string
+  /** "quarta, 23/12" */
+  label: string
+  clients: { id: string; name: string; city: string | null; state?: string | null }[]
+  /** Clientes do dia que já estão no roteiro de hoje (ficam no dia deles) */
+  alreadyToday: number
+  /** Já adiantado: quantos clientes e em que dia foram feitos */
+  advanced: { count: number; doneOn: string[] } | null
+  pendingRequestId: string | null
+}
+
+export interface AdvanceWindow {
+  today: string
+  daysAhead: number
+  days: AdvanceDay[]
 }
 
 /** Resposta do check-in ou da reabertura: a visita aberta e os atendimentos esquecidos que foram encerrados. */
@@ -248,6 +279,8 @@ export interface Day {
   nextVisitId: string | null
   inProgressVisitId: string | null
   visits: Visit[]
+  /** Clientes deste dia adiantados e atendidos num dia anterior (API antiga não manda) */
+  advanced?: AdvancedClient[]
   reasons: { id: string; label: string }[]
   /** Clientes de dias anteriores sem atendimento e sem justificativa: maior que zero, o app trava até justificar */
   lateJustifications?: number
@@ -449,6 +482,8 @@ export interface SupervisorDay {
   /** O que as Regras do promotor dizem sobre os botões do dia: raio da cerca, dias com ordem, hora do almoço automático (0 = sem) */
   rulesContext?: { geofenceRadiusMeters: number; orderWeekdays: number[]; autoLunchHour: number }
   visits: Visit[]
+  /** Clientes deste dia que o promotor adiantou e atendeu num dia anterior (API antiga não manda) */
+  advanced?: AdvancedClient[]
   /** Visitas pontuais de hoje em diante (as de hoje também estão em visits). */
   scheduled?: ScheduledVisit[]
   /** Até quantos dias à frente dá para agendar uma visita pontual. */

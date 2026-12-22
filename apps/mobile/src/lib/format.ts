@@ -55,6 +55,7 @@ export const originLabels: Record<VisitOrigin, string | null> = {
   EXTRA: 'Extra',
   SUBSTITUICAO: 'Substituição',
   PONTUAL: 'Pontual',
+  ADIANTADA: 'Adiantado',
 }
 
 export const moduleLabels: Record<VisitModule, string> = { FOTOS: 'Padrão', ATIVIDADES: 'Atividade extra', ESTOQUE: 'Contagem de estoque' }
@@ -180,6 +181,12 @@ export function addDays(date: string, days: number) {
   const d = new Date(`${date}T00:00:00Z`)
   d.setUTCDate(d.getUTCDate() + days)
   return d.toISOString().slice(0, 10)
+}
+
+/** Dia da semana e data, sem o "-feira": "quarta, 23/12". */
+export function formatDiaSemanaData(date: string) {
+  const d = new Date(`${date}T12:00:00Z`)
+  return `${WEEKDAYS[d.getUTCDay()]!.replace('-feira', '')}, ${date.slice(8, 10)}/${date.slice(5, 7)}`
 }
 
 /** Dia curto relativo a hoje: "Hoje", "Amanhã" ou "qua 30/10". */

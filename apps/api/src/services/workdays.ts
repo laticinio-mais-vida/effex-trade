@@ -1,5 +1,6 @@
 import { isUniqueViolation, prisma, Prisma, type RouteItem, type VisitModule, type VisitOrigin, type VisitStatus } from '../db'
-import { toDbDate, todayIn } from '../lib/dates'
+import { fromDbDate, toDbDate, todayIn } from '../lib/dates'
+import { opNow } from '../lib/moment'
 import { fallsOn, routeRule } from './route-frequency'
 import { dayRuleFor, visitRuleColumns, workDayRuleColumns, type DayRules } from './route-rules'
 import { hasDueTask, loadTaskContext } from './tasks'
@@ -18,7 +19,7 @@ export type PlannedVisit = { clientId: string; modules: VisitModule[]; geofence:
  * cliente). Os do próprio dia vêm na ordem do roteiro; os "de X em X dias" cadastrados em outro dia, no fim.
  * Cliente que cai mais de uma vez no dia vira uma visita só, com as etapas somadas e a cerca e a ordem do primeiro (o
  * do próprio dia da semana vem antes). Cliente tirado só desta data
- * (RouteSkip) fica de fora. Cliente inativo no ERP entra como qualquer outro: a loja pode ser atendida e comprar pelo
+ * (RouteSkip) ou adiantado para outro dia (RouteAdvance) fica de fora. Cliente inativo no ERP entra como qualquer outro: a loja pode ser atendida e comprar pelo
  * CNPJ de outra loja da mesma rede.
  */
 export async function planRouteDay(db: Tx | typeof prisma, promotorId: string, date: string): Promise<PlannedVisit[]> {
@@ -30,7 +31,10 @@ export async function planRouteDay(db: Tx | typeof prisma, promotorId: string, d
     orderBy: { position: 'asc' },
   })
   const skips = await db.routeSkip.findMany({ where: { promotorId, date: day }, select: { clientId: true } })
-  return dropIdleActivityOnly(promotorId, date, plannedFromItems(items, new Set(skips.map((s) => s.clientId)), date))
+  // Adiantados para outro dia (e não abertos de novo nesta data) também ficam de fora (services/route-advances.ts)
+  const advanced = await db.routeAdvance.findMany({ where: { promotorId, date: day, reopenedAt: null }, select: { clientId: true } })
+  const skipped = new Set([...skips, ...advanced].map((s) => s.clientId))
+  return dropIdleActivityOnly(promotorId, date, plannedFromItems(items, skipped, date))
 }
 
 /** O que planRouteDay usa de cada item do roteiro fixo. */
@@ -91,6 +95,8 @@ export async function ensureWorkDay(promotorId: string, date: string) {
       // Outra requisição pode ter gerado o dia enquanto esta esperava a trava
       const generated = await tx.workDay.findUnique({ where: { promotorId_date: { promotorId, date: day } } })
       if (generated) return generated
+      // Adiantados de dias anteriores que ficaram sem atendimento voltam para o dia deles antes de montar este
+      await returnStaleAdvanced(tx, promotorId, date)
       const routeClients = await planRouteDay(tx, promotorId, date)
       const scheduled = await tx.scheduledVisit.findMany({ where: { promotorId, date: day }, orderBy: { createdAt: 'asc' } })
       // Os botões de Roteiros (cerca, ordem e almoço do dia da semana; cerca e ordem de cada cliente) ficam copiados no dia
@@ -141,6 +147,34 @@ export async function resetGpsKm(db: Tx | typeof prisma, workDayIds: string[]) {
   await db.workDay.updateMany({
     where: { id: { in: ids } },
     data: { gpsKmAt: null, gpsKmMode: null, homeLat: null, homeLng: null, homeToFirstMeters: null, lastToHomeMeters: null },
+  })
+}
+
+/**
+ * Reabre o roteiro encerrado de hoje (o promotor volta às atividades): o ponto de fim e o encerramento são apagados e
+ * ficam guardados na reabertura; o intervalo até aqui é pausa no relatório. O km percorrido (GPS) volta a ser calculado
+ * no novo encerramento.
+ */
+export async function reopenDay(tx: Tx, workDay: { id: string; endedAt: Date | null; closedAt: Date | null }, visitId: string | null) {
+  const { count } = await tx.workDay.updateMany({
+    where: { id: workDay.id, OR: [{ closedAt: { not: null } }, { endedAt: { not: null } }] },
+    // O km (e a ida e volta de casa) é calculado de novo no novo encerramento
+    data: {
+      endedAt: null,
+      closedAt: null,
+      endLat: null,
+      endLng: null,
+      gpsKmAt: null,
+      gpsKmMode: null,
+      homeLat: null,
+      homeLng: null,
+      homeToFirstMeters: null,
+      lastToHomeMeters: null,
+    },
+  })
+  if (count === 0) return
+  await tx.workDayReopen.create({
+    data: { workDayId: workDay.id, endedAt: workDay.endedAt, closedAt: workDay.closedAt ?? workDay.endedAt ?? opNow(), visitId },
   })
 }
 
@@ -391,3 +425,69 @@ export async function syncTodayWithRoute(tx: Tx, promotorId: string, before: Pla
   }
   return result
 }
+
+// ---------------------------------------------------------------------------
+// Dia adiantado (services/route-advances.ts): o que a geração do dia e o encerramento precisam
+// ---------------------------------------------------------------------------
+
+const closedDay = (wd: { closedAt: Date | null; endedAt: Date | null }) => !!(wd.closedAt ?? wd.endedAt)
+
+/** Clientes que já estão no dia de hoje (qualquer situação, menos trocados por substituição). */
+export async function clientsInDay(db: Tx | typeof prisma, workDayId: string) {
+  const visits = await db.visit.findMany({ where: { workDayId, status: { not: 'CANCELADA' } }, select: { clientId: true } })
+  return new Set(visits.map((v) => v.clientId))
+}
+
+/** Próximo lugar livre no fim da lista do dia. */
+export async function nextPosition(tx: Tx, workDayId: string) {
+  const last = await tx.visit.aggregate({ where: { workDayId }, _max: { position: true } })
+  return (last._max.position ?? 0) + 1
+}
+
+/**
+ * Adiantados ainda sem atendimento voltam para o dia deles: a visita sai de hoje e o RouteAdvance é apagado, então o
+ * cliente entra no dia de origem quando ele for gerado (se já foi e está aberto, entra no fim dele agora). Pedidos ainda
+ * pendentes da visita são cancelados. Devolve quem voltou.
+ */
+export async function returnAdvanced(tx: Tx, where: Prisma.VisitWhereInput) {
+  const visits = await tx.visit.findMany({
+    where: { ...where, origin: 'ADIANTADA', status: 'PENDENTE' },
+    include: { client: { select: { id: true, name: true } } },
+    orderBy: { position: 'asc' },
+  })
+  const returned: { visitId: string; client: { id: string; name: string }; date: string | null }[] = []
+  for (const v of visits) {
+    await tx.routeAdvance.deleteMany({ where: { visitId: v.id } })
+    await tx.permissionRequest.updateMany({
+      where: { visitId: v.id, status: 'PENDENTE' },
+      data: { status: 'CANCELADA', decisionNote: 'O cliente adiantado voltou para o dia dele no roteiro.' },
+    })
+    const { count } = await tx.visit.deleteMany({ where: { id: v.id, status: 'PENDENTE' } })
+    if (count === 0) continue
+    const date = v.advancedFrom ? fromDbDate(v.advancedFrom) : null
+    returned.push({ visitId: v.id, client: v.client, date })
+    if (!v.advancedFrom) continue
+    // O dia de origem já foi gerado e está aberto (caso raro: o dia esquecido é encerrado depois): entra no fim dele
+    const origin = await tx.workDay.findUnique({ where: { promotorId_date: { promotorId: v.promotorId, date: v.advancedFrom } } })
+    if (!origin || closedDay(origin) || (await clientsInDay(tx, origin.id)).has(v.clientId)) continue
+    await tx.visit.create({
+      data: {
+        workDayId: origin.id,
+        promotorId: v.promotorId,
+        clientId: v.clientId,
+        date: origin.date,
+        position: await nextPosition(tx, origin.id),
+        modules: v.modules,
+        geofenceOff: v.geofenceOff,
+        routeOrderOff: v.routeOrderOff,
+      },
+    })
+  }
+  return returned
+}
+
+/** Adiantados de dias que já passaram e ficaram sem atendimento (o dia nem foi encerrado): voltam para o dia deles. */
+export function returnStaleAdvanced(tx: Tx, promotorId: string, today: string) {
+  return returnAdvanced(tx, { promotorId, date: { lt: toDbDate(today) } })
+}
+

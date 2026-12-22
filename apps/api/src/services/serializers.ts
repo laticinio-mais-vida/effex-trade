@@ -113,6 +113,8 @@ export function serializeVisit(visit: VisitWithRelations) {
     date: fromDbDate(visit.date),
     position: visit.position,
     origin: visit.origin,
+    /** Cliente adiantado (origem ADIANTADA): a data do roteiro de onde ele veio */
+    advancedFrom: visit.advancedFrom ? fromDbDate(visit.advancedFrom) : null,
     status: visit.status,
     /** Estrutura do atendimento (etapas) */
     modules: visit.modules,

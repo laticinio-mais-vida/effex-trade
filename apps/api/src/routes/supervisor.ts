@@ -18,6 +18,7 @@ import { alertInclude, checkLunchAlerts, serializeAlert } from '../services/aler
 import { zFrequency } from '../services/route-frequency'
 import { setTodayRules, setVisitRules } from '../services/day-rules'
 import { addClientToRoute, listRouteItems } from '../services/route-items'
+import { advancedForDay } from '../services/route-advances'
 import { routeRulesContext, zDayRulesPatch, zItemRulesPatch } from '../services/route-rules'
 import { cancelScheduled, listScheduled, scheduleVisit, SCHEDULE_DAYS_AHEAD } from '../services/scheduled-visits'
 import { clientSearch, located } from '../services/clients'
@@ -238,6 +239,8 @@ export async function supervisorRoutes(app: FastifyInstance) {
       /** O que as Regras do promotor dizem sobre os botões do dia (dias com ordem, hora do almoço automático, raio da cerca) */
       rulesContext: await routeRulesContext(id),
       visits: visits.map((v) => serializeVisit(v)),
+      /** Clientes deste dia adiantados pelo promotor para um dia anterior (já feitos lá) */
+      advanced: await advancedForDay(id, date),
       /** Visitas pontuais de hoje em diante (as de hoje também aparecem em visits) */
       scheduled: await listScheduled(req.user, id),
       scheduleDaysAhead: SCHEDULE_DAYS_AHEAD,
@@ -355,10 +358,16 @@ export async function supervisorRoutes(app: FastifyInstance) {
   app.post('/requests/:id/decide', async (req) => {
     const { id } = parse(zIdParam, req.params)
     const body = parse(
-      z.object({ approve: z.boolean(), note: z.string().trim().max(1000).optional(), updateClientLocation: z.boolean().optional() }),
+      z.object({
+        approve: z.boolean(),
+        note: z.string().trim().max(1000).optional(),
+        updateClientLocation: z.boolean().optional(),
+        /** Aprovação parcial do pedido de adiantar o roteiro: só estes dias */
+        dates: z.array(zDate).min(1).optional(),
+      }),
       req.body,
     )
-    await decidePermissionRequest(req.user, id, body.approve, body.note, { updateClientLocation: body.updateClientLocation })
+    await decidePermissionRequest(req.user, id, body.approve, body.note, { updateClientLocation: body.updateClientLocation, dates: body.dates })
     return serializeRequest(await prisma.permissionRequest.findUniqueOrThrow({ where: { id }, include: requestInclude }))
   })
 
