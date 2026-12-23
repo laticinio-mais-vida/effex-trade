@@ -120,6 +120,10 @@ export default function MeuDia() {
   const ended = dayClosed(day)
   const lunch = onLunch(day)
   const canAct = day.isToday && !ended
+  // No almoço não se inclui cliente, a não ser com o roteiro todo feito (só extras a fazer, ou nada): a volta do almoço é
+  // a abertura do próximo cliente e, sem próximo, a caixa ficaria vazia e o promotor não teria como continuar o dia
+  const routeDone = pending.every((v) => v.origin === 'EXTRA')
+  const canAddClients = !lunch || routeDone
   const canStartLunch = canAct && day.rules.lunchBreakEnabled && started && !wd?.lunchStartedAt
   const lunchAlert = day.rules.lunchAlertMinutes ?? 0
   const lunchAlertText = lunchAlert > 0 ? `Se o almoço passar de ${formatLimit(lunchAlert)}, seu supervisor é avisado.` : null
@@ -158,7 +162,7 @@ export default function MeuDia() {
           : { chave: 'almoco', titulo: 'Iniciar almoço', texto: 'A volta é a abertura do próximo cliente', icone: 'restaurant-outline', tom: 'justificado', onPress: () => !startingLunch && startLunch() },
       )
     }
-    if (day.rules.allowExtraVisits && !lunch) {
+    if (day.rules.allowExtraVisits && canAddClients) {
       acoes.push({ chave: 'extra', titulo: 'Incluir cliente extra', texto: 'Adicione uma visita ao roteiro', icone: 'add', tom: 'feito', onPress: () => router.push('/promotor/adicionar') })
     }
     if (!lunch && pending.length >= 2) {
@@ -174,7 +178,7 @@ export default function MeuDia() {
         onPress: () => router.push({ pathname: '/promotor/pedido', params: { type: 'LIVRE_ORDEM_DIA' } }),
       })
     }
-    if (!lunch) {
+    if (canAddClients) {
       acoes.push({
         chave: 'adiantar',
         titulo: 'Adiantar um dia',
