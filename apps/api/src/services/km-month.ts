@@ -1,9 +1,9 @@
 import { isUniqueViolation, prisma, Prisma } from '../db'
-import { addDays, fromDbDate, toDbDate, todayIn } from '../lib/dates'
-import { conflict, notFound } from '../lib/errors'
+import { addDays, fromDbDate, hourIn, localDayRange, toDbDate, todayIn } from '../lib/dates'
+import { conflict, HttpError, notFound } from '../lib/errors'
 import { monthRange } from './justification-reviews'
 import { dayKm, legPoints, routeKmByVisit, travelLegs } from './reports'
-import { combineSources, legDistances, routingStatus, type DistanceMode, type DistanceSource, type LatLng } from './routing'
+import { combineSources, legDistances, routingEnabled, routingStatus, type DistanceMode, type DistanceSource, type LatLng } from './routing'
 import { dropIdleActivityOnly, plannedFromItems } from './workdays'
 
 /**
@@ -17,9 +17,10 @@ import { dropIdleActivityOnly, plannedFromItems } from './workdays'
  *    comparado com o previsto que foi pago. A diferença, para mais ou para menos, entra no pagamento seguinte.
  *
  * Fechar o mês grava o previsto dele (o roteiro fixo muda, e a comparação tem de ser com o que foi pago) e o acerto dos
- * dias de meses fechados antes que já passaram e ainda não entraram em nenhum pagamento. Não há data certa para fechar:
- * o acerto conta até a véspera, e os dias que faltam (e os que ainda estão com o km a calcular) entram no fechamento
- * seguinte. Cada dia entra em acerto uma vez só. Mês sem previsão fechada não tem o que comparar e não entra em acerto.
+ * dias de meses fechados antes que já passaram e ainda não entraram em nenhum pagamento. O mês fecha sozinho no dia 1º
+ * (closeDueKmMonth), e o administrador pode fechar antes: o acerto conta até a véspera, e os dias que faltam (e os que
+ * ainda estão com o km a calcular) entram no fechamento seguinte. Cada dia entra em acerto uma vez só. Mês sem previsão
+ * fechada não tem o que comparar e não entra em acerto.
  */
 
 const round1 = (n: number) => Math.round(n * 10) / 10
@@ -417,10 +418,14 @@ export async function kmMonth(month: string, { promotorIds, details = false }: K
     ? null
     : await prisma.kmClosing.findFirst({ where: { month, reopenedAt: { not: null } }, orderBy: { reopenedAt: 'desc' }, include: closingInclude })
   const total = (f: (r: (typeof rows)[number]) => number) => sum(rows.map(f))
+  const autoClose = !closing && routingEnabled() && closesItself(month, today, reopened?.reopenedAt)
   return {
     month,
     status: closing ? ('FECHADO' as const) : ('ABERTO' as const),
+    /** closedBy vazio: fechou sozinho na virada do mês */
     closing: closing ? { closedAt: closing.closedAt, closedBy: closing.closedBy } : null,
+    /** Dia em que o mês em aberto fecha sozinho; vazio: só fecha pelo administrador */
+    autoCloseOn: !autoClose ? null : monthDates[0]! > today ? monthDates[0]! : today,
     /** Última reabertura do mês, para saber que ele já foi fechado antes */
     reopened: reopened?.reopenedAt ? { reopenedAt: reopened.reopenedAt, reopenedBy: reopened.reopenedBy } : null,
     /** Último dia que entra no acerto: a véspera do fechamento (do mês em aberto, ontem) */
@@ -452,14 +457,14 @@ const BATCH = 500
 /**
  * Fecha o mês: grava o previsto de todos os promotores ativos e o acerto dos dias que já passaram. Pode ser fechado em
  * qualquer dia. Só não fecha com o servidor de rotas fora do ar: o previsto sairia em linha reta, menor que o real.
+ * userId vazio: fechou sozinho (closeDueKmMonth).
  */
-export async function closeKmMonth(month: string, userId: string) {
+export async function closeKmMonth(month: string, userId: string | null, today = todayIn()) {
   const routing = routingStatus()
   const offline = () => conflict('O servidor de rotas está fora do ar, e a previsão sairia em linha reta. Tente de novo em alguns minutos.', 'ROTAS_FORA_DO_AR')
   if (routing.enabled ? routing.down : process.env.NODE_ENV === 'production') throw offline()
   if (await activeClosing(month)) throw conflict('Este mês já está fechado.', 'MES_FECHADO')
 
-  const today = todayIn()
   const promotores: Promotor[] = await prisma.user.findMany({
     where: { role: 'PROMOTOR' },
     select: { id: true, name: true, active: true, addressLat: true, addressLng: true },
@@ -493,6 +498,45 @@ export async function closeKmMonth(month: string, userId: string) {
   } catch (error) {
     // Outro fechamento acertou os mesmos dias enquanto este era calculado (cada dia entra num pagamento só)
     if (isUniqueViolation(error)) throw conflict('Outro mês acabou de ser fechado e mudou o acerto. Confira os números e feche de novo.', 'ACERTO_MUDOU')
+    throw error
+  }
+}
+
+/** Hora do dia 1º em que o mês fecha sozinho: o km do último dia do mês anterior já foi calculado de madrugada. */
+const AUTO_CLOSE_HOUR = 6
+/**
+ * Até que dia o mês ainda fecha sozinho, se não deu no dia 1º (API parada, servidor de rotas fora do ar). Depois disso só
+ * o administrador fecha: a previsão sairia do roteiro de agora, que pode já não ser o do pagamento.
+ */
+const AUTO_CLOSE_LAST_DAY = 5
+
+/**
+ * O mês em aberto ainda vai fechar sozinho? O que o administrador reabriu depois que o mês começou, não: ele reabriu para
+ * mexer, e fecha quando terminar.
+ */
+function closesItself(month: string, today: string, reopenedAt: Date | null | undefined) {
+  if (today > `${month}-${String(AUTO_CLOSE_LAST_DAY).padStart(2, '0')}`) return false
+  return !reopenedAt || reopenedAt < localDayRange(`${month}-01`).start
+}
+
+/**
+ * Fecha sozinho o mês que acabou de começar (o km dele é pago no início do mês), com o acerto do mês anterior inteiro.
+ * Chamado de tempos em tempos pelo servidor; devolve o mês fechado, ou vazio se não havia o que fechar. Com o servidor de
+ * rotas fora do ar dá erro, como no fechamento pelo painel, e a próxima chamada tenta de novo.
+ */
+export async function closeDueKmMonth(now = new Date()) {
+  const today = todayIn(undefined, now)
+  const month = today.slice(0, 7)
+  if (today === `${month}-01` && hourIn(undefined, now) < AUTO_CLOSE_HOUR) return null
+  if (!closesItself(month, today, null) || (await activeClosing(month))) return null
+  const reopened = await prisma.kmClosing.findFirst({ where: { month, reopenedAt: { not: null } }, orderBy: { reopenedAt: 'desc' }, select: { reopenedAt: true } })
+  if (!closesItself(month, today, reopened?.reopenedAt)) return null
+  try {
+    await closeKmMonth(month, null, today)
+    return month
+  } catch (error) {
+    // O administrador fechou enquanto este era calculado
+    if (error instanceof HttpError && error.code === 'MES_FECHADO') return null
     throw error
   }
 }

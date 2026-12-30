@@ -111,8 +111,8 @@ type OpenDay = { promotorId: string; date: string }
 
 /**
  * Quilometragem do mês: o previsto de cada promotor (pago antes), o acerto dos dias já feitos que entra no pagamento e
- * o total. O administrador fecha o mês para gravar os números. `renderDay` desenha o trajeto de um dia (a mesma tela
- * da aba de período).
+ * o total. O mês fecha sozinho no dia 1º, ou antes pelo administrador, e grava os números. `renderDay` desenha o trajeto
+ * de um dia (a mesma tela da aba de período).
  */
 export function KmMonthView({ tabs, renderDay }: { tabs: ReactNode; renderDay: (day: OpenDay, onClose: () => void) => ReactNode }) {
   const isAdmin = useAuth().user?.role === 'ADMIN'
@@ -218,8 +218,8 @@ export function KmMonthView({ tabs, renderDay }: { tabs: ReactNode; renderDay: (
             Acerto: a diferença do executado para o previsto. Atender em outra ordem ou um cliente a mais aumenta; cliente não atendido ou dia sem
             trabalho diminui. A diferença entra no pagamento seguinte, para mais ou para menos.
             <br />
-            Fechar o mês grava o previsto dele e o acerto dos dias que já passaram. Pode ser em qualquer dia: o acerto conta até a véspera, e os dias que
-            faltam entram no fechamento seguinte. Depois de fechado, mudar o roteiro fixo não altera o previsto do mês: a diferença aparece no acerto.
+            Fechar o mês grava o previsto dele e o acerto dos dias que já passaram. O mês fecha sozinho no dia 1º, às 6h, com o acerto do mês anterior
+            inteiro. O administrador pode fechar antes: o acerto conta até a véspera, e os dias que faltam entram no fechamento seguinte. Depois de fechado, mudar o roteiro fixo não altera o previsto do mês: a diferença aparece no acerto.
           </>
         }
         actions={
@@ -246,6 +246,7 @@ export function KmMonthView({ tabs, renderDay }: { tabs: ReactNode; renderDay: (
           <input className="input" type="month" value={month} onChange={(e) => e.target.value && pickMonth(e.target.value)} />
         </Field>
         {data && <span className={`chip ${closed ? '' : 'warn'}`}>{closed ? 'Mês fechado' : 'Mês em aberto'}</span>}
+        {data?.autoCloseOn && <span className="muted small">Fecha sozinho em {fmtDate(data.autoCloseOn)}, a partir das 6h.</span>}
       </div>
 
       {query.isLoading && <Loading text="Calculando o mês…" />}
@@ -255,7 +256,8 @@ export function KmMonthView({ tabs, renderDay }: { tabs: ReactNode; renderDay: (
         <>
           {closed && data.closing && (
             <div className="alert ok">
-              Fechado em {fmtDateTime(data.closing.closedAt)} por {data.closing.closedBy.name}. O previsto e o acerto abaixo estão gravados; o acerto contou os
+              Fechado {data.closing.closedBy ? '' : 'automaticamente '}em {fmtDateTime(data.closing.closedAt)}
+              {data.closing.closedBy ? ` por ${data.closing.closedBy.name}` : ''}. O previsto e o acerto abaixo estão gravados; o acerto contou os
               dias até {fmtDate(data.through)}.
             </div>
           )}
@@ -263,6 +265,7 @@ export function KmMonthView({ tabs, renderDay }: { tabs: ReactNode; renderDay: (
             <div className="alert">
               Este mês já foi fechado e foi reaberto em {fmtDateTime(data.reopened.reopenedAt)}
               {data.reopened.reopenedBy ? ` por ${data.reopened.reopenedBy.name}` : ''}. Os números abaixo são os de agora.
+              {data.autoCloseOn ? '' : ' Ele não fecha mais sozinho: feche de novo quando terminar.'}
             </div>
           )}
           {!closed && data.distanceSource && data.distanceSource !== 'ruas' && (

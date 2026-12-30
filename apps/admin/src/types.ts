@@ -423,7 +423,10 @@ export type KmMonthRow = {
 export type KmMonth = {
   month: string
   status: 'ABERTO' | 'FECHADO'
-  closing: { closedAt: string; closedBy: Ref } | null
+  /** closedBy vazio: fechou sozinho na virada do mês */
+  closing: { closedAt: string; closedBy: Ref | null } | null
+  /** Dia em que o mês em aberto fecha sozinho; vazio: só fecha pelo administrador */
+  autoCloseOn: string | null
   reopened: { reopenedAt: string; reopenedBy: Ref | null } | null
   /** Último dia que entra no acerto: a véspera do fechamento (do mês em aberto, ontem) */
   through: string

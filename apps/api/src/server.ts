@@ -6,6 +6,8 @@ import { todayIn } from './lib/dates'
 import { checkLunchAlerts } from './services/alerts'
 import { pushEnabled } from './services/push'
 import { computePendingGpsKm } from './services/gps-km'
+import { closeDueKmMonth } from './services/km-month'
+import { routingEnabled } from './services/routing'
 import { ensureWorkDaysForAll } from './services/workdays'
 
 const app = await buildApp()
@@ -27,14 +29,28 @@ const computeGpsKm = () =>
   computePendingGpsKm()
     .then((saved) => saved > 0 && app.log.info(`km percorrido (GPS) calculado em ${saved} jornada(s)`))
     .catch((error) => app.log.error(error, 'falha ao calcular o km percorrido'))
-const gpsTimer = setInterval(computeGpsKm, 5 * 60_000)
+// Quilometragem do mês: fecha sozinha no dia 1º, sempre depois da conta acima, para o km do último dia entrar no acerto.
+// Sem servidor de rotas (desenvolvimento) não fecha: o previsto sairia em linha reta
+const closeKmMonth = () =>
+  closeDueKmMonth()
+    .then((month) => month && app.log.info(`quilometragem de ${month} fechada`))
+    .catch((error) => app.log.error(error, 'falha ao fechar a quilometragem do mês'))
+let kmRunning = false
+async function kmJobs() {
+  if (kmRunning) return
+  kmRunning = true
+  await computeGpsKm()
+  if (routingEnabled()) await closeKmMonth()
+  kmRunning = false
+}
+const gpsTimer = setInterval(kmJobs, 5 * 60_000)
 // Registro das ações enviadas pelo app (envio repetido não duplica): os antigos são apagados uma vez por dia
 const purgeOps = () => purgeClientOps().catch((error) => app.log.error(error, 'falha ao apagar os registros antigos de ações do app'))
 const opsTimer = setInterval(purgeOps, 24 * 60 * 60_000)
 
 app.log.info(pushEnabled() ? 'push ao supervisor: ligado (Firebase)' : 'push ao supervisor: desligado (sem FCM_SERVICE_ACCOUNT)')
 await app.listen({ port: env.port, host: env.host })
-void computeGpsKm()
+void kmJobs()
 void purgeOps()
 
 const shutdown = async () => {

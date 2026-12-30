@@ -1032,16 +1032,17 @@ model PremiacaoClosing {
   @@index([month])
 }
 
-/// Fechamento da quilometragem de um mês (services/km-month.ts). O km é pago antes: no fim de um mês o responsável
-/// confere o previsto do mês seguinte e fecha. O fechamento grava o previsto de cada dia (KmPlannedDay) e o acerto dos
-/// dias já trabalhados de meses fechados antes (KmSettledDay): a diferença do executado para o previsto entra neste
-/// pagamento. Fechado = existe linha do mês sem reopenedAt (reabrir guarda quem e quando).
+/// Fechamento da quilometragem de um mês (services/km-month.ts). O km é pago antes: o mês fecha sozinho no dia 1º, ou
+/// antes, quando o administrador confere o previsto e fecha. O fechamento grava o previsto de cada dia (KmPlannedDay) e
+/// o acerto dos dias já trabalhados de meses fechados antes (KmSettledDay): a diferença do executado para o previsto
+/// entra neste pagamento. Fechado = existe linha do mês sem reopenedAt (reabrir guarda quem e quando).
 model KmClosing {
   id           String    @id @default(cuid())
   /// AAAA-MM
   month        String
-  closedById   String
-  closedBy     User      @relation("KmCloser", fields: [closedById], references: [id])
+  /// Vazio: fechado sozinho na virada do mês (por isso apagar o usuário que fechou é recusado, em vez de esvaziar)
+  closedById   String?
+  closedBy     User?     @relation("KmCloser", fields: [closedById], references: [id], onDelete: Restrict)
   closedAt     DateTime  @default(now())
   /// Último dia que podia entrar no acerto: a véspera do fechamento
   through      DateTime  @db.Date

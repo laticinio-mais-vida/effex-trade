@@ -8,6 +8,7 @@ import { gzipSync } from 'node:zlib'
 import { shelfPng } from '../prisma/seed-image'
 import { checkLunchAlerts } from '../src/services/alerts'
 import { computeDayGpsKm, computePendingGpsKm } from '../src/services/gps-km'
+import { closeDueKmMonth } from '../src/services/km-month'
 import { pausedMinutesWithin, travelLegs } from '../src/services/reports'
 import { ensureWorkDay, planRouteDay } from '../src/services/workdays'
 import { prisma } from '../src/db'
@@ -2293,6 +2294,30 @@ console.log('Quilometragem do mês (previsto pago antes e acerto)')
   const noBase = rowOf((await monthOf(admin, next)).data)
   check('reaberto o mês da previsão, não há mais o que acertar', r.status === 200 && r.data.status === 'ABERTO' && noBase?.adjustment.days === 0, { status: r.status, linha: noBase?.adjustment })
   check('mês em aberto não tem o que reabrir', (await call(admin, 'POST', '/admin/km/month/reopen', { month: paid })).status === 404)
+
+  // Fechamento automático, com a hora controlada: o mês `next` vira o corrente
+  const at = (date: string, hour: number) => new Date(localDayRange(date).start.getTime() + hour * 3_600_000)
+  const [day1, day2, day6] = [`${next}-01`, `${next}-02`, `${next}-06`]
+  const activeOf = (month: string) => prisma.kmClosing.count({ where: { month, reopenedAt: null } })
+  await call(admin, 'POST', '/admin/km/month/close', { month: paid })
+  check('o mês não fecha sozinho antes das 6h do dia 1º', (await closeDueKmMonth(at(day1, 5.9))) === null && (await activeOf(next)) === 0)
+  check('nem depois do dia 5', (await closeDueKmMonth(at(day6, 8))) === null && (await activeOf(next)) === 0)
+  check('o mês fecha sozinho no dia 1º', (await closeDueKmMonth(at(day1, 6))) === next && (await activeOf(next)) === 1)
+  r = await monthOf(admin, next, pid)
+  const auto = rowOf(r.data)
+  check(
+    'fechamento automático: sem usuário, com o acerto do mês anterior até o último dia',
+    r.data.status === 'FECHADO' && r.data.closing?.closedBy === null && r.data.through === addDays(day1, -1) && auto?.planned.km > 0 && auto.adjustment.days >= adj.adjustment.days && auto.details.adjustment.every((d: any) => d.date.slice(0, 7) === paid),
+    { status: r.data.status, fechamento: r.data.closing, ate: r.data.through, acerto: auto?.adjustment },
+  )
+  check('mês já fechado não fecha sozinho de novo', (await closeDueKmMonth(at(day2, 8))) === null && (await activeOf(next)) === 1)
+  // Reaberto antes de o mês começar (agora): fecha no dia 1º. Reaberto depois de começado: espera o administrador
+  await call(admin, 'POST', '/admin/km/month/reopen', { month: next })
+  if (today < day1) check('mês reaberto antes de começar fecha sozinho no dia 1º', (await closeDueKmMonth(at(day1, 6))) === next)
+  if (today < day1) await call(admin, 'POST', '/admin/km/month/reopen', { month: next })
+  await prisma.kmClosing.updateMany({ where: { month: next, reopenedAt: { not: null } }, data: { reopenedAt: at(day1, 10) } })
+  check('mês reaberto depois de começado não fecha sozinho', (await closeDueKmMonth(at(day2, 8))) === null && (await activeOf(next)) === 0)
+  await call(admin, 'POST', '/admin/km/month/reopen', { month: paid })
 }
 
 console.log('Modo offline (ação feita sem internet e enviada depois)')
